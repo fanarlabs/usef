@@ -1,0 +1,4 @@
+(decl pub (type DeclineReason (= (ty String (refine (<= (. it length) 500))))))
+(decl pub (error NotPayable (fields)))
+(decl pub (error OutOfStock (fields (field sku (ty Sku)))))
+(decl pub (error PaymentDeclined (fields (field reason (ty DeclineReason)))))

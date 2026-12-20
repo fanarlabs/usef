@@ -23,6 +23,7 @@ name = "vow_cli"
 version = "0.1.0"
 dependencies = [
  "vow_diagnostics",
+ "vow_parser",
  "vow_span",
  "vow_syntax",
 ]

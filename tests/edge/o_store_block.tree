@@ -1,0 +1,2 @@
+(decl (state notes (ty (Map (ty NoteId) (ty Note)))))
+(decl (store notes Postgres.table (args "notes") (items (key (call id "id")) (owner (call id "owner_id")) (body (call text "body")))))

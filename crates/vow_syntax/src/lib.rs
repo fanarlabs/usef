@@ -5,8 +5,10 @@
 //! tree will live here too, so later stages depend on this crate and not
 //! on the parser.
 
+pub mod ast;
 pub mod layout;
 pub mod lexer;
+pub mod sexpr;
 pub mod token;
 
 pub use token::{Token, TokenKind};

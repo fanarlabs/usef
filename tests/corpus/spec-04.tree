@@ -1,0 +1,2 @@
+(decl pub (type Status (variants (variant Pending) (variant Paying) (variant Paid) (variant Cancelled))))
+(decl pub (type Outcome (variants (variant Charged (fields (field chargeId (ty Id)))) (variant Declined (fields (field reason (ty Reason)))) (variant Timeout))))

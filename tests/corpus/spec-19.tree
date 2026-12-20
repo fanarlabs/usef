@@ -1,0 +1,4 @@
+(header (external-module Session))
+(decl pub (type UserId (= (ty Id))))
+(decl (trust "the auth layer sets current to the signed-in user of each request") (state current (ty UserId ?)))
+(decl pub (fn user (params) (ty UserId ?) current))

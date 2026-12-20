@@ -1,0 +1,3 @@
+(header (external-module Clock))
+(decl (trust "the server clock is right to the millisecond and never goes backwards") (state current (ty Time)))
+(decl pub (fn now (params) (ty Time) current))

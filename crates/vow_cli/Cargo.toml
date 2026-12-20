@@ -17,3 +17,4 @@ workspace = true
 vow_span.workspace = true
 vow_diagnostics.workspace = true
 vow_syntax.workspace = true
+vow_parser.workspace = true

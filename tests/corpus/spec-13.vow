@@ -122,7 +122,7 @@ pub action transaction(reads: Map<Ref, Row?>, scans: List<Scan>, writes: Map<Ref
     outcome is Outcome.Conflict =>
       after.rows == before.rows
     outcome is Outcome.Unknown =>
-      (stillTrue(before.rows, reads, scans) && applies(before.rows, after.rows, writes))
-      || after.rows == before.rows
+      (stillTrue(before.rows, reads, scans) && applies(before.rows, after.rows, writes)) ||
+      after.rows == before.rows
   }
 }

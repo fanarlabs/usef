@@ -1,0 +1,2 @@
+(decl (state todos (ty (Map (ty TodoId) (ty Todo)))))
+(decl (store todos Postgres.table (args "todos") (items (key (call id "id")) (id key) (owner (call id "owner_id")) (title (call text "title")) (done (call bool "done")) (createdAt (call timestamp "created_at")) (completedAt (call nullable (call timestamp "completed_at"))))))

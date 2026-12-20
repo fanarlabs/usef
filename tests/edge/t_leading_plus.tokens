@@ -1,0 +1,7 @@
+1:1 rule
+1:6 NAME total
+1:12 =
+1:14 NAME a
+1:15 NL
+2:3 +
+2:5 NAME b

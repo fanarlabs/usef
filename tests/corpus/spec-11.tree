@@ -1,0 +1,6 @@
+(header (external-module Payments) (use Std/Money))
+(decl pub (type Reason (= (ty String (refine (<= (. it length) 500))))))
+(decl pub (type Outcome (variants (variant Charged (fields (field chargeId (ty Id)))) (variant Declined (fields (field reason (ty Reason)))) (variant Timeout))))
+(decl (trust "Stripe records every successful charge under its idempotency key") (state charges (ty (Map (ty Id) (ty Money.Amount)))))
+(decl pub (fn chargedFor (params (param key (ty Id))) (ty Money.Amount ?) ([] charges key)))
+(decl (trust "Stripe charges at most once per key, and a timeout may or may not have charged") pub (action charge (params (param key (ty Id)) (param amount (ty Money.Amount))) (result outcome (ty Outcome)) (body (changes ([] charges key)) (then (=> (in key (. before charges)) (&& (== (. after charges) (. before charges)) (is outcome Outcome.Charged))) (=> (is outcome Outcome.Charged) (== ([] (. after charges) key) amount)) (=> (is outcome Outcome.Declined) (== (. after charges) (. before charges))) (=> (is outcome Outcome.Timeout) (|| (== ([] (. after charges) key) amount) (== (. after charges) (. before charges))))))))

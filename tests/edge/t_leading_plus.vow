@@ -1,0 +1,2 @@
+rule total = a
+  + b

@@ -26,5 +26,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install lark
-      - run: cd tests/reference && python3 vowparse.py ../corpus/*.vow | tail -1 | grep -q 'failures: 0 of'
-      - run: python3 tests/reference/dump_tokens.py tests/corpus/*.vow tests/edge/*.vow && git diff --exit-code tests/
+      - name: Reference parser accepts the corpus
+        run: |
+          cd tests/reference
+          python3 vowparse.py ../corpus/*.vow | tail -1 | grep -q 'failures: 0 of'
+      - run: python3 tests/reference/dump_tokens.py tests/corpus/*.vow tests/edge/*.vow
+      - run: python3 tests/reference/dump_tree.py tests/corpus/*.vow tests/edge/*.vow
+      - run: git diff --exit-code tests/

@@ -1,0 +1,8 @@
+(header (module Coupons) (use Std/Text) (use Clock))
+(decl pub (type Code (= (ty String (refine (&& (&& (>= (. it length) 4) (<= (. it length) 16)) (call (. it matches) "[A-Z0-9]+")))))))
+(decl pub (type RawCode (= (ty String (refine (<= (. it length) 40))))))
+(decl pub (error UnknownCode (fields)))
+(decl pub (error AlreadyUsed (fields (field code (ty Code)))))
+(decl (state active (ty (Set (ty Code)))))
+(decl (state redeemed (ty (Map (ty Code) (ty Time)))))
+(decl pub (action redeem (params (param raw (ty RawCode))) (result code (ty Code)) (errors UnknownCode AlreadyUsed) (body (local typed (ty String) (call (. Text upper) (call (. Text trim) raw))) (fails (when (call UnknownCode) (!in typed (. before active))) (when (call AlreadyUsed typed) (in typed (. before redeemed)))) (changes ([] redeemed code)) (then (== code typed) (== ([] (. after redeemed) code) (call (. Clock now)))))))

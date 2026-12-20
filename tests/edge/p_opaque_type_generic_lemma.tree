@@ -1,0 +1,2 @@
+(decl (trust "a value only the adapter looks inside") pub (type Cell))
+(decl (trust "SQL NULL comes back as null") (lemma nullKeeps (tparams (T)) (params (param c (ty (Column (ty T))))) (== (call read (call nullable c) (call write (call nullable c) null)) null)))

@@ -1,0 +1,1 @@
+(decl (trust "SHA-256 collisions are not a practical risk") (lemma digestInjective (params (param a (ty String)) (param b (ty String))) (=> (!= a b) (!= (call (. Crypto digest) a) (call (. Crypto digest) b)))))

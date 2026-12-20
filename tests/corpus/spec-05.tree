@@ -1,0 +1,4 @@
+(decl pub (type Amount (= (ty Decimal (refine (&& (&& (<= (. it scale) 2) (>= it 0)) (<= it 1_000_000_000)))))))
+(decl pub (type Rounding (variants (variant HalfEven) (variant HalfUp) (variant Down) (variant Up))))
+(decl (trust "opaque: implemented in TypeScript; only its lemmas are known") pub (fn round (params (param x (ty Decimal)) (param scale (ty Number.Nat)) (param mode (ty Rounding))) (ty Decimal)))
+(decl (fn tax (params (param total (ty Money.Amount))) (ty Money.Amount) (call (. Money round) (* total 0.14) 2 (. (. Money Rounding) HalfEven))))

@@ -1,0 +1,2 @@
+(decl (rule active (trailing (. (. orders values) filter) (lambda (!= (. it status) (. Status Cancelled))))))
+(decl (rule both (&& a b)))

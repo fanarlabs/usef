@@ -1,0 +1,7 @@
+(decl (type Stock (= (ty Int (refine (&& (>= it 0) (<= it 1_000_000)))))))
+(decl (state stock (ty (Map (ty Sku) (ty Stock)))))
+(decl (state orders (ty (Map (ty OrderId) (ty Order)))))
+(decl (rule noOversell (trailing (. stock all) (lambda (sku n) (<= (call reserved sku) n)))))
+(decl (fn reserved (params (param sku (ty Sku))) (ty Number.Nat) (trailing (. (trailing (. (. orders values) filter) (lambda (!= (. it status) (. Status Cancelled)))) sum) (lambda (o) (trailing (. (trailing (. (. o lines) filter) (lambda (l) (== (. l sku) sku))) sum) (lambda (l) (. l qty)))))))
+(decl pub (fn orderTotal (params (param id (ty OrderId))) (ty Money.Amount ?) (?. ([] orders id) total)))
+(decl (lemma totalsNonNegative (trailing (. (. orders values) all) (lambda (o) (>= (. o total) 0)))))

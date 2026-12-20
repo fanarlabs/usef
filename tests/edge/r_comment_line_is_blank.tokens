@@ -1,0 +1,24 @@
+1:1 rule
+1:6 NAME active
+1:13 =
+1:15 NAME orders
+1:21 .
+1:22 NAME values
+3:3 .
+3:4 NAME filter
+3:11 {
+3:13 it
+3:15 .
+3:16 NAME status
+3:23 !=
+3:26 UNAME Status
+3:32 .
+3:33 UNAME Cancelled
+3:43 }
+3:44 NL
+5:1 rule
+5:6 NAME both
+5:11 =
+5:13 NAME a
+5:15 &&
+7:3 NAME b

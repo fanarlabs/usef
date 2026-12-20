@@ -1,0 +1,7 @@
+1:1 rule
+1:6 NAME r
+1:8 =
+1:10 NAME a
+1:11 NL
+2:3 &&
+2:6 NAME b

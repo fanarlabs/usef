@@ -1,0 +1,7 @@
+(header (module Money) (use Std/Number))
+(decl pub (type Amount (= (ty Decimal (refine (&& (&& (<= (. it scale) 2) (>= it 0)) (<= it 1_000_000_000)))))))
+(decl pub (type Rounding (variants (variant HalfEven) (variant HalfUp) (variant Down) (variant Up))))
+(decl (trust "opaque: implemented in TypeScript; only its facts are known") pub (fn round (params (param x (ty Decimal)) (param scale (ty Number.Nat)) (param mode (ty Rounding))) (ty Decimal)))
+(decl (trust "rounding gives at most scale places") (lemma roundScale (params (param x (ty Decimal)) (param scale (ty Number.Nat)) (param mode (ty Rounding))) (<= (. (call round x scale mode) scale) scale)))
+(decl (trust "values that already fit are kept") (lemma roundKeeps (params (param x (ty Decimal)) (param scale (ty Number.Nat)) (param mode (ty Rounding))) (=> (<= (. x scale) scale) (== (call round x scale mode) x))))
+(decl (trust "rounding keeps order") (lemma roundMonotone (params (param x (ty Decimal)) (param y (ty Decimal)) (param scale (ty Number.Nat)) (param mode (ty Rounding))) (=> (<= x y) (<= (call round x scale mode) (call round y scale mode)))))

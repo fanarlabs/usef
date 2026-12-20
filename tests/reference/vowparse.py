@@ -3,7 +3,9 @@ from lark import Lark, Token
 from lark.lexer import Lexer
 
 CONT_AFTER = set('&& || => == != < <= > >= + - * / ?: = , -> in !in is when ( [ { . ?. | else'.split())
-CONT_BEFORE = set('. ?. && || => == != <= >= > + * / ?: -> when else in !in is | ) ] } errors on within'.split())
+# A line starting with one of these continues the line before. Binary operators
+# are not here: a line that continues must end with its operator.
+CONT_BEFORE = set('. ?. ) ] } -> else errors on within'.split())
 
 class Post:
     always_accept = ('_NL', 'LT', 'GT', 'NAME', 'UNAME')
@@ -30,6 +32,8 @@ class Post:
             elif v in (')', ']', '}'):
                 if stack: stack.pop()
             if t.type == '_NL':
+                if res and res[-1].type == '_NL':
+                    continue  # a comment line counts as a blank line
                 t = Token.new_borrow_pos('_NL', '\n', t)
                 tops[id(t)] = stack[-1] if stack else None
             res.append(t)

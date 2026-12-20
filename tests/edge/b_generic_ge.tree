@@ -1,0 +1,1 @@
+(decl pub (action a (params (param x (ty Int))) (body (local m (ty (Map (ty Id) (ty Number.Nat))) (. before counts)) (then (== (. after counts) m)))))

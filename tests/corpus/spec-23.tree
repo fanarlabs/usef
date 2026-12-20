@@ -1,0 +1,2 @@
+(header (system Worker) (use Todos))
+(perform Todos.purge)

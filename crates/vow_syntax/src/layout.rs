@@ -11,11 +11,14 @@
 //! `<` is "less than". Inside such a list a `>` closes it, and `>=` closes
 //! it followed by `=`.
 //!
-//! **Line breaks.** A line break separates items, except when
+//! **Line breaks.** Comment lines count as blank lines. A line break
+//! separates items, except when
 //! - it is inside `( )`, `[ ]` or `< >`,
 //! - it follows another kept line break or starts the file,
-//! - the line before ends with a token that needs more ([`continues_after`]),
-//! - the next line starts with a token that continues ([`continues_before`]),
+//! - the line before ends with an operator, a comma or an open bracket
+//!   ([`continues_after`]),
+//! - the next line starts with `.`, `?.`, a closing bracket or a clause
+//!   word ([`continues_before`]),
 //! - or nothing follows it.
 
 use crate::token::{Token, TokenKind};
@@ -61,6 +64,11 @@ pub fn layout(raw: &[Token]) -> Vec<Token> {
                 stack.pop();
             }
             _ => {}
+        }
+        if tok.kind == T::Newline && res.last().is_some_and(|(t, _)| t.kind == T::Newline) {
+            // Only a comment separates the two: a comment line counts as a
+            // blank line.
+            continue;
         }
         let top = if tok.kind == T::Newline {
             stack.last().copied()
@@ -148,35 +156,20 @@ pub fn continues_after(kind: TokenKind) -> bool {
 }
 
 /// A line starting with one of these tokens continues the line before.
+/// Binary operators are not here: a line that continues must end with its
+/// operator, so a line never depends on the one after it.
 pub fn continues_before(kind: TokenKind) -> bool {
     use TokenKind as T;
     matches!(
         kind,
         T::Dot
             | T::QuestionDot
-            | T::AndAnd
-            | T::OrOr
-            | T::FatArrow
-            | T::EqEq
-            | T::NotEq
-            | T::LtEq
-            | T::GtEq
-            | T::Gt
-            | T::RAngle
-            | T::Plus
-            | T::Star
-            | T::Slash
-            | T::Elvis
-            | T::Arrow
-            | T::KwWhen
-            | T::KwElse
-            | T::KwIn
-            | T::NotIn
-            | T::KwIs
-            | T::Pipe
             | T::RParen
             | T::RBracket
             | T::RBrace
+            | T::RAngle
+            | T::Arrow
+            | T::KwElse
             | T::KwErrors
             | T::KwOn
             | T::KwWithin

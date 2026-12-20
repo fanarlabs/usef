@@ -1,0 +1,7 @@
+rule active = orders.values
+  // only orders that still count
+  .filter { it.status != Status.Cancelled }
+
+rule both = a &&
+  // a note between the two halves
+  b

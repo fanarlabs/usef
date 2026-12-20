@@ -1,0 +1,8 @@
+(decl (trust "opaque: implemented in TypeScript; pinned by the fact below") pub (fn truncate (params (param s (ty String)) (param n (ty Number.Nat))) (ty String)))
+(decl (trust "pinned: prefix of length min(n, len)") (lemma truncateExact (params (param s (ty String)) (param n (ty Number.Nat))) (&& (call (. s startsWith) (call truncate s n)) (== (. (call truncate s n) length) (if (<= (. s length) n) (. s length) n)))))
+(decl (trust "opaque: implemented in TypeScript; pinned by the fact below") pub (fn stripPrefix (params (param s (ty String)) (param p (ty String))) (ty String ?)))
+(decl (trust "pinned: p + rest == s") (lemma stripPrefixExact (params (param s (ty String)) (param p (ty String))) (if (call (. s startsWith) p) (== (+ p (call stripPrefix s p)) s) (== (call stripPrefix s p) null))))
+(decl (trust "opaque: implemented in TypeScript; pinned by the facts below") pub (fn trim (params (param s (ty String))) (ty String)))
+(decl (trust "pinned: no space at either edge") (lemma trimEdges (params (param s (ty String))) (! (call edgeSpace (call trim s)))))
+(decl (trust "pinned: clean strings are kept") (lemma trimKeeps (params (param s (ty String))) (=> (! (call edgeSpace s)) (== (call trim s) s))))
+(decl (trust "pinned: outer space is dropped") (lemma trimDrops (params (param a (ty String)) (param s (ty String)) (param b (ty String))) (=> (&& (call isBlank a) (call isBlank b)) (== (call trim (+ (+ a s) b)) (call trim s)))))

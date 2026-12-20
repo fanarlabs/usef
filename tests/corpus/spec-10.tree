@@ -1,0 +1,1 @@
+(decl (auto expire (params (param id (ty OrderId))) (facts (== (?. ([] (. before orders) id) status) (. Status Pending)) (>= (- (call (. Clock now)) (. ([] (. before orders) id) createdAt)) (. 9 minutes))) (. 1 minute) (body (changes (. ([] orders id) status)) (then (== (. ([] (. after orders) id) status) (. Status Cancelled))))))

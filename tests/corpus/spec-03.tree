@@ -1,0 +1,1 @@
+(decl pub (type DateRange (record (field from (ty Time)) (field to (ty Time)) (rule ordered (< from to)))))

@@ -43,10 +43,21 @@ fn line_breaks_inside_parens_are_dropped() {
 }
 
 #[test]
-fn line_break_before_operator_continues() {
-    assert_eq!(kinds("a\n  && b"), [T::Name, T::AndAnd, T::Name]);
-    // but a leading minus starts a new item
+fn only_a_trailing_operator_continues_a_line() {
+    assert_eq!(kinds("a &&\n  b"), [T::Name, T::AndAnd, T::Name]);
+    assert_eq!(
+        kinds("a\n  && b"),
+        [T::Name, T::Newline, T::AndAnd, T::Name]
+    );
     assert_eq!(kinds("a\n-b"), [T::Name, T::Newline, T::Minus, T::Name]);
+    // method chains may start the next line
+    assert_eq!(kinds("a\n  .b"), [T::Name, T::Dot, T::Name]);
+}
+
+#[test]
+fn comment_lines_count_as_blank_lines() {
+    assert_eq!(kinds("a\n  // note\n  .b"), [T::Name, T::Dot, T::Name]);
+    assert_eq!(kinds("a\n// note\n\nb"), [T::Name, T::Newline, T::Name]);
 }
 
 #[test]

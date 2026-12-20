@@ -1,0 +1,2 @@
+(decl (state notes (ty (Map (ty Id) (ty String (refine (<= (. it length) 500)))))))
+(decl pub (action setNote (params (param id (ty Id)) (param note (ty String (refine (<= (. it length) 5000))))) (body (changes ([] notes id)) (then (== ([] (. after notes) id) (call (. Text truncate) note 500))))))

@@ -1,0 +1,4 @@
+(decl pub (type OrderId (= (ty Id))))
+(decl pub (type Qty (= (ty Int (refine (&& (> it 0) (<= it 10_000)))))))
+(decl pub (type Sku (= (ty String (refine (call (. it matches) "[A-Z]{3}-[0-9]{4}"))))))
+(decl pub (type Lines (= (ty (List (ty Line)) (refine (&& (&& (> (. it size) 0) (<= (. it size) 100)) (call (. (trailing (. it map) (lambda (l) (. l sku))) isDistinct))))))))
