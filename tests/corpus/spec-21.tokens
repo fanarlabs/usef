@@ -1,0 +1,773 @@
+2:1 module
+2:8 UNAME Todos
+2:13 NL
+4:1 use
+4:5 UNAME Session
+4:12 NL
+5:1 use
+5:5 UNAME Clock
+5:10 NL
+6:1 use
+6:5 UNAME Postgres
+6:13 NL
+7:1 use
+7:5 UNAME Std
+7:8 /
+7:9 UNAME Number
+7:15 NL
+9:1 pub
+9:5 type
+9:10 UNAME TodoId
+9:17 =
+9:19 UNAME Id
+9:21 NL
+10:1 pub
+10:5 type
+10:10 UNAME Title
+10:17 =
+10:19 UNAME String
+10:26 {
+10:28 it
+10:30 .
+10:31 NAME length
+10:38 >
+10:40 NUMBER 0
+10:42 &&
+10:45 it
+10:47 .
+10:48 NAME length
+10:55 <=
+10:58 NUMBER 200
+10:62 }
+10:63 NL
+11:1 pub
+11:5 type
+11:10 UNAME Limit
+11:17 =
+11:19 UNAME Int
+11:23 {
+11:25 it
+11:28 >
+11:30 NUMBER 0
+11:32 &&
+11:35 it
+11:38 <=
+11:41 NUMBER 1_000
+11:47 }
+11:48 NL
+13:1 pub
+13:5 type
+13:10 UNAME Todo
+13:15 {
+14:3 NAME id
+14:15 :
+14:17 UNAME TodoId
+14:23 NL
+15:3 NAME owner
+15:15 :
+15:17 UNAME Session
+15:24 .
+15:25 UNAME UserId
+15:31 NL
+16:3 NAME title
+16:15 :
+16:17 UNAME Title
+16:22 NL
+17:3 NAME done
+17:15 :
+17:17 UNAME Bool
+17:21 NL
+18:3 NAME createdAt
+18:15 :
+18:17 UNAME Time
+18:21 NL
+19:3 NAME completedAt
+19:15 :
+19:17 UNAME Time
+19:21 ?
+19:22 NL
+20:3 rule
+20:8 NAME doneMeansCompleted
+20:27 =
+20:29 NAME done
+20:34 ==
+20:37 (
+20:38 NAME completedAt
+20:50 !=
+20:53 null
+20:57 )
+21:1 }
+21:2 NL
+23:1 pub
+23:5 error
+23:11 UNAME NotSignedIn
+23:23 {
+23:24 }
+23:25 NL
+24:1 pub
+24:5 error
+24:11 UNAME NotFound
+24:23 {
+24:25 NAME id
+24:27 :
+24:29 UNAME TodoId
+24:36 }
+24:37 NL
+25:1 pub
+25:5 error
+25:11 UNAME NotYours
+25:23 {
+25:25 NAME id
+25:27 :
+25:29 UNAME TodoId
+25:36 }
+25:37 NL
+26:1 pub
+26:5 error
+26:11 UNAME TooMany
+26:23 {
+26:25 NAME limit
+26:30 :
+26:32 UNAME Limit
+26:38 }
+26:39 NL
+28:1 state
+28:7 NAME todos
+28:13 :
+28:15 UNAME Map
+28:18 LANGLE
+28:19 UNAME TodoId
+28:25 ,
+28:27 UNAME Todo
+28:31 RANGLE
+28:32 NL
+30:1 store
+30:7 NAME todos
+30:13 in
+30:16 UNAME Postgres
+30:24 .
+30:25 NAME table
+30:30 (
+30:31 STRING "todos"
+30:38 )
+30:40 {
+31:3 NAME key
+31:15 =
+31:17 NAME id
+31:19 (
+31:20 STRING "id"
+31:24 )
+31:25 NL
+32:3 NAME id
+32:15 =
+32:17 NAME key
+32:20 NL
+33:3 NAME owner
+33:15 =
+33:17 NAME id
+33:19 (
+33:20 STRING "owner_id"
+33:30 )
+33:31 NL
+34:3 NAME title
+34:15 =
+34:17 NAME text
+34:21 (
+34:22 STRING "title"
+34:29 )
+34:30 NL
+35:3 NAME done
+35:15 =
+35:17 NAME bool
+35:21 (
+35:22 STRING "done"
+35:28 )
+35:29 NL
+36:3 NAME createdAt
+36:15 =
+36:17 NAME timestamp
+36:26 (
+36:27 STRING "created_at"
+36:39 )
+36:40 NL
+37:3 NAME completedAt
+37:15 =
+37:17 NAME nullable
+37:25 (
+37:26 NAME timestamp
+37:35 (
+37:36 STRING "completed_at"
+37:50 )
+37:51 )
+38:1 }
+38:2 NL
+40:1 rule
+40:6 NAME keyIsId
+40:14 =
+40:16 NAME todos
+40:21 .
+40:22 NAME all
+40:26 {
+40:28 (
+40:29 NAME k
+40:30 ,
+40:32 NAME t
+40:33 )
+40:35 ->
+40:38 NAME k
+40:40 ==
+40:43 NAME t
+40:44 .
+40:45 NAME id
+40:48 }
+40:49 NL
+42:1 rule
+42:6 NAME limitPerUser
+42:19 =
+42:21 NAME todos
+42:26 .
+42:27 NAME values
+42:33 .
+42:34 NAME all
+42:38 {
+42:40 NAME t
+42:42 ->
+42:45 NAME countFor
+42:53 (
+42:54 NAME t
+42:55 .
+42:56 NAME owner
+42:61 )
+42:63 <=
+42:66 NUMBER 100
+42:70 }
+42:71 NL
+44:1 rule
+44:6 NAME completedGetPurged
+44:25 =
+44:27 NAME todos
+44:32 .
+44:33 NAME values
+44:39 .
+44:40 NAME all
+44:44 {
+45:3 it
+45:5 .
+45:6 NAME done
+45:11 =>
+45:14 NAME eventually
+45:24 (
+45:25 it
+45:27 .
+45:28 NAME id
+45:31 !in
+45:35 NAME todos
+45:40 ,
+45:42 NUMBER 31
+45:44 .
+45:45 NAME days
+45:49 )
+46:1 }
+46:2 NL
+48:1 fn
+48:4 NAME countFor
+48:12 (
+48:13 NAME user
+48:17 :
+48:19 UNAME Session
+48:26 .
+48:27 UNAME UserId
+48:33 )
+48:34 :
+48:36 UNAME Number
+48:42 .
+48:43 UNAME Nat
+48:47 =
+49:3 NAME todos
+49:8 .
+49:9 NAME values
+49:15 .
+49:16 NAME count
+49:22 {
+49:24 it
+49:26 .
+49:27 NAME owner
+49:33 ==
+49:36 NAME user
+49:41 }
+49:42 NL
+51:1 pub
+51:5 fn
+51:8 NAME mine
+51:12 (
+51:13 )
+51:14 :
+51:16 UNAME List
+51:20 LANGLE
+51:21 UNAME Todo
+51:25 RANGLE
+51:27 =
+52:3 NAME todos
+52:8 .
+52:9 NAME values
+52:15 .
+52:16 NAME filter
+52:23 {
+52:25 it
+52:27 .
+52:28 NAME owner
+52:34 ==
+52:37 UNAME Session
+52:44 .
+52:45 NAME user
+52:49 (
+52:50 )
+52:52 }
+52:53 NL
+54:1 pub
+54:5 action
+54:12 NAME add
+54:15 (
+54:16 NAME title
+54:21 :
+54:23 UNAME Title
+54:28 )
+55:3 ->
+55:6 NAME todo
+55:10 :
+55:12 UNAME Todo
+56:3 errors
+56:10 UNAME NotSignedIn
+56:22 |
+56:24 UNAME TooMany
+56:31 NL
+57:1 {
+58:3 NAME user
+58:8 :
+58:10 UNAME Session
+58:17 .
+58:18 UNAME UserId
+58:24 ?
+58:26 =
+58:28 UNAME Session
+58:35 .
+58:36 NAME user
+58:40 (
+58:41 )
+58:42 NL
+60:3 fails
+60:9 {
+61:5 UNAME NotSignedIn
+61:16 (
+61:17 )
+61:19 when
+61:24 NAME user
+61:29 ==
+61:32 null
+61:36 NL
+62:5 UNAME TooMany
+62:12 (
+62:13 NUMBER 100
+62:16 )
+62:19 when
+62:24 before
+62:30 .
+62:31 NAME countFor
+62:39 (
+62:40 NAME user
+62:44 )
+62:46 >=
+62:49 NUMBER 100
+63:3 }
+63:4 NL
+64:3 changes
+64:11 {
+64:13 NAME todos
+64:18 [
+64:19 NAME todo
+64:23 .
+64:24 NAME id
+64:26 ]
+64:28 }
+64:29 NL
+65:3 then
+65:8 {
+66:5 NAME todo
+66:9 .
+66:10 NAME id
+66:13 !in
+66:17 before
+66:23 .
+66:24 NAME todos
+66:29 NL
+67:5 NAME todo
+67:9 .
+67:10 NAME owner
+67:22 ==
+67:25 NAME user
+67:29 NL
+68:5 NAME todo
+68:9 .
+68:10 NAME title
+68:22 ==
+68:25 NAME title
+68:30 NL
+69:5 NAME todo
+69:9 .
+69:10 NAME done
+69:22 ==
+69:25 false
+69:30 NL
+70:5 NAME todo
+70:9 .
+70:10 NAME createdAt
+70:22 ==
+70:25 UNAME Clock
+70:30 .
+70:31 NAME now
+70:34 (
+70:35 )
+70:36 NL
+71:5 NAME todo
+71:9 .
+71:10 NAME completedAt
+71:22 ==
+71:25 null
+71:29 NL
+72:5 after
+72:10 .
+72:11 NAME todos
+72:16 [
+72:17 NAME todo
+72:21 .
+72:22 NAME id
+72:24 ]
+72:26 ==
+72:29 NAME todo
+73:3 }
+74:1 }
+74:2 NL
+76:1 pub
+76:5 action
+76:12 NAME complete
+76:20 (
+76:21 NAME id
+76:23 :
+76:25 UNAME TodoId
+76:31 )
+77:3 errors
+77:10 UNAME NotSignedIn
+77:22 |
+77:24 UNAME NotFound
+77:33 |
+77:35 UNAME NotYours
+77:43 NL
+78:1 {
+79:3 NAME todo
+79:8 :
+79:10 UNAME Todo
+79:14 ?
+79:16 =
+79:18 before
+79:24 .
+79:25 NAME todos
+79:30 [
+79:31 NAME id
+79:33 ]
+79:34 NL
+81:3 fails
+81:9 {
+82:5 UNAME NotSignedIn
+82:16 (
+82:17 )
+82:19 when
+82:24 UNAME Session
+82:31 .
+82:32 NAME user
+82:36 (
+82:37 )
+82:39 ==
+82:42 null
+82:46 NL
+83:5 UNAME NotFound
+83:13 (
+83:14 NAME id
+83:16 )
+83:19 when
+83:24 NAME todo
+83:29 ==
+83:32 null
+83:36 NL
+84:5 UNAME NotYours
+84:13 (
+84:14 NAME id
+84:16 )
+84:19 when
+84:24 NAME todo
+84:28 .
+84:29 NAME owner
+84:35 !=
+84:38 UNAME Session
+84:45 .
+84:46 NAME user
+84:50 (
+84:51 )
+85:3 }
+85:4 NL
+86:3 changes
+86:11 {
+86:13 NAME todos
+86:18 [
+86:19 NAME id
+86:21 ]
+86:22 .
+86:23 NAME done
+86:27 ,
+86:29 NAME todos
+86:34 [
+86:35 NAME id
+86:37 ]
+86:38 .
+86:39 NAME completedAt
+86:51 }
+86:52 NL
+87:3 then
+87:8 {
+88:5 after
+88:10 .
+88:11 NAME todos
+88:16 [
+88:17 NAME id
+88:19 ]
+88:20 .
+88:21 NAME done
+88:26 ==
+88:29 true
+88:33 NL
+89:5 after
+89:10 .
+89:11 NAME todos
+89:16 [
+89:17 NAME id
+89:19 ]
+89:20 .
+89:21 NAME completedAt
+89:33 ==
+89:36 (
+89:37 NAME todo
+89:41 .
+89:42 NAME completedAt
+89:54 ?:
+89:57 UNAME Clock
+89:62 .
+89:63 NAME now
+89:66 (
+89:67 )
+89:68 )
+90:3 }
+91:1 }
+91:2 NL
+93:1 pub
+93:5 action
+93:12 NAME remove
+93:18 (
+93:19 NAME id
+93:21 :
+93:23 UNAME TodoId
+93:29 )
+94:3 errors
+94:10 UNAME NotSignedIn
+94:22 |
+94:24 UNAME NotFound
+94:33 |
+94:35 UNAME NotYours
+94:43 NL
+95:1 {
+96:3 NAME todo
+96:8 :
+96:10 UNAME Todo
+96:14 ?
+96:16 =
+96:18 before
+96:24 .
+96:25 NAME todos
+96:30 [
+96:31 NAME id
+96:33 ]
+96:34 NL
+98:3 fails
+98:9 {
+99:5 UNAME NotSignedIn
+99:16 (
+99:17 )
+99:19 when
+99:24 UNAME Session
+99:31 .
+99:32 NAME user
+99:36 (
+99:37 )
+99:39 ==
+99:42 null
+99:46 NL
+100:5 UNAME NotFound
+100:13 (
+100:14 NAME id
+100:16 )
+100:19 when
+100:24 NAME todo
+100:29 ==
+100:32 null
+100:36 NL
+101:5 UNAME NotYours
+101:13 (
+101:14 NAME id
+101:16 )
+101:19 when
+101:24 NAME todo
+101:28 .
+101:29 NAME owner
+101:35 !=
+101:38 UNAME Session
+101:45 .
+101:46 NAME user
+101:50 (
+101:51 )
+102:3 }
+102:4 NL
+103:3 changes
+103:11 {
+103:13 NAME todos
+103:18 [
+103:19 NAME id
+103:21 ]
+103:23 }
+103:24 NL
+104:3 then
+104:11 {
+104:13 NAME id
+104:16 !in
+104:20 after
+104:25 .
+104:26 NAME todos
+104:32 }
+105:1 }
+105:2 NL
+107:1 auto
+107:6 action
+107:13 NAME purge
+107:18 (
+107:19 NAME id
+107:21 :
+107:23 UNAME TodoId
+107:29 )
+108:3 on
+108:6 {
+109:5 before
+109:11 .
+109:12 NAME todos
+109:17 [
+109:18 NAME id
+109:20 ]
+109:21 ?.
+109:23 NAME done
+109:28 ==
+109:31 true
+109:35 NL
+110:5 UNAME Clock
+110:10 .
+110:11 NAME now
+110:14 (
+110:15 )
+110:17 -
+110:19 before
+110:25 .
+110:26 NAME todos
+110:31 [
+110:32 NAME id
+110:34 ]
+110:35 .
+110:36 NAME completedAt
+110:48 >=
+110:51 NUMBER 30
+110:53 .
+110:54 NAME days
+111:3 }
+112:3 within
+112:10 NUMBER 1
+112:11 .
+112:12 NAME day
+112:15 NL
+113:1 {
+114:3 changes
+114:11 {
+114:13 NAME todos
+114:18 [
+114:19 NAME id
+114:21 ]
+114:23 }
+114:24 NL
+115:3 then
+115:11 {
+115:13 NAME id
+115:16 !in
+115:20 after
+115:25 .
+115:26 NAME todos
+115:32 }
+116:1 }
+116:2 NL
+119:1 pub
+119:5 action
+119:12 NAME restore
+119:19 (
+119:20 NAME todo
+119:24 :
+119:26 UNAME Todo
+119:30 )
+119:32 {
+120:3 needs
+120:9 {
+121:5 NAME todo
+121:9 .
+121:10 NAME id
+121:13 !in
+121:17 before
+121:23 .
+121:24 NAME todos
+121:29 NL
+122:5 before
+122:11 .
+122:12 NAME countFor
+122:20 (
+122:21 NAME todo
+122:25 .
+122:26 NAME owner
+122:31 )
+122:33 <
+122:35 NUMBER 100
+123:3 }
+123:4 NL
+124:3 changes
+124:11 {
+124:13 NAME todos
+124:18 [
+124:19 NAME todo
+124:23 .
+124:24 NAME id
+124:26 ]
+124:28 }
+124:29 NL
+125:3 then
+125:11 {
+125:13 after
+125:18 .
+125:19 NAME todos
+125:24 [
+125:25 NAME todo
+125:29 .
+125:30 NAME id
+125:32 ]
+125:34 ==
+125:37 NAME todo
+125:42 }
+126:1 }

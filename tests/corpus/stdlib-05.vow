@@ -1,0 +1,46 @@
+module Accounts
+
+use Std/Text
+
+pub type Login = String {
+  it.length >= 3 && it.length <= 30 &&
+  it.matches("[A-Za-z0-9_]+")
+}
+pub type Handle = String { it.length <= 30 }
+
+pub type Account {
+  id: Id
+  login: Login
+  handle: Handle
+}
+
+pub error LoginTaken { login: Login }
+
+state accounts : Map<Id, Account>
+
+rule handleIsFolded = accounts.values.all {
+  it.handle == Text.fold(it.login)
+}
+rule uniqueHandles =
+  accounts.values.map { a -> a.handle }.isDistinct()
+
+fn taken(login: Login): Bool =
+  accounts.values.any {
+    it.handle == Text.fold(login)
+  }
+
+pub action signUp(login: Login)
+  -> account: Account
+  errors LoginTaken
+{
+  fails {
+    LoginTaken(login) when before.taken(login)
+  }
+  changes { accounts[account.id] }
+  then {
+    account.id !in before.accounts
+    account.login  == login
+    account.handle == Text.fold(login)
+    after.accounts[account.id] == account
+  }
+}

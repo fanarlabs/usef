@@ -1,0 +1,3 @@
+trust "SHA-256 collisions are not a practical risk"
+lemma digestInjective(a: String, b: String) =
+  a != b => Crypto.digest(a) != Crypto.digest(b)

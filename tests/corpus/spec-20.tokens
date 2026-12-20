@@ -1,0 +1,21 @@
+2:1 external
+2:10 module
+2:17 UNAME Clock
+2:22 NL
+5:1 trust
+5:7 STRING "the server clock is right to the millisecond and never goes backwards"
+5:78 NL
+6:1 state
+6:7 NAME current
+6:15 :
+6:17 UNAME Time
+6:21 NL
+8:1 pub
+8:5 fn
+8:8 NAME now
+8:11 (
+8:12 )
+8:13 :
+8:15 UNAME Time
+8:20 =
+8:22 NAME current

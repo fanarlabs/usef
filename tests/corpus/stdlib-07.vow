@@ -1,0 +1,6 @@
+state notes : Map<Id, String { it.length <= 500 }>
+
+pub action setNote(id: Id, note: String { it.length <= 5000 }) {
+  changes { notes[id] }
+  then    { after.notes[id] == Text.truncate(note, 500) }
+}

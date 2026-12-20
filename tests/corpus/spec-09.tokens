@@ -1,0 +1,156 @@
+1:1 pub
+1:5 action
+1:12 NAME placeOrder
+1:22 (
+1:23 NAME lines
+1:28 :
+1:30 UNAME Lines
+1:35 )
+2:3 ->
+2:6 NAME order
+2:11 :
+2:13 UNAME Order
+3:3 errors
+3:10 UNAME Permissions
+3:21 .
+3:22 UNAME NotSignedIn
+3:34 |
+3:36 UNAME UnknownSku
+3:47 |
+3:49 UNAME OutOfStock
+3:59 NL
+4:1 {
+5:3 NAME missing
+5:11 :
+5:13 UNAME Line
+5:17 ?
+5:19 =
+5:21 NAME lines
+5:26 .
+5:27 NAME find
+5:32 {
+5:34 it
+5:36 .
+5:37 NAME sku
+5:41 !in
+5:45 before
+5:51 .
+5:52 NAME prices
+5:59 }
+5:60 NL
+6:3 NAME short
+6:11 :
+6:13 UNAME Line
+6:17 ?
+6:19 =
+6:21 NAME lines
+6:26 .
+6:27 NAME find
+6:32 {
+6:34 it
+6:36 .
+6:37 NAME qty
+6:41 >
+6:43 before
+6:49 .
+6:50 NAME available
+6:59 (
+6:60 it
+6:62 .
+6:63 NAME sku
+6:66 )
+6:68 }
+6:69 NL
+8:3 fails
+8:9 {
+9:5 UNAME Permissions
+9:16 .
+9:17 NAME requireSignedIn
+9:32 (
+9:33 )
+9:34 NL
+10:5 UNAME UnknownSku
+10:15 (
+10:16 NAME missing
+10:23 .
+10:24 NAME sku
+10:27 )
+10:29 when
+10:34 NAME missing
+10:42 !=
+10:45 null
+10:49 NL
+11:5 UNAME OutOfStock
+11:15 (
+11:16 NAME short
+11:21 .
+11:22 NAME sku
+11:25 )
+11:29 when
+11:34 NAME short
+11:40 !=
+11:43 null
+12:3 }
+12:4 NL
+13:3 changes
+13:11 {
+13:13 NAME orders
+13:19 [
+13:20 NAME order
+13:25 .
+13:26 NAME id
+13:28 ]
+13:30 }
+13:31 NL
+14:3 then
+14:8 {
+15:5 NAME order
+15:10 .
+15:11 NAME id
+15:14 !in
+15:18 before
+15:24 .
+15:25 NAME orders
+15:31 NL
+16:5 NAME order
+16:10 .
+16:11 NAME lines
+16:18 ==
+16:21 NAME lines
+16:26 NL
+17:5 NAME order
+17:10 .
+17:11 NAME total
+17:18 ==
+17:21 NAME lines
+17:26 .
+17:27 NAME sum
+17:31 {
+17:33 before
+17:39 .
+17:40 NAME lineTotal
+17:49 (
+17:50 it
+17:52 )
+17:54 }
+17:55 NL
+18:5 NAME order
+18:10 .
+18:11 NAME status
+18:18 ==
+18:21 UNAME Status
+18:27 .
+18:28 UNAME Pending
+18:35 NL
+19:5 after
+19:10 .
+19:11 NAME orders
+19:17 [
+19:18 NAME order
+19:23 .
+19:24 NAME id
+19:26 ]
+19:28 ==
+19:31 NAME order
+20:3 }
+21:1 }

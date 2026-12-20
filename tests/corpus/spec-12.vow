@@ -1,0 +1,11 @@
+state todos : Map<TodoId, Todo>
+
+store todos in Postgres.table("todos") {
+  key         = id("id")
+  id          = key
+  owner       = id("owner_id")
+  title       = text("title")
+  done        = bool("done")
+  createdAt   = timestamp("created_at")
+  completedAt = nullable(timestamp("completed_at"))
+}

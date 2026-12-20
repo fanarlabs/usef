@@ -1,0 +1,8 @@
+// clock.vow
+external module Clock
+
+// the time now; the outside world moves it forward between actions
+trust "the server clock is right to the millisecond and never goes backwards"
+state current : Time
+
+pub fn now(): Time = current

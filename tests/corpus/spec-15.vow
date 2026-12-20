@@ -1,0 +1,7 @@
+system AdminApp
+
+use Shop
+use Permissions
+
+expose Shop.refund
+expose Permissions.grant

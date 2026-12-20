@@ -1,0 +1,5 @@
+trust "a value only the adapter looks inside"
+pub type Cell
+
+trust "SQL NULL comes back as null"
+lemma nullKeeps<T>(c: Column<T>) = read(nullable(c), write(nullable(c), null)) == null

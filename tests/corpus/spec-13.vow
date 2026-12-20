@@ -1,0 +1,128 @@
+external module Postgres
+
+// A Postgres table or column name: lowercase, at most 63 characters.
+pub type Name = String { it.matches("[a-z_][a-z0-9_]{0,62}") }
+
+pub type Table = { name: Name }
+
+pub fn table(name: Name): Table = Table(name)
+
+// Column types: which Vow type each one holds
+pub type BigInt = Int { it >= -9_223_372_036_854_775_808 && it <= 9_223_372_036_854_775_807 }
+
+pub type Kind {
+  Text Id BigInt Numeric Boolean Timestamp Millis Tag Json
+}
+
+pub type Column<T> = { name: Name, kind: Kind, nullable: Bool }
+
+pub fn id(name: Name): Column<Id>             = Column(name, Kind.Id, false)         // text
+pub fn text(name: Name): Column<String>       = Column(name, Kind.Text, false)       // text
+pub fn int(name: Name): Column<BigInt>        = Column(name, Kind.BigInt, false)     // bigint
+pub fn decimal(name: Name): Column<Decimal>   = Column(name, Kind.Numeric, false)    // numeric
+pub fn bool(name: Name): Column<Bool>         = Column(name, Kind.Boolean, false)    // boolean
+pub fn timestamp(name: Name): Column<Time>    = Column(name, Kind.Timestamp, false)  // timestamptz
+pub fn duration(name: Name): Column<Duration> = Column(name, Kind.Millis, false)     // bigint, milliseconds
+pub fn tag<T>(name: Name): Column<T>          = Column(name, Kind.Tag, false)        // text, a variant's name
+pub fn json<T>(name: Name): Column<T>         = Column(name, Kind.Json, false)       // jsonb, JSON wire form
+
+// An optional field: the same column type, and SQL NULL for null.
+pub fn nullable<T>(c: Column<T>): Column<T?> = Column(c.name, c.kind, true)
+
+// What Postgres holds
+trust "a value as Postgres holds it; only the adapter looks inside"
+pub type Cell
+
+pub type Row = Map<Name, Cell>
+pub type Ref = { table: Name, key: Cell }
+
+trust "only this app writes to its tables, and only through transaction"
+state rows : Map<Ref, Row>
+
+// Saving and loading one value
+trust "how the adapter turns a value into a cell for its column type"
+fn write<T>(c: Column<T>, v: T): Cell
+
+trust "how the adapter turns a cell back into a value"
+fn read<T>(c: Column<T>, cell: Cell): T?
+
+// What goes in comes out exactly the same: one fact per column type.
+trust "text keeps every string exactly, in a UTF-8 database"
+lemma textKeeps(n: Name, v: String) = read(text(n), write(text(n), v)) == v
+
+trust "text keeps every Id exactly"
+lemma idKeeps(n: Name, v: Id) = read(id(n), write(id(n), v)) == v
+
+trust "bigint keeps every whole number in its range exactly"
+lemma intKeeps(n: Name, v: BigInt) = read(int(n), write(int(n), v)) == v
+
+trust "numeric keeps every decimal exactly, scale included"
+lemma decimalKeeps(n: Name, v: Decimal) = read(decimal(n), write(decimal(n), v)) == v
+
+trust "boolean keeps true and false"
+lemma boolKeeps(n: Name, v: Bool) = read(bool(n), write(bool(n), v)) == v
+
+trust "timestamptz keeps every Time from 1970 to 9999 to the millisecond"
+lemma timestampKeeps(n: Name, v: Time) = read(timestamp(n), write(timestamp(n), v)) == v
+
+trust "bigint milliseconds keep every Duration exactly"
+lemma durationKeeps(n: Name, v: Duration) = read(duration(n), write(duration(n), v)) == v
+
+trust "text keeps the name of every variant without fields"
+lemma tagKeeps<T>(n: Name, v: T) = read(tag(n), write(tag(n), v)) == v
+
+trust "jsonb keeps every value's JSON wire form"
+lemma jsonKeeps<T>(n: Name, v: T) = read(json(n), write(json(n), v)) == v
+
+trust "SQL NULL comes back as null, and a nullable column keeps every other value as its column type does"
+lemma nullKeeps<T>(c: Column<T>) = read(nullable(c), write(nullable(c), null)) == null
+
+// Ordering, for when the implementation sorts or compares in SQL
+trust "text comparisons use COLLATE \"C\", which orders UTF-8 by code point"
+lemma textOrder(n: Name, a: String, b: String) = (a < b) == sortsBefore(write(text(n), a), write(text(n), b))
+
+trust "how Postgres orders two cells of the same column type"
+fn sortsBefore(a: Cell, b: Cell): Bool
+
+// Reading
+pub fn get(r: Ref): Row? = rows[r]
+
+// Every row of a table whose column holds this value.
+pub fn find(db: Map<Ref, Row>, t: Name, col: Name, value: Cell): Set<Ref> =
+  db.keys.filter { r -> r.table == t && (db[r] ?: Map.empty())[col] == value }
+
+// Changing: one serializable transaction
+pub type Scan = { table: Name, col: Name, value: Cell, found: Set<Ref> }
+
+pub type Outcome {
+  Committed
+  Conflict      // another transaction got in the way; nothing changed
+  Unknown       // the connection dropped during COMMIT
+}
+
+// Everything the transaction read is still true in this state.
+fn stillTrue(s: Map<Ref, Row>, reads: Map<Ref, Row?>, scans: List<Scan>): Bool =
+  reads.all { (r, v) -> s[r] == v } &&
+  scans.all { x -> find(s, x.table, x.col, x.value) == x.found }
+
+// new is old with exactly these writes applied (null deletes).
+fn applies(old: Map<Ref, Row>, new: Map<Ref, Row>, writes: Map<Ref, Row?>): Bool =
+  writes.all { (r, v) -> new[r] == v } &&
+  new.keys.all { r -> r in writes || new[r] == old[r] } &&
+  old.keys.all { r -> r in writes || r in new }
+
+trust "SERIALIZABLE isolation: a transaction commits only if it could have run alone, and a commit is durable"
+pub action transaction(reads: Map<Ref, Row?>, scans: List<Scan>, writes: Map<Ref, Row?>)
+  -> outcome: Outcome
+{
+  changes { rows }
+  then {
+    outcome is Outcome.Committed =>
+      stillTrue(before.rows, reads, scans) && applies(before.rows, after.rows, writes)
+    outcome is Outcome.Conflict =>
+      after.rows == before.rows
+    outcome is Outcome.Unknown =>
+      (stillTrue(before.rows, reads, scans) && applies(before.rows, after.rows, writes))
+      || after.rows == before.rows
+  }
+}

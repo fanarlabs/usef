@@ -1,0 +1,30 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  reference:
+    # The golden .tokens files must match what the reference parser says.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install lark
+      - run: cd tests/reference && python3 vowparse.py ../corpus/*.vow | tail -1 | grep -q 'failures: 0 of'
+      - run: python3 tests/reference/dump_tokens.py tests/corpus/*.vow tests/edge/*.vow && git diff --exit-code tests/

@@ -1,0 +1,4 @@
+pub action a(x: Int) {
+  m : Map<Id, Number.Nat>= before.counts
+  then { after.counts == m }
+}

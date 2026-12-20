@@ -1,0 +1,20 @@
+migration addPriorityAndLimit {
+  changes { todos }
+  then {
+    after.todos.values.all { it.priority == Priority.Normal }
+    after.todos.values.all { t ->
+      t.id in before.todos.values
+        .filter { it.owner == t.owner }
+        .sortedBy { it.createdAt }
+        .takeLast(100)
+        .map { it.id }
+    }
+    after.todos.values.all { t ->
+      before.todos[t.id]?.owner == t.owner &&
+      before.todos[t.id]?.title == t.title &&
+      before.todos[t.id]?.done == t.done &&
+      before.todos[t.id]?.createdAt == t.createdAt &&
+      before.todos[t.id]?.completedAt == t.completedAt
+    }
+  }
+}

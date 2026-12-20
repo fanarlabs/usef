@@ -1,0 +1,2 @@
+state a : String { it.length <= 5 }?
+state b : String? { it.length <= 5 }

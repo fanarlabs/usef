@@ -1,0 +1,25 @@
+1:1 state
+1:7 NAME a
+1:9 :
+1:11 UNAME String
+1:18 {
+1:20 it
+1:22 .
+1:23 NAME length
+1:30 <=
+1:33 NUMBER 5
+1:35 }
+1:36 ?
+1:37 NL
+2:1 state
+2:7 NAME b
+2:9 :
+2:11 UNAME String
+2:17 ?
+2:19 {
+2:21 it
+2:23 .
+2:24 NAME length
+2:31 <=
+2:34 NUMBER 5
+2:36 }

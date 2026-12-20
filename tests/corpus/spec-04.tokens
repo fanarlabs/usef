@@ -1,0 +1,28 @@
+1:1 pub
+1:5 type
+1:10 UNAME Status
+1:18 {
+1:20 UNAME Pending
+1:29 UNAME Paying
+1:37 UNAME Paid
+1:43 UNAME Cancelled
+1:53 }
+1:54 NL
+2:1 pub
+2:5 type
+2:10 UNAME Outcome
+2:18 {
+2:20 UNAME Charged
+2:28 {
+2:30 NAME chargeId
+2:38 :
+2:40 UNAME Id
+2:43 }
+2:46 UNAME Declined
+2:55 {
+2:57 NAME reason
+2:63 :
+2:65 UNAME Reason
+2:72 }
+2:75 UNAME Timeout
+2:83 }

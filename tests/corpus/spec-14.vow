@@ -1,0 +1,7 @@
+system CustomerApp
+
+use Shop
+
+expose Shop.placeOrder
+expose Shop.pay
+expose Shop.myOrders

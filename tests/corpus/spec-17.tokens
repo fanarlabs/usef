@@ -1,0 +1,32 @@
+1:1 trust
+1:7 STRING "SHA-256 collisions are not a practical risk"
+1:52 NL
+2:1 lemma
+2:7 NAME digestInjective
+2:22 (
+2:23 NAME a
+2:24 :
+2:26 UNAME String
+2:32 ,
+2:34 NAME b
+2:35 :
+2:37 UNAME String
+2:43 )
+2:45 =
+3:3 NAME a
+3:5 !=
+3:8 NAME b
+3:10 =>
+3:13 UNAME Crypto
+3:19 .
+3:20 NAME digest
+3:26 (
+3:27 NAME a
+3:28 )
+3:30 !=
+3:33 UNAME Crypto
+3:39 .
+3:40 NAME digest
+3:46 (
+3:47 NAME b
+3:48 )

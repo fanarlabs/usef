@@ -1,0 +1,422 @@
+2:1 trust
+2:7 STRING "opaque: Std's version-pinned Unicode case tables"
+2:57 NL
+3:1 pub
+3:5 fn
+3:8 NAME lower
+3:13 (
+3:14 NAME s
+3:15 :
+3:17 UNAME String
+3:23 )
+3:24 :
+3:26 UNAME String
+3:32 NL
+5:1 trust
+5:7 STRING "opaque: Std's version-pinned Unicode case tables"
+5:57 NL
+6:1 pub
+6:5 fn
+6:8 NAME upper
+6:13 (
+6:14 NAME s
+6:15 :
+6:17 UNAME String
+6:23 )
+6:24 :
+6:26 UNAME String
+6:32 NL
+8:1 trust
+8:7 STRING "case mapping is idempotent"
+8:35 NL
+9:1 lemma
+9:7 NAME lowerTwice
+9:17 (
+9:18 NAME s
+9:19 :
+9:21 UNAME String
+9:27 )
+9:29 =
+10:3 NAME lower
+10:8 (
+10:9 NAME lower
+10:14 (
+10:15 NAME s
+10:16 )
+10:17 )
+10:19 ==
+10:22 NAME lower
+10:27 (
+10:28 NAME s
+10:29 )
+10:30 NL
+12:1 trust
+12:7 STRING "ASCII lowercasing is per letter"
+12:40 NL
+13:1 lemma
+13:7 NAME lowerAscii
+13:17 (
+13:18 NAME a
+13:19 :
+13:21 UNAME Ascii
+13:26 ,
+13:28 NAME b
+13:29 :
+13:31 UNAME Ascii
+13:36 )
+13:38 =
+14:3 NAME isAscii
+14:10 (
+14:11 NAME lower
+14:16 (
+14:17 NAME a
+14:18 )
+14:19 )
+14:21 &&
+15:3 NAME lower
+15:8 (
+15:9 NAME a
+15:10 )
+15:11 .
+15:12 NAME length
+15:19 ==
+15:22 NAME a
+15:23 .
+15:24 NAME length
+15:31 &&
+16:3 !
+16:4 NAME lower
+16:9 (
+16:10 NAME a
+16:11 )
+16:12 .
+16:13 NAME matches
+16:20 (
+16:21 STRING ".*[A-Z].*"
+16:32 )
+16:34 &&
+17:3 NAME lower
+17:8 (
+17:9 NAME a
+17:11 +
+17:13 NAME b
+17:14 )
+17:16 ==
+17:19 NAME lower
+17:24 (
+17:25 NAME a
+17:26 )
+17:28 +
+17:30 NAME lower
+17:35 (
+17:36 NAME b
+17:37 )
+17:38 NL
+19:1 trust
+19:7 STRING "ASCII without capitals is kept"
+19:39 NL
+20:1 lemma
+20:7 NAME lowerAsciiKeeps
+20:22 (
+20:23 NAME a
+20:24 :
+20:26 UNAME Ascii
+20:31 )
+20:33 =
+21:3 !
+21:4 NAME a
+21:5 .
+21:6 NAME matches
+21:13 (
+21:14 STRING ".*[A-Z].*"
+21:25 )
+21:27 =>
+21:30 NAME lower
+21:35 (
+21:36 NAME a
+21:37 )
+21:39 ==
+21:42 NAME a
+21:43 NL
+27:1 trust
+27:7 STRING "opaque: Std's version-pinned Unicode case-folding tables"
+27:65 NL
+28:1 pub
+28:5 fn
+28:8 NAME fold
+28:12 (
+28:13 NAME s
+28:14 :
+28:16 UNAME String
+28:22 )
+28:23 :
+28:25 UNAME String
+28:31 NL
+30:1 trust
+30:7 STRING "folding is idempotent"
+30:30 NL
+31:1 lemma
+31:7 NAME foldTwice
+31:16 (
+31:17 NAME s
+31:18 :
+31:20 UNAME String
+31:26 )
+31:28 =
+32:3 NAME fold
+32:7 (
+32:8 NAME fold
+32:12 (
+32:13 NAME s
+32:14 )
+32:15 )
+32:17 ==
+32:20 NAME fold
+32:24 (
+32:25 NAME s
+32:26 )
+32:27 NL
+34:1 trust
+34:7 STRING "ASCII folding is lowercasing"
+34:37 NL
+35:1 lemma
+35:7 NAME foldAscii
+35:16 (
+35:17 NAME a
+35:18 :
+35:20 UNAME Ascii
+35:25 )
+35:27 =
+36:3 NAME fold
+36:7 (
+36:8 NAME a
+36:9 )
+36:11 ==
+36:14 NAME lower
+36:19 (
+36:20 NAME a
+36:21 )
+36:22 NL
+40:1 trust
+40:7 STRING "opaque: Std's version-pinned Unicode normalisation tables"
+40:66 NL
+41:1 pub
+41:5 fn
+41:8 NAME normalize
+41:17 (
+41:18 NAME s
+41:19 :
+41:21 UNAME String
+41:27 )
+41:28 :
+41:30 UNAME String
+41:36 NL
+43:1 trust
+43:7 STRING "NFC is idempotent"
+43:26 NL
+44:1 lemma
+44:7 NAME normalizeTwice
+44:21 (
+44:22 NAME s
+44:23 :
+44:25 UNAME String
+44:31 )
+44:33 =
+45:3 NAME normalize
+45:12 (
+45:13 NAME normalize
+45:22 (
+45:23 NAME s
+45:24 )
+45:25 )
+45:27 ==
+45:30 NAME normalize
+45:39 (
+45:40 NAME s
+45:41 )
+45:42 NL
+47:1 trust
+47:7 STRING "ASCII is already NFC"
+47:29 NL
+48:1 lemma
+48:7 NAME normalizeAscii
+48:21 (
+48:22 NAME a
+48:23 :
+48:25 UNAME Ascii
+48:30 )
+48:32 =
+49:3 NAME normalize
+49:12 (
+49:13 NAME a
+49:14 )
+49:16 ==
+49:19 NAME a
+49:20 NL
+52:1 trust
+52:7 STRING "opaque: implemented in TypeScript; only its facts are known"
+52:68 NL
+53:1 pub
+53:5 fn
+53:8 NAME split
+53:13 (
+53:14 NAME s
+53:15 :
+53:17 UNAME String
+53:23 ,
+53:25 NAME sep
+53:28 :
+53:30 UNAME Sep
+53:33 )
+53:34 :
+53:36 UNAME List
+53:40 LANGLE
+53:41 UNAME String
+53:47 RANGLE
+53:48 NL
+55:1 trust
+55:7 STRING "opaque: implemented in TypeScript; only its facts are known"
+55:68 NL
+56:1 pub
+56:5 fn
+56:8 NAME join
+56:12 (
+56:13 NAME parts
+56:18 :
+56:20 UNAME List
+56:24 LANGLE
+56:25 UNAME String
+56:31 RANGLE
+56:32 ,
+56:34 NAME sep
+56:37 :
+56:39 UNAME String
+56:45 )
+56:46 :
+56:48 UNAME String
+56:54 NL
+58:1 trust
+58:7 STRING "join undoes split"
+58:26 NL
+59:1 lemma
+59:7 NAME joinSplit
+59:16 (
+59:17 NAME s
+59:18 :
+59:20 UNAME String
+59:26 ,
+59:28 NAME sep
+59:31 :
+59:33 UNAME Sep
+59:36 )
+59:38 =
+60:3 NAME join
+60:7 (
+60:8 NAME split
+60:13 (
+60:14 NAME s
+60:15 ,
+60:17 NAME sep
+60:20 )
+60:21 ,
+60:23 NAME sep
+60:26 )
+60:28 ==
+60:31 NAME s
+60:32 NL
+62:1 trust
+62:7 STRING "split parts never contain sep"
+62:38 NL
+63:1 lemma
+63:7 NAME splitParts
+63:17 (
+63:18 NAME s
+63:19 :
+63:21 UNAME String
+63:27 ,
+63:29 NAME sep
+63:32 :
+63:34 UNAME Sep
+63:37 )
+63:39 =
+64:3 NAME split
+64:8 (
+64:9 NAME s
+64:10 ,
+64:12 NAME sep
+64:15 )
+64:16 .
+64:17 NAME size
+64:22 >=
+64:25 NUMBER 1
+64:27 &&
+65:3 NAME split
+65:8 (
+65:9 NAME s
+65:10 ,
+65:12 NAME sep
+65:15 )
+65:16 .
+65:17 NAME all
+65:21 {
+65:23 !
+65:24 it
+65:26 .
+65:27 NAME contains
+65:35 (
+65:36 NAME sep
+65:39 )
+65:41 }
+65:42 NL
+67:1 trust
+67:7 STRING "join keeps every part"
+67:30 NL
+68:1 lemma
+68:7 NAME joinParts
+68:16 (
+68:17 NAME ps
+68:19 :
+68:21 UNAME List
+68:25 LANGLE
+68:26 UNAME String
+68:32 RANGLE
+68:33 ,
+68:35 NAME sep
+68:38 :
+68:40 UNAME String
+68:46 )
+68:48 =
+69:3 NAME ps
+69:5 .
+69:6 NAME all
+69:10 {
+69:12 NAME join
+69:16 (
+69:17 NAME ps
+69:19 ,
+69:21 NAME sep
+69:24 )
+69:25 .
+69:26 NAME contains
+69:34 (
+69:35 it
+69:37 )
+69:39 }
+69:41 &&
+70:3 NAME join
+70:7 (
+70:8 NAME ps
+70:10 ,
+70:12 NAME sep
+70:15 )
+70:16 .
+70:17 NAME length
+70:24 >=
+70:27 NAME ps
+70:29 .
+70:30 NAME sum
+70:34 {
+70:36 it
+70:38 .
+70:39 NAME length
+70:46 }

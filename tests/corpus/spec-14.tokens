@@ -1,0 +1,20 @@
+1:1 system
+1:8 UNAME CustomerApp
+1:19 NL
+3:1 use
+3:5 UNAME Shop
+3:9 NL
+5:1 expose
+5:8 UNAME Shop
+5:12 .
+5:13 NAME placeOrder
+5:23 NL
+6:1 expose
+6:8 UNAME Shop
+6:12 .
+6:13 NAME pay
+6:16 NL
+7:1 expose
+7:8 UNAME Shop
+7:12 .
+7:13 NAME myOrders

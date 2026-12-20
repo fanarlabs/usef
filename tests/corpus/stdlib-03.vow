@@ -1,0 +1,34 @@
+trust "opaque: implemented in TypeScript; pinned by the fact below"
+pub fn truncate(s: String, n: Number.Nat): String
+
+trust "pinned: prefix of length min(n, len)"
+lemma truncateExact(s: String, n: Number.Nat) =
+  s.startsWith(truncate(s, n)) &&
+  truncate(s, n).length ==
+    (if (s.length <= n) s.length else n)
+
+trust "opaque: implemented in TypeScript; pinned by the fact below"
+pub fn stripPrefix(s: String, p: String): String?
+
+trust "pinned: p + rest == s"
+lemma stripPrefixExact(s: String, p: String) =
+  if (s.startsWith(p))
+    p + stripPrefix(s, p) == s
+  else
+    stripPrefix(s, p) == null
+
+trust "opaque: implemented in TypeScript; pinned by the facts below"
+pub fn trim(s: String): String
+
+trust "pinned: no space at either edge"
+lemma trimEdges(s: String) =
+  !edgeSpace(trim(s))
+
+trust "pinned: clean strings are kept"
+lemma trimKeeps(s: String) =
+  !edgeSpace(s) => trim(s) == s
+
+trust "pinned: outer space is dropped"
+lemma trimDrops(a: String, s: String, b: String) =
+  isBlank(a) && isBlank(b) =>
+    trim(a + s + b) == trim(s)

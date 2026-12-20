@@ -1,0 +1,165 @@
+1:1 migration
+1:11 NAME addPriorityAndLimit
+1:31 {
+2:3 changes
+2:11 {
+2:13 NAME todos
+2:19 }
+2:20 NL
+3:3 then
+3:8 {
+4:5 after
+4:10 .
+4:11 NAME todos
+4:16 .
+4:17 NAME values
+4:23 .
+4:24 NAME all
+4:28 {
+4:30 it
+4:32 .
+4:33 NAME priority
+4:42 ==
+4:45 UNAME Priority
+4:53 .
+4:54 UNAME Normal
+4:61 }
+4:62 NL
+5:5 after
+5:10 .
+5:11 NAME todos
+5:16 .
+5:17 NAME values
+5:23 .
+5:24 NAME all
+5:28 {
+5:30 NAME t
+5:32 ->
+6:7 NAME t
+6:8 .
+6:9 NAME id
+6:12 in
+6:15 before
+6:21 .
+6:22 NAME todos
+6:27 .
+6:28 NAME values
+7:9 .
+7:10 NAME filter
+7:17 {
+7:19 it
+7:21 .
+7:22 NAME owner
+7:28 ==
+7:31 NAME t
+7:32 .
+7:33 NAME owner
+7:39 }
+8:9 .
+8:10 NAME sortedBy
+8:19 {
+8:21 it
+8:23 .
+8:24 NAME createdAt
+8:34 }
+9:9 .
+9:10 NAME takeLast
+9:18 (
+9:19 NUMBER 100
+9:22 )
+10:9 .
+10:10 NAME map
+10:14 {
+10:16 it
+10:18 .
+10:19 NAME id
+10:22 }
+11:5 }
+11:6 NL
+12:5 after
+12:10 .
+12:11 NAME todos
+12:16 .
+12:17 NAME values
+12:23 .
+12:24 NAME all
+12:28 {
+12:30 NAME t
+12:32 ->
+13:7 before
+13:13 .
+13:14 NAME todos
+13:19 [
+13:20 NAME t
+13:21 .
+13:22 NAME id
+13:24 ]
+13:25 ?.
+13:27 NAME owner
+13:33 ==
+13:36 NAME t
+13:37 .
+13:38 NAME owner
+13:44 &&
+14:7 before
+14:13 .
+14:14 NAME todos
+14:19 [
+14:20 NAME t
+14:21 .
+14:22 NAME id
+14:24 ]
+14:25 ?.
+14:27 NAME title
+14:33 ==
+14:36 NAME t
+14:37 .
+14:38 NAME title
+14:44 &&
+15:7 before
+15:13 .
+15:14 NAME todos
+15:19 [
+15:20 NAME t
+15:21 .
+15:22 NAME id
+15:24 ]
+15:25 ?.
+15:27 NAME done
+15:32 ==
+15:35 NAME t
+15:36 .
+15:37 NAME done
+15:42 &&
+16:7 before
+16:13 .
+16:14 NAME todos
+16:19 [
+16:20 NAME t
+16:21 .
+16:22 NAME id
+16:24 ]
+16:25 ?.
+16:27 NAME createdAt
+16:37 ==
+16:40 NAME t
+16:41 .
+16:42 NAME createdAt
+16:52 &&
+17:7 before
+17:13 .
+17:14 NAME todos
+17:19 [
+17:20 NAME t
+17:21 .
+17:22 NAME id
+17:24 ]
+17:25 ?.
+17:27 NAME completedAt
+17:39 ==
+17:42 NAME t
+17:43 .
+17:44 NAME completedAt
+18:5 }
+19:3 }
+20:1 }

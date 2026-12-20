@@ -1,0 +1,43 @@
+1:1 trust
+1:7 STRING "a value only the adapter looks inside"
+1:46 NL
+2:1 pub
+2:5 type
+2:10 UNAME Cell
+2:14 NL
+4:1 trust
+4:7 STRING "SQL NULL comes back as null"
+4:36 NL
+5:1 lemma
+5:7 NAME nullKeeps
+5:16 LANGLE
+5:17 UNAME T
+5:18 RANGLE
+5:19 (
+5:20 NAME c
+5:21 :
+5:23 UNAME Column
+5:29 LANGLE
+5:30 UNAME T
+5:31 RANGLE
+5:32 )
+5:34 =
+5:36 NAME read
+5:40 (
+5:41 NAME nullable
+5:49 (
+5:50 NAME c
+5:51 )
+5:52 ,
+5:54 NAME write
+5:59 (
+5:60 NAME nullable
+5:68 (
+5:69 NAME c
+5:70 )
+5:71 ,
+5:73 null
+5:77 )
+5:78 )
+5:80 ==
+5:83 null

@@ -1,0 +1,6 @@
+pub type OrderId = Id
+pub type Qty     = Int { it > 0 && it <= 10_000 }
+pub type Sku     = String { it.matches("[A-Z]{3}-[0-9]{4}") }
+pub type Lines   = List<Line> {
+  it.size > 0 && it.size <= 100 && it.map { l -> l.sku }.isDistinct()
+}

@@ -1,0 +1,6 @@
+auto action expire(id: OrderId)
+  on { before.orders[id].status == Status.Pending }
+  within 1.minute {
+  changes { orders[id].status }
+  then    { after.orders[id].status == Status.Cancelled }
+}

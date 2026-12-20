@@ -1,0 +1,71 @@
+1:1 pub
+1:5 type
+1:10 UNAME OrderId
+1:18 =
+1:20 UNAME Id
+1:22 NL
+2:1 pub
+2:5 type
+2:10 UNAME Qty
+2:18 =
+2:20 UNAME Int
+2:24 {
+2:26 it
+2:29 >
+2:31 NUMBER 0
+2:33 &&
+2:36 it
+2:39 <=
+2:42 NUMBER 10_000
+2:49 }
+2:50 NL
+3:1 pub
+3:5 type
+3:10 UNAME Sku
+3:18 =
+3:20 UNAME String
+3:27 {
+3:29 it
+3:31 .
+3:32 NAME matches
+3:39 (
+3:40 STRING "[A-Z]{3}-[0-9]{4}"
+3:59 )
+3:61 }
+3:62 NL
+4:1 pub
+4:5 type
+4:10 UNAME Lines
+4:18 =
+4:20 UNAME List
+4:24 LANGLE
+4:25 UNAME Line
+4:29 RANGLE
+4:31 {
+5:3 it
+5:5 .
+5:6 NAME size
+5:11 >
+5:13 NUMBER 0
+5:15 &&
+5:18 it
+5:20 .
+5:21 NAME size
+5:26 <=
+5:29 NUMBER 100
+5:33 &&
+5:36 it
+5:38 .
+5:39 NAME map
+5:43 {
+5:45 NAME l
+5:47 ->
+5:50 NAME l
+5:51 .
+5:52 NAME sku
+5:56 }
+5:57 .
+5:58 NAME isDistinct
+5:68 (
+5:69 )
+6:1 }

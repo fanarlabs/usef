@@ -1,0 +1,15 @@
+1:1 module
+1:8 UNAME M
+1:9 NL
+2:1 trust
+2:7 STRING "hash is injective on ids"
+2:33 NL
+3:1 fn
+3:4 NAME h
+3:5 (
+3:6 NAME s
+3:7 :
+3:9 UNAME String
+3:15 )
+3:16 :
+3:18 UNAME String

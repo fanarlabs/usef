@@ -1,0 +1,106 @@
+(* Vow v0.3 grammar
+   "x" literal · A? optional · A* zero or more · A+ one or more
+   NL = a significant line break (see Newlines) · sep = "," | NL *)
+
+file        = header? decl (NL decl)* ;
+header      = moduleHead (NL use)* | use (NL use)* ;
+moduleHead  = "module" UName
+            | "external" "module" UName
+            | "system" UName ;
+use         = "use" path ("as" UName)? ;
+path        = UName ("/" UName)* ;
+
+decl        = trust? "pub"? item
+            | "expose" UName "." Name
+            | "perform" UName "." Name ;
+trust       = "trust" String NL ;
+item        = typeDecl | errorDecl | stateDecl | ruleDecl
+            | fnDecl | lemmaDecl | actionDecl | autoDecl
+            | migrationDecl | storeDecl ;
+
+(* Types *)
+typeDecl    = "type" UName typeParams?
+              ( "=" type | recordBody | variantBody )? ;
+                 (* no body: an opaque type, needs a trust line *)
+recordBody  = "{" (member (sep member)*)? "}" ;
+member      = Name ":" type | "rule" Name "=" expr ;
+variantBody = "{" variant (NL? variant)* "}" ;
+variant     = UName fields? ;
+fields      = "{" (field (sep field)*)? "}" ;
+field       = Name ":" type ;
+errorDecl   = "error" UName fields ;
+
+type        = typeAtom ("?" | refinement)? ;
+typeNoRef   = typeAtom "?"? ;
+typeAtom    = UName ("." UName)* typeArgs? | fields ;
+typeArgs    = "<" type ("," type)* ">" ;
+typeParams  = "<" UName (":" type)?
+              ("," UName (":" type)?)* ">" ;
+refinement  = "{" facts "}" ;
+facts       = expr (NL expr)* ;
+
+(* Declarations *)
+stateDecl   = "state" Name ":" type ;
+ruleDecl    = "rule" Name "=" expr ;
+fnDecl      = "fn" Name typeParams? params ":" type
+              ("=" expr)? ;
+lemmaDecl   = "lemma" Name typeParams? params? "=" expr ;
+params      = "(" (param ("," param)*)? ")" ;
+param       = Name ":" type ;
+
+actionDecl  = "action" Name params result? errors?
+              NL? body ;
+autoDecl    = "auto" "action" Name params
+              "on" factBlock "within" duration NL? body ;
+migrationDecl = "migration" Name NL? body ;
+storeDecl   = "store" Name "in" UName "." Name args NL? storeBody ;
+storeBody   = "{" (storeItem (NL storeItem)*)? "}" ;
+storeItem   = Name "=" expr ;
+result      = "->" Name ":" typeNoRef ;
+errors      = "errors" errName ("|" errName)* ;
+errName     = UName ("." UName)* ;
+duration    = primary ( "." memberName | args )* ;
+
+body        = "{" (bodyItem (NL bodyItem)*)? "}" ;
+bodyItem    = local | slot ;
+local       = Name (":" type)? "=" expr ;
+slot        = "needs" factBlock | "fails" factBlock
+            | "changes" locBlock | "then" factBlock ;
+factBlock   = "{" facts? "}" ;
+locBlock    = "{" expr (sep expr)* "}" ;
+
+(* Expressions, lowest precedence first *)
+expr        = whenExpr
+            | "if" "(" expr ")" NL? expr "else" expr ;
+whenExpr    = implies ("when" implies)? ;
+implies     = or ("=>" implies)? ;      (* right assoc *)
+or          = and ("||" and)* ;
+and         = equality ("&&" equality)* ;
+equality    = relation (("==" | "!=") relation)? ;
+relation    = elvis ( ("<" | "<=" | ">" | ">="
+                      | "in" | "!in") elvis
+                    | "is" UName ("." UName)* )? ;
+elvis       = sum ("?:" sum)* ;
+sum         = product (("+" | "-") product)* ;
+product     = unary (("*" | "/") unary)* ;
+unary       = ("!" | "-") unary | postfix ;
+postfix     = primary ( "." memberName | "?." memberName
+                      | "[" expr "]" | args | lambda )* ;
+memberName  = Name | UName ;
+args        = "(" ((expr | lambda) ("," (expr | lambda))*)? ")" ;
+lambda      = "{" (lambdaParams "->")? expr "}" ;
+lambdaParams = Name ("," Name)*
+             | "(" Name ("," Name)* ")" ;
+primary     = Number | String | Name | UName
+            | "true" | "false" | "null"
+            | "it" | "before" | "after"
+            | "(" expr ")" ;
+
+(* Lexical *)
+Name        = [a-z_] [A-Za-z0-9_]* ;    (* values *)
+UName       = [A-Z] [A-Za-z0-9_]* ;     (* types, modules *)
+Number      = [0-9] [0-9_]* ("." [0-9] [0-9_]*)? ;
+String      = '"' ( "\" anyChar | plainChar )* '"' ;
+              (* raw: a backslash pair is kept as written;
+                 plainChar is any char but '"', "\", newline, U+0000 *)
+Comment     = "//" to end of line ;

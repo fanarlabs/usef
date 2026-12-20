@@ -1,0 +1,18 @@
+1:1 system
+1:8 UNAME AdminApp
+1:16 NL
+3:1 use
+3:5 UNAME Shop
+3:9 NL
+4:1 use
+4:5 UNAME Permissions
+4:16 NL
+6:1 expose
+6:8 UNAME Shop
+6:12 .
+6:13 NAME refund
+6:19 NL
+7:1 expose
+7:8 UNAME Permissions
+7:19 .
+7:20 NAME grant

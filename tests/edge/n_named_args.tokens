@@ -1,0 +1,15 @@
+1:1 rule
+1:6 NAME r
+1:8 =
+1:10 NAME x
+1:12 ==
+1:15 UNAME Line
+1:19 (
+1:20 NAME sku
+1:23 :
+1:25 NAME s
+1:26 ,
+1:28 NAME qty
+1:31 :
+1:33 NUMBER 2
+1:34 )

@@ -1,0 +1,2 @@
+pub type Status  { Pending  Paying  Paid  Cancelled }
+pub type Outcome { Charged { chargeId: Id }  Declined { reason: Reason }  Timeout }

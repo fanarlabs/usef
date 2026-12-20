@@ -1,0 +1,69 @@
+1:1 state
+1:7 NAME todos
+1:13 :
+1:15 UNAME Map
+1:18 LANGLE
+1:19 UNAME TodoId
+1:25 ,
+1:27 UNAME Todo
+1:31 RANGLE
+1:32 NL
+3:1 store
+3:7 NAME todos
+3:13 in
+3:16 UNAME Postgres
+3:24 .
+3:25 NAME table
+3:30 (
+3:31 STRING "todos"
+3:38 )
+3:40 {
+4:3 NAME key
+4:15 =
+4:17 NAME id
+4:19 (
+4:20 STRING "id"
+4:24 )
+4:25 NL
+5:3 NAME id
+5:15 =
+5:17 NAME key
+5:20 NL
+6:3 NAME owner
+6:15 =
+6:17 NAME id
+6:19 (
+6:20 STRING "owner_id"
+6:30 )
+6:31 NL
+7:3 NAME title
+7:15 =
+7:17 NAME text
+7:21 (
+7:22 STRING "title"
+7:29 )
+7:30 NL
+8:3 NAME done
+8:15 =
+8:17 NAME bool
+8:21 (
+8:22 STRING "done"
+8:28 )
+8:29 NL
+9:3 NAME createdAt
+9:15 =
+9:17 NAME timestamp
+9:26 (
+9:27 STRING "created_at"
+9:39 )
+9:40 NL
+10:3 NAME completedAt
+10:15 =
+10:17 NAME nullable
+10:25 (
+10:26 NAME timestamp
+10:35 (
+10:36 STRING "completed_at"
+10:50 )
+10:51 )
+11:1 }

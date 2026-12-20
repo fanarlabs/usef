@@ -1,0 +1,10 @@
+// Std/Money (sketch; its facts are in the standard library doc)
+pub type Amount   = Decimal { it.scale <= 2 && it >= 0 && it <= 1_000_000_000 }
+pub type Rounding { HalfEven  HalfUp  Down  Up }
+
+trust "opaque: implemented in TypeScript; only its lemmas are known"
+pub fn round(x: Decimal, scale: Number.Nat, mode: Rounding): Decimal
+
+// usage
+fn tax(total: Money.Amount): Money.Amount =
+  Money.round(total * 0.14, 2, Money.Rounding.HalfEven)

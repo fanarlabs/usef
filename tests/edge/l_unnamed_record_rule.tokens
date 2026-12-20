@@ -1,0 +1,17 @@
+1:1 pub
+1:5 type
+1:10 UNAME DateRange
+1:20 {
+2:3 NAME from
+2:8 :
+2:10 UNAME Time
+2:14 NL
+3:3 NAME to
+3:8 :
+3:10 UNAME Time
+3:14 NL
+4:3 rule
+4:8 NAME from
+4:13 <
+4:15 NAME to
+5:1 }

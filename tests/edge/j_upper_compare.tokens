@@ -1,0 +1,13 @@
+1:1 rule
+1:6 NAME r
+1:8 =
+1:10 NAME limit
+1:16 <
+1:18 UNAME Max
+1:21 NL
+2:1 rule
+2:6 NAME s
+2:8 =
+2:10 UNAME Max
+2:13 LANGLE
+2:14 NAME limit

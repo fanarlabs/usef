@@ -1,0 +1,238 @@
+1:1 trust
+1:7 STRING "opaque: implemented in TypeScript; pinned by the fact below"
+1:68 NL
+2:1 pub
+2:5 fn
+2:8 NAME truncate
+2:16 (
+2:17 NAME s
+2:18 :
+2:20 UNAME String
+2:26 ,
+2:28 NAME n
+2:29 :
+2:31 UNAME Number
+2:37 .
+2:38 UNAME Nat
+2:41 )
+2:42 :
+2:44 UNAME String
+2:50 NL
+4:1 trust
+4:7 STRING "pinned: prefix of length min(n, len)"
+4:45 NL
+5:1 lemma
+5:7 NAME truncateExact
+5:20 (
+5:21 NAME s
+5:22 :
+5:24 UNAME String
+5:30 ,
+5:32 NAME n
+5:33 :
+5:35 UNAME Number
+5:41 .
+5:42 UNAME Nat
+5:45 )
+5:47 =
+6:3 NAME s
+6:4 .
+6:5 NAME startsWith
+6:15 (
+6:16 NAME truncate
+6:24 (
+6:25 NAME s
+6:26 ,
+6:28 NAME n
+6:29 )
+6:30 )
+6:32 &&
+7:3 NAME truncate
+7:11 (
+7:12 NAME s
+7:13 ,
+7:15 NAME n
+7:16 )
+7:17 .
+7:18 NAME length
+7:25 ==
+8:5 (
+8:6 if
+8:9 (
+8:10 NAME s
+8:11 .
+8:12 NAME length
+8:19 <=
+8:22 NAME n
+8:23 )
+8:25 NAME s
+8:26 .
+8:27 NAME length
+8:34 else
+8:39 NAME n
+8:40 )
+8:41 NL
+10:1 trust
+10:7 STRING "opaque: implemented in TypeScript; pinned by the fact below"
+10:68 NL
+11:1 pub
+11:5 fn
+11:8 NAME stripPrefix
+11:19 (
+11:20 NAME s
+11:21 :
+11:23 UNAME String
+11:29 ,
+11:31 NAME p
+11:32 :
+11:34 UNAME String
+11:40 )
+11:41 :
+11:43 UNAME String
+11:49 ?
+11:50 NL
+13:1 trust
+13:7 STRING "pinned: p + rest == s"
+13:30 NL
+14:1 lemma
+14:7 NAME stripPrefixExact
+14:23 (
+14:24 NAME s
+14:25 :
+14:27 UNAME String
+14:33 ,
+14:35 NAME p
+14:36 :
+14:38 UNAME String
+14:44 )
+14:46 =
+15:3 if
+15:6 (
+15:7 NAME s
+15:8 .
+15:9 NAME startsWith
+15:19 (
+15:20 NAME p
+15:21 )
+15:22 )
+15:23 NL
+16:5 NAME p
+16:7 +
+16:9 NAME stripPrefix
+16:20 (
+16:21 NAME s
+16:22 ,
+16:24 NAME p
+16:25 )
+16:27 ==
+16:30 NAME s
+17:3 else
+18:5 NAME stripPrefix
+18:16 (
+18:17 NAME s
+18:18 ,
+18:20 NAME p
+18:21 )
+18:23 ==
+18:26 null
+18:30 NL
+20:1 trust
+20:7 STRING "opaque: implemented in TypeScript; pinned by the facts below"
+20:69 NL
+21:1 pub
+21:5 fn
+21:8 NAME trim
+21:12 (
+21:13 NAME s
+21:14 :
+21:16 UNAME String
+21:22 )
+21:23 :
+21:25 UNAME String
+21:31 NL
+23:1 trust
+23:7 STRING "pinned: no space at either edge"
+23:40 NL
+24:1 lemma
+24:7 NAME trimEdges
+24:16 (
+24:17 NAME s
+24:18 :
+24:20 UNAME String
+24:26 )
+24:28 =
+25:3 !
+25:4 NAME edgeSpace
+25:13 (
+25:14 NAME trim
+25:18 (
+25:19 NAME s
+25:20 )
+25:21 )
+25:22 NL
+27:1 trust
+27:7 STRING "pinned: clean strings are kept"
+27:39 NL
+28:1 lemma
+28:7 NAME trimKeeps
+28:16 (
+28:17 NAME s
+28:18 :
+28:20 UNAME String
+28:26 )
+28:28 =
+29:3 !
+29:4 NAME edgeSpace
+29:13 (
+29:14 NAME s
+29:15 )
+29:17 =>
+29:20 NAME trim
+29:24 (
+29:25 NAME s
+29:26 )
+29:28 ==
+29:31 NAME s
+29:32 NL
+31:1 trust
+31:7 STRING "pinned: outer space is dropped"
+31:39 NL
+32:1 lemma
+32:7 NAME trimDrops
+32:16 (
+32:17 NAME a
+32:18 :
+32:20 UNAME String
+32:26 ,
+32:28 NAME s
+32:29 :
+32:31 UNAME String
+32:37 ,
+32:39 NAME b
+32:40 :
+32:42 UNAME String
+32:48 )
+32:50 =
+33:3 NAME isBlank
+33:10 (
+33:11 NAME a
+33:12 )
+33:14 &&
+33:17 NAME isBlank
+33:24 (
+33:25 NAME b
+33:26 )
+33:28 =>
+34:5 NAME trim
+34:9 (
+34:10 NAME a
+34:12 +
+34:14 NAME s
+34:16 +
+34:18 NAME b
+34:19 )
+34:21 ==
+34:24 NAME trim
+34:28 (
+34:29 NAME s
+34:30 )

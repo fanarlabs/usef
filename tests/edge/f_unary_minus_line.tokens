@@ -1,0 +1,23 @@
+1:1 pub
+1:5 action
+1:12 NAME f
+1:13 (
+1:14 NAME x
+1:15 :
+1:17 UNAME Int
+1:20 )
+1:22 {
+2:3 then
+2:8 {
+3:5 after
+3:10 .
+3:11 NAME a
+3:13 ==
+3:16 NAME x
+3:17 NL
+4:5 -
+4:6 NAME x
+4:8 <
+4:10 NUMBER 0
+5:3 }
+6:1 }

@@ -1,0 +1,12 @@
+1:1 rule
+1:6 NAME r
+1:8 =
+1:10 NAME xs
+1:12 .
+1:13 NAME all
+1:16 NL
+2:3 {
+2:5 it
+2:8 >
+2:10 NUMBER 0
+2:12 }

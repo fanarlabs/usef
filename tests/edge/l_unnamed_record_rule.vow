@@ -1,0 +1,5 @@
+pub type DateRange {
+  from : Time
+  to   : Time
+  rule from < to
+}

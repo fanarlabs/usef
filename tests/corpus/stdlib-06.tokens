@@ -1,0 +1,169 @@
+1:1 module
+1:8 UNAME Coupons
+1:15 NL
+3:1 use
+3:5 UNAME Std
+3:8 /
+3:9 UNAME Text
+3:13 NL
+4:1 use
+4:5 UNAME Clock
+4:10 NL
+6:1 pub
+6:5 type
+6:10 UNAME Code
+6:15 =
+6:17 UNAME String
+6:24 {
+7:3 it
+7:5 .
+7:6 NAME length
+7:13 >=
+7:16 NUMBER 4
+7:18 &&
+7:21 it
+7:23 .
+7:24 NAME length
+7:31 <=
+7:34 NUMBER 16
+7:37 &&
+8:3 it
+8:5 .
+8:6 NAME matches
+8:13 (
+8:14 STRING "[A-Z0-9]+"
+8:25 )
+9:1 }
+9:2 NL
+10:1 pub
+10:5 type
+10:10 UNAME RawCode
+10:18 =
+10:20 UNAME String
+10:27 {
+10:29 it
+10:31 .
+10:32 NAME length
+10:39 <=
+10:42 NUMBER 40
+10:45 }
+10:46 NL
+12:1 pub
+12:5 error
+12:11 UNAME UnknownCode
+12:23 {
+12:25 }
+12:26 NL
+13:1 pub
+13:5 error
+13:11 UNAME AlreadyUsed
+13:23 {
+13:25 NAME code
+13:29 :
+13:31 UNAME Code
+13:36 }
+13:37 NL
+15:1 state
+15:7 NAME active
+15:16 :
+15:18 UNAME Set
+15:21 LANGLE
+15:22 UNAME Code
+15:26 RANGLE
+15:27 NL
+16:1 state
+16:7 NAME redeemed
+16:16 :
+16:18 UNAME Map
+16:21 LANGLE
+16:22 UNAME Code
+16:26 ,
+16:28 UNAME Time
+16:32 RANGLE
+16:33 NL
+18:1 pub
+18:5 action
+18:12 NAME redeem
+18:18 (
+18:19 NAME raw
+18:22 :
+18:24 UNAME RawCode
+18:31 )
+19:3 ->
+19:6 NAME code
+19:10 :
+19:12 UNAME Code
+20:3 errors
+20:10 UNAME UnknownCode
+20:22 |
+20:24 UNAME AlreadyUsed
+20:35 NL
+21:1 {
+22:3 NAME typed
+22:9 :
+22:11 UNAME String
+22:18 =
+22:20 UNAME Text
+22:24 .
+22:25 NAME upper
+22:30 (
+22:31 UNAME Text
+22:35 .
+22:36 NAME trim
+22:40 (
+22:41 NAME raw
+22:44 )
+22:45 )
+22:46 NL
+23:3 fails
+23:9 {
+24:5 UNAME UnknownCode
+24:16 (
+24:17 )
+24:24 when
+24:29 NAME typed
+24:35 !in
+24:39 before
+24:45 .
+24:46 NAME active
+24:52 NL
+25:5 UNAME AlreadyUsed
+25:16 (
+25:17 NAME typed
+25:22 )
+25:24 when
+25:29 NAME typed
+25:35 in
+25:38 before
+25:44 .
+25:45 NAME redeemed
+26:3 }
+26:4 NL
+27:3 changes
+27:11 {
+27:13 NAME redeemed
+27:21 [
+27:22 NAME code
+27:26 ]
+27:28 }
+27:29 NL
+28:3 then
+28:8 {
+29:5 NAME code
+29:10 ==
+29:13 NAME typed
+29:18 NL
+30:5 after
+30:10 .
+30:11 NAME redeemed
+30:19 [
+30:20 NAME code
+30:24 ]
+30:26 ==
+30:29 UNAME Clock
+30:34 .
+30:35 NAME now
+30:38 (
+30:39 )
+31:3 }
+32:1 }

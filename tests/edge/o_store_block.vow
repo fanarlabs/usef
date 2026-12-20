@@ -1,0 +1,7 @@
+state notes : Map<NoteId, Note>
+
+store notes in Postgres.table("notes") {
+  key   = id("id")
+  owner = id("owner_id")
+  body  = text("body")
+}

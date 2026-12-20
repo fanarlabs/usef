@@ -1,0 +1,1295 @@
+1:1 external
+1:10 module
+1:17 UNAME Postgres
+1:25 NL
+4:1 pub
+4:5 type
+4:10 UNAME Name
+4:15 =
+4:17 UNAME String
+4:24 {
+4:26 it
+4:28 .
+4:29 NAME matches
+4:36 (
+4:37 STRING "[a-z_][a-z0-9_]{0,62}"
+4:60 )
+4:62 }
+4:63 NL
+6:1 pub
+6:5 type
+6:10 UNAME Table
+6:16 =
+6:18 {
+6:20 NAME name
+6:24 :
+6:26 UNAME Name
+6:31 }
+6:32 NL
+8:1 pub
+8:5 fn
+8:8 NAME table
+8:13 (
+8:14 NAME name
+8:18 :
+8:20 UNAME Name
+8:24 )
+8:25 :
+8:27 UNAME Table
+8:33 =
+8:35 UNAME Table
+8:40 (
+8:41 NAME name
+8:45 )
+8:46 NL
+11:1 pub
+11:5 type
+11:10 UNAME BigInt
+11:17 =
+11:19 UNAME Int
+11:23 {
+11:25 it
+11:28 >=
+11:31 -
+11:32 NUMBER 9_223_372_036_854_775_808
+11:58 &&
+11:61 it
+11:64 <=
+11:67 NUMBER 9_223_372_036_854_775_807
+11:93 }
+11:94 NL
+13:1 pub
+13:5 type
+13:10 UNAME Kind
+13:15 {
+14:3 UNAME Text
+14:8 UNAME Id
+14:11 UNAME BigInt
+14:18 UNAME Numeric
+14:26 UNAME Boolean
+14:34 UNAME Timestamp
+14:44 UNAME Millis
+14:51 UNAME Tag
+14:55 UNAME Json
+15:1 }
+15:2 NL
+17:1 pub
+17:5 type
+17:10 UNAME Column
+17:16 LANGLE
+17:17 UNAME T
+17:18 RANGLE
+17:20 =
+17:22 {
+17:24 NAME name
+17:28 :
+17:30 UNAME Name
+17:34 ,
+17:36 NAME kind
+17:40 :
+17:42 UNAME Kind
+17:46 ,
+17:48 NAME nullable
+17:56 :
+17:58 UNAME Bool
+17:63 }
+17:64 NL
+19:1 pub
+19:5 fn
+19:8 NAME id
+19:10 (
+19:11 NAME name
+19:15 :
+19:17 UNAME Name
+19:21 )
+19:22 :
+19:24 UNAME Column
+19:30 LANGLE
+19:31 UNAME Id
+19:33 RANGLE
+19:47 =
+19:49 UNAME Column
+19:55 (
+19:56 NAME name
+19:60 ,
+19:62 UNAME Kind
+19:66 .
+19:67 UNAME Id
+19:69 ,
+19:71 false
+19:76 )
+19:93 NL
+20:1 pub
+20:5 fn
+20:8 NAME text
+20:12 (
+20:13 NAME name
+20:17 :
+20:19 UNAME Name
+20:23 )
+20:24 :
+20:26 UNAME Column
+20:32 LANGLE
+20:33 UNAME String
+20:39 RANGLE
+20:47 =
+20:49 UNAME Column
+20:55 (
+20:56 NAME name
+20:60 ,
+20:62 UNAME Kind
+20:66 .
+20:67 UNAME Text
+20:71 ,
+20:73 false
+20:78 )
+20:93 NL
+21:1 pub
+21:5 fn
+21:8 NAME int
+21:11 (
+21:12 NAME name
+21:16 :
+21:18 UNAME Name
+21:22 )
+21:23 :
+21:25 UNAME Column
+21:31 LANGLE
+21:32 UNAME BigInt
+21:38 RANGLE
+21:47 =
+21:49 UNAME Column
+21:55 (
+21:56 NAME name
+21:60 ,
+21:62 UNAME Kind
+21:66 .
+21:67 UNAME BigInt
+21:73 ,
+21:75 false
+21:80 )
+21:95 NL
+22:1 pub
+22:5 fn
+22:8 NAME decimal
+22:15 (
+22:16 NAME name
+22:20 :
+22:22 UNAME Name
+22:26 )
+22:27 :
+22:29 UNAME Column
+22:35 LANGLE
+22:36 UNAME Decimal
+22:43 RANGLE
+22:47 =
+22:49 UNAME Column
+22:55 (
+22:56 NAME name
+22:60 ,
+22:62 UNAME Kind
+22:66 .
+22:67 UNAME Numeric
+22:74 ,
+22:76 false
+22:81 )
+22:96 NL
+23:1 pub
+23:5 fn
+23:8 NAME bool
+23:12 (
+23:13 NAME name
+23:17 :
+23:19 UNAME Name
+23:23 )
+23:24 :
+23:26 UNAME Column
+23:32 LANGLE
+23:33 UNAME Bool
+23:37 RANGLE
+23:47 =
+23:49 UNAME Column
+23:55 (
+23:56 NAME name
+23:60 ,
+23:62 UNAME Kind
+23:66 .
+23:67 UNAME Boolean
+23:74 ,
+23:76 false
+23:81 )
+23:96 NL
+24:1 pub
+24:5 fn
+24:8 NAME timestamp
+24:17 (
+24:18 NAME name
+24:22 :
+24:24 UNAME Name
+24:28 )
+24:29 :
+24:31 UNAME Column
+24:37 LANGLE
+24:38 UNAME Time
+24:42 RANGLE
+24:47 =
+24:49 UNAME Column
+24:55 (
+24:56 NAME name
+24:60 ,
+24:62 UNAME Kind
+24:66 .
+24:67 UNAME Timestamp
+24:76 ,
+24:78 false
+24:83 )
+24:100 NL
+25:1 pub
+25:5 fn
+25:8 NAME duration
+25:16 (
+25:17 NAME name
+25:21 :
+25:23 UNAME Name
+25:27 )
+25:28 :
+25:30 UNAME Column
+25:36 LANGLE
+25:37 UNAME Duration
+25:45 RANGLE
+25:47 =
+25:49 UNAME Column
+25:55 (
+25:56 NAME name
+25:60 ,
+25:62 UNAME Kind
+25:66 .
+25:67 UNAME Millis
+25:73 ,
+25:75 false
+25:80 )
+25:109 NL
+26:1 pub
+26:5 fn
+26:8 NAME tag
+26:11 LANGLE
+26:12 UNAME T
+26:13 RANGLE
+26:14 (
+26:15 NAME name
+26:19 :
+26:21 UNAME Name
+26:25 )
+26:26 :
+26:28 UNAME Column
+26:34 LANGLE
+26:35 UNAME T
+26:36 RANGLE
+26:47 =
+26:49 UNAME Column
+26:55 (
+26:56 NAME name
+26:60 ,
+26:62 UNAME Kind
+26:66 .
+26:67 UNAME Tag
+26:70 ,
+26:72 false
+26:77 )
+26:111 NL
+27:1 pub
+27:5 fn
+27:8 NAME json
+27:12 LANGLE
+27:13 UNAME T
+27:14 RANGLE
+27:15 (
+27:16 NAME name
+27:20 :
+27:22 UNAME Name
+27:26 )
+27:27 :
+27:29 UNAME Column
+27:35 LANGLE
+27:36 UNAME T
+27:37 RANGLE
+27:47 =
+27:49 UNAME Column
+27:55 (
+27:56 NAME name
+27:60 ,
+27:62 UNAME Kind
+27:66 .
+27:67 UNAME Json
+27:71 ,
+27:73 false
+27:78 )
+27:110 NL
+30:1 pub
+30:5 fn
+30:8 NAME nullable
+30:16 LANGLE
+30:17 UNAME T
+30:18 RANGLE
+30:19 (
+30:20 NAME c
+30:21 :
+30:23 UNAME Column
+30:29 LANGLE
+30:30 UNAME T
+30:31 RANGLE
+30:32 )
+30:33 :
+30:35 UNAME Column
+30:41 LANGLE
+30:42 UNAME T
+30:43 ?
+30:44 RANGLE
+30:46 =
+30:48 UNAME Column
+30:54 (
+30:55 NAME c
+30:56 .
+30:57 NAME name
+30:61 ,
+30:63 NAME c
+30:64 .
+30:65 NAME kind
+30:69 ,
+30:71 true
+30:75 )
+30:76 NL
+33:1 trust
+33:7 STRING "a value as Postgres holds it; only the adapter looks inside"
+33:68 NL
+34:1 pub
+34:5 type
+34:10 UNAME Cell
+34:14 NL
+36:1 pub
+36:5 type
+36:10 UNAME Row
+36:14 =
+36:16 UNAME Map
+36:19 LANGLE
+36:20 UNAME Name
+36:24 ,
+36:26 UNAME Cell
+36:30 RANGLE
+36:31 NL
+37:1 pub
+37:5 type
+37:10 UNAME Ref
+37:14 =
+37:16 {
+37:18 NAME table
+37:23 :
+37:25 UNAME Name
+37:29 ,
+37:31 NAME key
+37:34 :
+37:36 UNAME Cell
+37:41 }
+37:42 NL
+39:1 trust
+39:7 STRING "only this app writes to its tables, and only through transaction"
+39:73 NL
+40:1 state
+40:7 NAME rows
+40:12 :
+40:14 UNAME Map
+40:17 LANGLE
+40:18 UNAME Ref
+40:21 ,
+40:23 UNAME Row
+40:26 RANGLE
+40:27 NL
+43:1 trust
+43:7 STRING "how the adapter turns a value into a cell for its column type"
+43:70 NL
+44:1 fn
+44:4 NAME write
+44:9 LANGLE
+44:10 UNAME T
+44:11 RANGLE
+44:12 (
+44:13 NAME c
+44:14 :
+44:16 UNAME Column
+44:22 LANGLE
+44:23 UNAME T
+44:24 RANGLE
+44:25 ,
+44:27 NAME v
+44:28 :
+44:30 UNAME T
+44:31 )
+44:32 :
+44:34 UNAME Cell
+44:38 NL
+46:1 trust
+46:7 STRING "how the adapter turns a cell back into a value"
+46:55 NL
+47:1 fn
+47:4 NAME read
+47:8 LANGLE
+47:9 UNAME T
+47:10 RANGLE
+47:11 (
+47:12 NAME c
+47:13 :
+47:15 UNAME Column
+47:21 LANGLE
+47:22 UNAME T
+47:23 RANGLE
+47:24 ,
+47:26 NAME cell
+47:30 :
+47:32 UNAME Cell
+47:36 )
+47:37 :
+47:39 UNAME T
+47:40 ?
+47:41 NL
+50:1 trust
+50:7 STRING "text keeps every string exactly, in a UTF-8 database"
+50:61 NL
+51:1 lemma
+51:7 NAME textKeeps
+51:16 (
+51:17 NAME n
+51:18 :
+51:20 UNAME Name
+51:24 ,
+51:26 NAME v
+51:27 :
+51:29 UNAME String
+51:35 )
+51:37 =
+51:39 NAME read
+51:43 (
+51:44 NAME text
+51:48 (
+51:49 NAME n
+51:50 )
+51:51 ,
+51:53 NAME write
+51:58 (
+51:59 NAME text
+51:63 (
+51:64 NAME n
+51:65 )
+51:66 ,
+51:68 NAME v
+51:69 )
+51:70 )
+51:72 ==
+51:75 NAME v
+51:76 NL
+53:1 trust
+53:7 STRING "text keeps every Id exactly"
+53:36 NL
+54:1 lemma
+54:7 NAME idKeeps
+54:14 (
+54:15 NAME n
+54:16 :
+54:18 UNAME Name
+54:22 ,
+54:24 NAME v
+54:25 :
+54:27 UNAME Id
+54:29 )
+54:31 =
+54:33 NAME read
+54:37 (
+54:38 NAME id
+54:40 (
+54:41 NAME n
+54:42 )
+54:43 ,
+54:45 NAME write
+54:50 (
+54:51 NAME id
+54:53 (
+54:54 NAME n
+54:55 )
+54:56 ,
+54:58 NAME v
+54:59 )
+54:60 )
+54:62 ==
+54:65 NAME v
+54:66 NL
+56:1 trust
+56:7 STRING "bigint keeps every whole number in its range exactly"
+56:61 NL
+57:1 lemma
+57:7 NAME intKeeps
+57:15 (
+57:16 NAME n
+57:17 :
+57:19 UNAME Name
+57:23 ,
+57:25 NAME v
+57:26 :
+57:28 UNAME BigInt
+57:34 )
+57:36 =
+57:38 NAME read
+57:42 (
+57:43 NAME int
+57:46 (
+57:47 NAME n
+57:48 )
+57:49 ,
+57:51 NAME write
+57:56 (
+57:57 NAME int
+57:60 (
+57:61 NAME n
+57:62 )
+57:63 ,
+57:65 NAME v
+57:66 )
+57:67 )
+57:69 ==
+57:72 NAME v
+57:73 NL
+59:1 trust
+59:7 STRING "numeric keeps every decimal exactly, scale included"
+59:60 NL
+60:1 lemma
+60:7 NAME decimalKeeps
+60:19 (
+60:20 NAME n
+60:21 :
+60:23 UNAME Name
+60:27 ,
+60:29 NAME v
+60:30 :
+60:32 UNAME Decimal
+60:39 )
+60:41 =
+60:43 NAME read
+60:47 (
+60:48 NAME decimal
+60:55 (
+60:56 NAME n
+60:57 )
+60:58 ,
+60:60 NAME write
+60:65 (
+60:66 NAME decimal
+60:73 (
+60:74 NAME n
+60:75 )
+60:76 ,
+60:78 NAME v
+60:79 )
+60:80 )
+60:82 ==
+60:85 NAME v
+60:86 NL
+62:1 trust
+62:7 STRING "boolean keeps true and false"
+62:37 NL
+63:1 lemma
+63:7 NAME boolKeeps
+63:16 (
+63:17 NAME n
+63:18 :
+63:20 UNAME Name
+63:24 ,
+63:26 NAME v
+63:27 :
+63:29 UNAME Bool
+63:33 )
+63:35 =
+63:37 NAME read
+63:41 (
+63:42 NAME bool
+63:46 (
+63:47 NAME n
+63:48 )
+63:49 ,
+63:51 NAME write
+63:56 (
+63:57 NAME bool
+63:61 (
+63:62 NAME n
+63:63 )
+63:64 ,
+63:66 NAME v
+63:67 )
+63:68 )
+63:70 ==
+63:73 NAME v
+63:74 NL
+65:1 trust
+65:7 STRING "timestamptz keeps every Time from 1970 to 9999 to the millisecond"
+65:74 NL
+66:1 lemma
+66:7 NAME timestampKeeps
+66:21 (
+66:22 NAME n
+66:23 :
+66:25 UNAME Name
+66:29 ,
+66:31 NAME v
+66:32 :
+66:34 UNAME Time
+66:38 )
+66:40 =
+66:42 NAME read
+66:46 (
+66:47 NAME timestamp
+66:56 (
+66:57 NAME n
+66:58 )
+66:59 ,
+66:61 NAME write
+66:66 (
+66:67 NAME timestamp
+66:76 (
+66:77 NAME n
+66:78 )
+66:79 ,
+66:81 NAME v
+66:82 )
+66:83 )
+66:85 ==
+66:88 NAME v
+66:89 NL
+68:1 trust
+68:7 STRING "bigint milliseconds keep every Duration exactly"
+68:56 NL
+69:1 lemma
+69:7 NAME durationKeeps
+69:20 (
+69:21 NAME n
+69:22 :
+69:24 UNAME Name
+69:28 ,
+69:30 NAME v
+69:31 :
+69:33 UNAME Duration
+69:41 )
+69:43 =
+69:45 NAME read
+69:49 (
+69:50 NAME duration
+69:58 (
+69:59 NAME n
+69:60 )
+69:61 ,
+69:63 NAME write
+69:68 (
+69:69 NAME duration
+69:77 (
+69:78 NAME n
+69:79 )
+69:80 ,
+69:82 NAME v
+69:83 )
+69:84 )
+69:86 ==
+69:89 NAME v
+69:90 NL
+71:1 trust
+71:7 STRING "text keeps the name of every variant without fields"
+71:60 NL
+72:1 lemma
+72:7 NAME tagKeeps
+72:15 LANGLE
+72:16 UNAME T
+72:17 RANGLE
+72:18 (
+72:19 NAME n
+72:20 :
+72:22 UNAME Name
+72:26 ,
+72:28 NAME v
+72:29 :
+72:31 UNAME T
+72:32 )
+72:34 =
+72:36 NAME read
+72:40 (
+72:41 NAME tag
+72:44 (
+72:45 NAME n
+72:46 )
+72:47 ,
+72:49 NAME write
+72:54 (
+72:55 NAME tag
+72:58 (
+72:59 NAME n
+72:60 )
+72:61 ,
+72:63 NAME v
+72:64 )
+72:65 )
+72:67 ==
+72:70 NAME v
+72:71 NL
+74:1 trust
+74:7 STRING "jsonb keeps every value's JSON wire form"
+74:49 NL
+75:1 lemma
+75:7 NAME jsonKeeps
+75:16 LANGLE
+75:17 UNAME T
+75:18 RANGLE
+75:19 (
+75:20 NAME n
+75:21 :
+75:23 UNAME Name
+75:27 ,
+75:29 NAME v
+75:30 :
+75:32 UNAME T
+75:33 )
+75:35 =
+75:37 NAME read
+75:41 (
+75:42 NAME json
+75:46 (
+75:47 NAME n
+75:48 )
+75:49 ,
+75:51 NAME write
+75:56 (
+75:57 NAME json
+75:61 (
+75:62 NAME n
+75:63 )
+75:64 ,
+75:66 NAME v
+75:67 )
+75:68 )
+75:70 ==
+75:73 NAME v
+75:74 NL
+77:1 trust
+77:7 STRING "SQL NULL comes back as null, and a nullable column keeps every other value as its column type does"
+77:107 NL
+78:1 lemma
+78:7 NAME nullKeeps
+78:16 LANGLE
+78:17 UNAME T
+78:18 RANGLE
+78:19 (
+78:20 NAME c
+78:21 :
+78:23 UNAME Column
+78:29 LANGLE
+78:30 UNAME T
+78:31 RANGLE
+78:32 )
+78:34 =
+78:36 NAME read
+78:40 (
+78:41 NAME nullable
+78:49 (
+78:50 NAME c
+78:51 )
+78:52 ,
+78:54 NAME write
+78:59 (
+78:60 NAME nullable
+78:68 (
+78:69 NAME c
+78:70 )
+78:71 ,
+78:73 null
+78:77 )
+78:78 )
+78:80 ==
+78:83 null
+78:87 NL
+81:1 trust
+81:7 STRING "text comparisons use COLLATE \"C\", which orders UTF-8 by code point"
+81:77 NL
+82:1 lemma
+82:7 NAME textOrder
+82:16 (
+82:17 NAME n
+82:18 :
+82:20 UNAME Name
+82:24 ,
+82:26 NAME a
+82:27 :
+82:29 UNAME String
+82:35 ,
+82:37 NAME b
+82:38 :
+82:40 UNAME String
+82:46 )
+82:48 =
+82:50 (
+82:51 NAME a
+82:53 <
+82:55 NAME b
+82:56 )
+82:58 ==
+82:61 NAME sortsBefore
+82:72 (
+82:73 NAME write
+82:78 (
+82:79 NAME text
+82:83 (
+82:84 NAME n
+82:85 )
+82:86 ,
+82:88 NAME a
+82:89 )
+82:90 ,
+82:92 NAME write
+82:97 (
+82:98 NAME text
+82:102 (
+82:103 NAME n
+82:104 )
+82:105 ,
+82:107 NAME b
+82:108 )
+82:109 )
+82:110 NL
+84:1 trust
+84:7 STRING "how Postgres orders two cells of the same column type"
+84:62 NL
+85:1 fn
+85:4 NAME sortsBefore
+85:15 (
+85:16 NAME a
+85:17 :
+85:19 UNAME Cell
+85:23 ,
+85:25 NAME b
+85:26 :
+85:28 UNAME Cell
+85:32 )
+85:33 :
+85:35 UNAME Bool
+85:39 NL
+88:1 pub
+88:5 fn
+88:8 NAME get
+88:11 (
+88:12 NAME r
+88:13 :
+88:15 UNAME Ref
+88:18 )
+88:19 :
+88:21 UNAME Row
+88:24 ?
+88:26 =
+88:28 NAME rows
+88:32 [
+88:33 NAME r
+88:34 ]
+88:35 NL
+91:1 pub
+91:5 fn
+91:8 NAME find
+91:12 (
+91:13 NAME db
+91:15 :
+91:17 UNAME Map
+91:20 LANGLE
+91:21 UNAME Ref
+91:24 ,
+91:26 UNAME Row
+91:29 RANGLE
+91:30 ,
+91:32 NAME t
+91:33 :
+91:35 UNAME Name
+91:39 ,
+91:41 NAME col
+91:44 :
+91:46 UNAME Name
+91:50 ,
+91:52 NAME value
+91:57 :
+91:59 UNAME Cell
+91:63 )
+91:64 :
+91:66 UNAME Set
+91:69 LANGLE
+91:70 UNAME Ref
+91:73 RANGLE
+91:75 =
+92:3 NAME db
+92:5 .
+92:6 NAME keys
+92:10 .
+92:11 NAME filter
+92:18 {
+92:20 NAME r
+92:22 ->
+92:25 NAME r
+92:26 .
+92:27 NAME table
+92:33 ==
+92:36 NAME t
+92:38 &&
+92:41 (
+92:42 NAME db
+92:44 [
+92:45 NAME r
+92:46 ]
+92:48 ?:
+92:51 UNAME Map
+92:54 .
+92:55 NAME empty
+92:60 (
+92:61 )
+92:62 )
+92:63 [
+92:64 NAME col
+92:67 ]
+92:69 ==
+92:72 NAME value
+92:78 }
+92:79 NL
+95:1 pub
+95:5 type
+95:10 UNAME Scan
+95:15 =
+95:17 {
+95:19 NAME table
+95:24 :
+95:26 UNAME Name
+95:30 ,
+95:32 NAME col
+95:35 :
+95:37 UNAME Name
+95:41 ,
+95:43 NAME value
+95:48 :
+95:50 UNAME Cell
+95:54 ,
+95:56 NAME found
+95:61 :
+95:63 UNAME Set
+95:66 LANGLE
+95:67 UNAME Ref
+95:70 RANGLE
+95:72 }
+95:73 NL
+97:1 pub
+97:5 type
+97:10 UNAME Outcome
+97:18 {
+98:3 UNAME Committed
+98:12 NL
+99:3 UNAME Conflict
+99:71 NL
+100:3 UNAME Unknown
+101:1 }
+101:2 NL
+104:1 fn
+104:4 NAME stillTrue
+104:13 (
+104:14 NAME s
+104:15 :
+104:17 UNAME Map
+104:20 LANGLE
+104:21 UNAME Ref
+104:24 ,
+104:26 UNAME Row
+104:29 RANGLE
+104:30 ,
+104:32 NAME reads
+104:37 :
+104:39 UNAME Map
+104:42 LANGLE
+104:43 UNAME Ref
+104:46 ,
+104:48 UNAME Row
+104:51 ?
+104:52 RANGLE
+104:53 ,
+104:55 NAME scans
+104:60 :
+104:62 UNAME List
+104:66 LANGLE
+104:67 UNAME Scan
+104:71 RANGLE
+104:72 )
+104:73 :
+104:75 UNAME Bool
+104:80 =
+105:3 NAME reads
+105:8 .
+105:9 NAME all
+105:13 {
+105:15 (
+105:16 NAME r
+105:17 ,
+105:19 NAME v
+105:20 )
+105:22 ->
+105:25 NAME s
+105:26 [
+105:27 NAME r
+105:28 ]
+105:30 ==
+105:33 NAME v
+105:35 }
+105:37 &&
+106:3 NAME scans
+106:8 .
+106:9 NAME all
+106:13 {
+106:15 NAME x
+106:17 ->
+106:20 NAME find
+106:24 (
+106:25 NAME s
+106:26 ,
+106:28 NAME x
+106:29 .
+106:30 NAME table
+106:35 ,
+106:37 NAME x
+106:38 .
+106:39 NAME col
+106:42 ,
+106:44 NAME x
+106:45 .
+106:46 NAME value
+106:51 )
+106:53 ==
+106:56 NAME x
+106:57 .
+106:58 NAME found
+106:64 }
+106:65 NL
+109:1 fn
+109:4 NAME applies
+109:11 (
+109:12 NAME old
+109:15 :
+109:17 UNAME Map
+109:20 LANGLE
+109:21 UNAME Ref
+109:24 ,
+109:26 UNAME Row
+109:29 RANGLE
+109:30 ,
+109:32 NAME new
+109:35 :
+109:37 UNAME Map
+109:40 LANGLE
+109:41 UNAME Ref
+109:44 ,
+109:46 UNAME Row
+109:49 RANGLE
+109:50 ,
+109:52 NAME writes
+109:58 :
+109:60 UNAME Map
+109:63 LANGLE
+109:64 UNAME Ref
+109:67 ,
+109:69 UNAME Row
+109:72 ?
+109:73 RANGLE
+109:74 )
+109:75 :
+109:77 UNAME Bool
+109:82 =
+110:3 NAME writes
+110:9 .
+110:10 NAME all
+110:14 {
+110:16 (
+110:17 NAME r
+110:18 ,
+110:20 NAME v
+110:21 )
+110:23 ->
+110:26 NAME new
+110:29 [
+110:30 NAME r
+110:31 ]
+110:33 ==
+110:36 NAME v
+110:38 }
+110:40 &&
+111:3 NAME new
+111:6 .
+111:7 NAME keys
+111:11 .
+111:12 NAME all
+111:16 {
+111:18 NAME r
+111:20 ->
+111:23 NAME r
+111:25 in
+111:28 NAME writes
+111:35 ||
+111:38 NAME new
+111:41 [
+111:42 NAME r
+111:43 ]
+111:45 ==
+111:48 NAME old
+111:51 [
+111:52 NAME r
+111:53 ]
+111:55 }
+111:57 &&
+112:3 NAME old
+112:6 .
+112:7 NAME keys
+112:11 .
+112:12 NAME all
+112:16 {
+112:18 NAME r
+112:20 ->
+112:23 NAME r
+112:25 in
+112:28 NAME writes
+112:35 ||
+112:38 NAME r
+112:40 in
+112:43 NAME new
+112:47 }
+112:48 NL
+114:1 trust
+114:7 STRING "SERIALIZABLE isolation: a transaction commits only if it could have run alone, and a commit is durable"
+114:111 NL
+115:1 pub
+115:5 action
+115:12 NAME transaction
+115:23 (
+115:24 NAME reads
+115:29 :
+115:31 UNAME Map
+115:34 LANGLE
+115:35 UNAME Ref
+115:38 ,
+115:40 UNAME Row
+115:43 ?
+115:44 RANGLE
+115:45 ,
+115:47 NAME scans
+115:52 :
+115:54 UNAME List
+115:58 LANGLE
+115:59 UNAME Scan
+115:63 RANGLE
+115:64 ,
+115:66 NAME writes
+115:72 :
+115:74 UNAME Map
+115:77 LANGLE
+115:78 UNAME Ref
+115:81 ,
+115:83 UNAME Row
+115:86 ?
+115:87 RANGLE
+115:88 )
+116:3 ->
+116:6 NAME outcome
+116:13 :
+116:15 UNAME Outcome
+116:22 NL
+117:1 {
+118:3 changes
+118:11 {
+118:13 NAME rows
+118:18 }
+118:19 NL
+119:3 then
+119:8 {
+120:5 NAME outcome
+120:13 is
+120:16 UNAME Outcome
+120:23 .
+120:24 UNAME Committed
+120:34 =>
+121:7 NAME stillTrue
+121:16 (
+121:17 before
+121:23 .
+121:24 NAME rows
+121:28 ,
+121:30 NAME reads
+121:35 ,
+121:37 NAME scans
+121:42 )
+121:44 &&
+121:47 NAME applies
+121:54 (
+121:55 before
+121:61 .
+121:62 NAME rows
+121:66 ,
+121:68 after
+121:73 .
+121:74 NAME rows
+121:78 ,
+121:80 NAME writes
+121:86 )
+121:87 NL
+122:5 NAME outcome
+122:13 is
+122:16 UNAME Outcome
+122:23 .
+122:24 UNAME Conflict
+122:33 =>
+123:7 after
+123:12 .
+123:13 NAME rows
+123:18 ==
+123:21 before
+123:27 .
+123:28 NAME rows
+123:32 NL
+124:5 NAME outcome
+124:13 is
+124:16 UNAME Outcome
+124:23 .
+124:24 UNAME Unknown
+124:32 =>
+125:7 (
+125:8 NAME stillTrue
+125:17 (
+125:18 before
+125:24 .
+125:25 NAME rows
+125:29 ,
+125:31 NAME reads
+125:36 ,
+125:38 NAME scans
+125:43 )
+125:45 &&
+125:48 NAME applies
+125:55 (
+125:56 before
+125:62 .
+125:63 NAME rows
+125:67 ,
+125:69 after
+125:74 .
+125:75 NAME rows
+125:79 ,
+125:81 NAME writes
+125:87 )
+125:88 )
+126:7 ||
+126:10 after
+126:15 .
+126:16 NAME rows
+126:21 ==
+126:24 before
+126:30 .
+126:31 NAME rows
+127:3 }
+128:1 }

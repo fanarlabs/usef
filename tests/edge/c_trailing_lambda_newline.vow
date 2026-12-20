@@ -1,0 +1,2 @@
+rule r = xs.all
+  { it > 0 }

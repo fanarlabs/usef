@@ -1,0 +1,234 @@
+1:1 module
+1:8 UNAME Accounts
+1:16 NL
+3:1 use
+3:5 UNAME Std
+3:8 /
+3:9 UNAME Text
+3:13 NL
+5:1 pub
+5:5 type
+5:10 UNAME Login
+5:16 =
+5:18 UNAME String
+5:25 {
+6:3 it
+6:5 .
+6:6 NAME length
+6:13 >=
+6:16 NUMBER 3
+6:18 &&
+6:21 it
+6:23 .
+6:24 NAME length
+6:31 <=
+6:34 NUMBER 30
+6:37 &&
+7:3 it
+7:5 .
+7:6 NAME matches
+7:13 (
+7:14 STRING "[A-Za-z0-9_]+"
+7:29 )
+8:1 }
+8:2 NL
+9:1 pub
+9:5 type
+9:10 UNAME Handle
+9:17 =
+9:19 UNAME String
+9:26 {
+9:28 it
+9:30 .
+9:31 NAME length
+9:38 <=
+9:41 NUMBER 30
+9:44 }
+9:45 NL
+11:1 pub
+11:5 type
+11:10 UNAME Account
+11:18 {
+12:3 NAME id
+12:5 :
+12:7 UNAME Id
+12:9 NL
+13:3 NAME login
+13:8 :
+13:10 UNAME Login
+13:15 NL
+14:3 NAME handle
+14:9 :
+14:11 UNAME Handle
+15:1 }
+15:2 NL
+17:1 pub
+17:5 error
+17:11 UNAME LoginTaken
+17:22 {
+17:24 NAME login
+17:29 :
+17:31 UNAME Login
+17:37 }
+17:38 NL
+19:1 state
+19:7 NAME accounts
+19:16 :
+19:18 UNAME Map
+19:21 LANGLE
+19:22 UNAME Id
+19:24 ,
+19:26 UNAME Account
+19:33 RANGLE
+19:34 NL
+21:1 rule
+21:6 NAME handleIsFolded
+21:21 =
+21:23 NAME accounts
+21:31 .
+21:32 NAME values
+21:38 .
+21:39 NAME all
+21:43 {
+22:3 it
+22:5 .
+22:6 NAME handle
+22:13 ==
+22:16 UNAME Text
+22:20 .
+22:21 NAME fold
+22:25 (
+22:26 it
+22:28 .
+22:29 NAME login
+22:34 )
+23:1 }
+23:2 NL
+24:1 rule
+24:6 NAME uniqueHandles
+24:20 =
+25:3 NAME accounts
+25:11 .
+25:12 NAME values
+25:18 .
+25:19 NAME map
+25:23 {
+25:25 NAME a
+25:27 ->
+25:30 NAME a
+25:31 .
+25:32 NAME handle
+25:39 }
+25:40 .
+25:41 NAME isDistinct
+25:51 (
+25:52 )
+25:53 NL
+27:1 fn
+27:4 NAME taken
+27:9 (
+27:10 NAME login
+27:15 :
+27:17 UNAME Login
+27:22 )
+27:23 :
+27:25 UNAME Bool
+27:30 =
+28:3 NAME accounts
+28:11 .
+28:12 NAME values
+28:18 .
+28:19 NAME any
+28:23 {
+29:5 it
+29:7 .
+29:8 NAME handle
+29:15 ==
+29:18 UNAME Text
+29:22 .
+29:23 NAME fold
+29:27 (
+29:28 NAME login
+29:33 )
+30:3 }
+30:4 NL
+32:1 pub
+32:5 action
+32:12 NAME signUp
+32:18 (
+32:19 NAME login
+32:24 :
+32:26 UNAME Login
+32:31 )
+33:3 ->
+33:6 NAME account
+33:13 :
+33:15 UNAME Account
+34:3 errors
+34:10 UNAME LoginTaken
+34:20 NL
+35:1 {
+36:3 fails
+36:9 {
+37:5 UNAME LoginTaken
+37:15 (
+37:16 NAME login
+37:21 )
+37:23 when
+37:28 before
+37:34 .
+37:35 NAME taken
+37:40 (
+37:41 NAME login
+37:46 )
+38:3 }
+38:4 NL
+39:3 changes
+39:11 {
+39:13 NAME accounts
+39:21 [
+39:22 NAME account
+39:29 .
+39:30 NAME id
+39:32 ]
+39:34 }
+39:35 NL
+40:3 then
+40:8 {
+41:5 NAME account
+41:12 .
+41:13 NAME id
+41:16 !in
+41:20 before
+41:26 .
+41:27 NAME accounts
+41:35 NL
+42:5 NAME account
+42:12 .
+42:13 NAME login
+42:20 ==
+42:23 NAME login
+42:28 NL
+43:5 NAME account
+43:12 .
+43:13 NAME handle
+43:20 ==
+43:23 UNAME Text
+43:27 .
+43:28 NAME fold
+43:32 (
+43:33 NAME login
+43:38 )
+43:39 NL
+44:5 after
+44:10 .
+44:11 NAME accounts
+44:19 [
+44:20 NAME account
+44:27 .
+44:28 NAME id
+44:30 ]
+44:32 ==
+44:35 NAME account
+45:3 }
+46:1 }

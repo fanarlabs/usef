@@ -1,0 +1,13 @@
+1:1 module
+1:8 UNAME Number
+1:14 NL
+4:1 pub
+4:5 type
+4:10 UNAME Nat
+4:14 =
+4:16 UNAME Int
+4:20 {
+4:22 it
+4:25 >=
+4:28 NUMBER 0
+4:30 }

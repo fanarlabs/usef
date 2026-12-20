@@ -1,0 +1,30 @@
+module Text
+
+use Std/Number
+
+pub type Ascii = String { isAscii(it) }
+pub type Sep   = String { it.length > 0 }
+
+// text already in Unicode Normalization Form C
+pub type Nfc   = String { normalize(it) == it }
+
+pub fn isEmpty(s: String): Bool =
+  s.length == 0
+
+pub fn isBlank(s: String): Bool =
+  s.matches("\s*")
+
+pub fn isAscii(s: String): Bool =
+  s.matches("[\x00-\x7F]*")
+
+pub fn isDigits(s: String): Bool =
+  s.matches("[0-9]+")
+
+pub fn isAlphaNum(s: String): Bool =
+  s.matches("[A-Za-z0-9]+")
+
+pub fn isOneLine(s: String): Bool =
+  !s.matches(".*[\n\r\x85\u2028\u2029].*")
+
+fn edgeSpace(s: String): Bool =
+  s.matches("\s.*") || s.matches(".*\s")

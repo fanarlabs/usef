@@ -1,0 +1,70 @@
+// Unicode default case mapping, no locale
+trust "opaque: Std's version-pinned Unicode case tables"
+pub fn lower(s: String): String
+
+trust "opaque: Std's version-pinned Unicode case tables"
+pub fn upper(s: String): String
+
+trust "case mapping is idempotent"
+lemma lowerTwice(s: String) =
+  lower(lower(s)) == lower(s)
+
+trust "ASCII lowercasing is per letter"
+lemma lowerAscii(a: Ascii, b: Ascii) =
+  isAscii(lower(a)) &&
+  lower(a).length == a.length &&
+  !lower(a).matches(".*[A-Z].*") &&
+  lower(a + b) == lower(a) + lower(b)
+
+trust "ASCII without capitals is kept"
+lemma lowerAsciiKeeps(a: Ascii) =
+  !a.matches(".*[A-Z].*") => lower(a) == a
+
+// upper has the mirror facts:
+// upperTwice, upperAscii, upperAsciiKeeps
+
+// Unicode full case folding, no locale
+trust "opaque: Std's version-pinned Unicode case-folding tables"
+pub fn fold(s: String): String
+
+trust "folding is idempotent"
+lemma foldTwice(s: String) =
+  fold(fold(s)) == fold(s)
+
+trust "ASCII folding is lowercasing"
+lemma foldAscii(a: Ascii) =
+  fold(a) == lower(a)
+
+// Unicode NFC normalisation
+// normalizeTwice makes every result an Nfc
+trust "opaque: Std's version-pinned Unicode normalisation tables"
+pub fn normalize(s: String): String
+
+trust "NFC is idempotent"
+lemma normalizeTwice(s: String) =
+  normalize(normalize(s)) == normalize(s)
+
+trust "ASCII is already NFC"
+lemma normalizeAscii(a: Ascii) =
+  normalize(a) == a
+
+// Leftmost, non-overlapping split
+trust "opaque: implemented in TypeScript; only its facts are known"
+pub fn split(s: String, sep: Sep): List<String>
+
+trust "opaque: implemented in TypeScript; only its facts are known"
+pub fn join(parts: List<String>, sep: String): String
+
+trust "join undoes split"
+lemma joinSplit(s: String, sep: Sep) =
+  join(split(s, sep), sep) == s
+
+trust "split parts never contain sep"
+lemma splitParts(s: String, sep: Sep) =
+  split(s, sep).size >= 1 &&
+  split(s, sep).all { !it.contains(sep) }
+
+trust "join keeps every part"
+lemma joinParts(ps: List<String>, sep: String) =
+  ps.all { join(ps, sep).contains(it) } &&
+  join(ps, sep).length >= ps.sum { it.length }

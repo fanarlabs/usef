@@ -1,0 +1,19 @@
+pub type Username = Text.Nfc { it.length >= 3 && it.length <= 30 }
+
+pub action register(raw: String { it.length <= 120 })
+  -> account: Account
+  errors BadName | NameTaken
+{
+  name : Text.Nfc = Text.normalize(raw)
+
+  fails {
+    BadName()       when name.length < 3 || name.length > 30
+    NameTaken(name) when before.taken(name)
+  }
+  changes { accounts[account.id] }
+  then {
+    account.id !in before.accounts
+    account.username == name
+    after.accounts[account.id] == account
+  }
+}

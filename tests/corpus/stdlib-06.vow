@@ -1,0 +1,32 @@
+module Coupons
+
+use Std/Text
+use Clock
+
+pub type Code = String {
+  it.length >= 4 && it.length <= 16 &&
+  it.matches("[A-Z0-9]+")
+}
+pub type RawCode = String { it.length <= 40 }
+
+pub error UnknownCode { }
+pub error AlreadyUsed { code: Code }
+
+state active   : Set<Code>
+state redeemed : Map<Code, Time>
+
+pub action redeem(raw: RawCode)
+  -> code: Code
+  errors UnknownCode | AlreadyUsed
+{
+  typed : String = Text.upper(Text.trim(raw))
+  fails {
+    UnknownCode()      when typed !in before.active
+    AlreadyUsed(typed) when typed in before.redeemed
+  }
+  changes { redeemed[code] }
+  then {
+    code == typed
+    after.redeemed[code] == Clock.now()
+  }
+}

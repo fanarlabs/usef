@@ -1,0 +1,36 @@
+1:1 pub
+1:5 type
+1:10 UNAME DeclineReason
+1:24 =
+1:26 UNAME String
+1:33 {
+1:35 it
+1:37 .
+1:38 NAME length
+1:45 <=
+1:48 NUMBER 500
+1:52 }
+1:53 NL
+3:1 pub
+3:5 error
+3:11 UNAME NotPayable
+3:27 {
+3:28 }
+3:29 NL
+4:1 pub
+4:5 error
+4:11 UNAME OutOfStock
+4:27 {
+4:29 NAME sku
+4:32 :
+4:34 UNAME Sku
+4:38 }
+4:39 NL
+5:1 pub
+5:5 error
+5:11 UNAME PaymentDeclined
+5:27 {
+5:29 NAME reason
+5:35 :
+5:37 UNAME DeclineReason
+5:51 }

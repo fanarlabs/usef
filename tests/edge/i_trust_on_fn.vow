@@ -1,0 +1,3 @@
+module M
+trust "hash is injective on ids"
+fn h(s: String): String

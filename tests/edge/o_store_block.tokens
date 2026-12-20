@@ -1,0 +1,41 @@
+1:1 state
+1:7 NAME notes
+1:13 :
+1:15 UNAME Map
+1:18 LANGLE
+1:19 UNAME NoteId
+1:25 ,
+1:27 UNAME Note
+1:31 RANGLE
+1:32 NL
+3:1 store
+3:7 NAME notes
+3:13 in
+3:16 UNAME Postgres
+3:24 .
+3:25 NAME table
+3:30 (
+3:31 STRING "notes"
+3:38 )
+3:40 {
+4:3 NAME key
+4:9 =
+4:11 NAME id
+4:13 (
+4:14 STRING "id"
+4:18 )
+4:19 NL
+5:3 NAME owner
+5:9 =
+5:11 NAME id
+5:13 (
+5:14 STRING "owner_id"
+5:24 )
+5:25 NL
+6:3 NAME body
+6:9 =
+6:11 NAME text
+6:15 (
+6:16 STRING "body"
+6:22 )
+7:1 }

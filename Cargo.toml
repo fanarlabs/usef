@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+rust-version = "1.85"
+
+[workspace.dependencies]
+vow_span = { path = "crates/vow_span" }
+vow_diagnostics = { path = "crates/vow_diagnostics" }
+vow_syntax = { path = "crates/vow_syntax" }
+vow_parser = { path = "crates/vow_parser" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

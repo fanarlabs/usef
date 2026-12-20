@@ -1,0 +1,21 @@
+1:1 module
+1:8 UNAME Shop
+1:12 NL
+3:1 use
+3:5 UNAME Permissions
+3:16 NL
+4:1 use
+4:5 UNAME Payments
+4:13 NL
+5:1 use
+5:5 UNAME Clock
+5:10 NL
+6:1 use
+6:5 UNAME Std
+6:8 /
+6:9 UNAME Money
+6:14 NL
+7:1 use
+7:5 UNAME Std
+7:8 /
+7:9 UNAME Number

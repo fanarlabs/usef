@@ -1,0 +1,29 @@
+2:1 external
+2:10 module
+2:17 UNAME Session
+2:24 NL
+4:1 pub
+4:5 type
+4:10 UNAME UserId
+4:17 =
+4:19 UNAME Id
+4:21 NL
+7:1 trust
+7:7 STRING "the auth layer sets current to the signed-in user of each request"
+7:74 NL
+8:1 state
+8:7 NAME current
+8:15 :
+8:17 UNAME UserId
+8:23 ?
+8:24 NL
+10:1 pub
+10:5 fn
+10:8 NAME user
+10:12 (
+10:13 )
+10:14 :
+10:16 UNAME UserId
+10:22 ?
+10:24 =
+10:26 NAME current

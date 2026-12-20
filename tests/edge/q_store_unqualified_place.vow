@@ -1,0 +1,3 @@
+store notes in table("notes") {
+  key = id("id")
+}

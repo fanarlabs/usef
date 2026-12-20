@@ -1,0 +1,16 @@
+type Stock = Int { it >= 0 && it <= 1_000_000 }
+
+state stock  : Map<Sku, Stock>
+state orders : Map<OrderId, Order>
+
+rule noOversell = stock.all { (sku, n) -> reserved(sku) <= n }
+
+fn reserved(sku: Sku): Number.Nat =
+  orders.values
+    .filter { it.status != Status.Cancelled }
+    .sum { o -> o.lines.filter { l -> l.sku == sku }.sum { l -> l.qty } }
+
+pub fn orderTotal(id: OrderId): Money.Amount? = orders[id]?.total
+
+lemma totalsNonNegative =
+  orders.values.all { o -> o.total >= 0 }

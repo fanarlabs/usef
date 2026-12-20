@@ -1,0 +1,21 @@
+pub action placeOrder(lines: Lines)
+  -> order: Order
+  errors Permissions.NotSignedIn | UnknownSku | OutOfStock
+{
+  missing : Line? = lines.find { it.sku !in before.prices }
+  short   : Line? = lines.find { it.qty > before.available(it.sku) }
+
+  fails {
+    Permissions.requireSignedIn()
+    UnknownSku(missing.sku) when missing != null
+    OutOfStock(short.sku)   when short != null
+  }
+  changes { orders[order.id] }
+  then {
+    order.id !in before.orders
+    order.lines  == lines
+    order.total  == lines.sum { before.lineTotal(it) }
+    order.status == Status.Pending
+    after.orders[order.id] == order
+  }
+}

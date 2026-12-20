@@ -1,0 +1,4 @@
+module Number
+
+// whole numbers, 0 or more
+pub type Nat = Int { it >= 0 }

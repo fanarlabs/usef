@@ -1,0 +1,85 @@
+2:1 pub
+2:5 type
+2:10 UNAME Amount
+2:19 =
+2:21 UNAME Decimal
+2:29 {
+2:31 it
+2:33 .
+2:34 NAME scale
+2:40 <=
+2:43 NUMBER 2
+2:45 &&
+2:48 it
+2:51 >=
+2:54 NUMBER 0
+2:56 &&
+2:59 it
+2:62 <=
+2:65 NUMBER 1_000_000_000
+2:79 }
+2:80 NL
+3:1 pub
+3:5 type
+3:10 UNAME Rounding
+3:19 {
+3:21 UNAME HalfEven
+3:31 UNAME HalfUp
+3:39 UNAME Down
+3:45 UNAME Up
+3:48 }
+3:49 NL
+5:1 trust
+5:7 STRING "opaque: implemented in TypeScript; only its lemmas are known"
+5:69 NL
+6:1 pub
+6:5 fn
+6:8 NAME round
+6:13 (
+6:14 NAME x
+6:15 :
+6:17 UNAME Decimal
+6:24 ,
+6:26 NAME scale
+6:31 :
+6:33 UNAME Number
+6:39 .
+6:40 UNAME Nat
+6:43 ,
+6:45 NAME mode
+6:49 :
+6:51 UNAME Rounding
+6:59 )
+6:60 :
+6:62 UNAME Decimal
+6:69 NL
+9:1 fn
+9:4 NAME tax
+9:7 (
+9:8 NAME total
+9:13 :
+9:15 UNAME Money
+9:20 .
+9:21 UNAME Amount
+9:27 )
+9:28 :
+9:30 UNAME Money
+9:35 .
+9:36 UNAME Amount
+9:43 =
+10:3 UNAME Money
+10:8 .
+10:9 NAME round
+10:14 (
+10:15 NAME total
+10:21 *
+10:23 NUMBER 0.14
+10:27 ,
+10:29 NUMBER 2
+10:30 ,
+10:32 UNAME Money
+10:37 .
+10:38 UNAME Rounding
+10:46 .
+10:47 UNAME HalfEven
+10:55 )

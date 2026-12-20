@@ -1,0 +1,7 @@
+module Shop
+
+use Permissions
+use Payments
+use Clock
+use Std/Money
+use Std/Number

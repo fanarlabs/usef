@@ -1,0 +1,33 @@
+1:1 pub
+1:5 action
+1:12 NAME a
+1:13 (
+1:14 NAME x
+1:15 :
+1:17 UNAME Int
+1:20 )
+1:22 {
+2:3 NAME m
+2:5 :
+2:7 UNAME Map
+2:10 LANGLE
+2:11 UNAME Id
+2:13 ,
+2:15 UNAME Number
+2:21 .
+2:22 UNAME Nat
+2:25 RANGLE
+2:26 =
+2:28 before
+2:34 .
+2:35 NAME counts
+2:41 NL
+3:3 then
+3:8 {
+3:10 after
+3:15 .
+3:16 NAME counts
+3:23 ==
+3:26 NAME m
+3:28 }
+4:1 }

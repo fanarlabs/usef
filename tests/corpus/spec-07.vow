@@ -1,0 +1,5 @@
+pub type DeclineReason = String { it.length <= 500 }
+
+pub error NotPayable      {}
+pub error OutOfStock      { sku: Sku }
+pub error PaymentDeclined { reason: DeclineReason }

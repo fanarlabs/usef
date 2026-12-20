@@ -1,0 +1,178 @@
+1:1 module
+1:8 UNAME Text
+1:12 NL
+3:1 use
+3:5 UNAME Std
+3:8 /
+3:9 UNAME Number
+3:15 NL
+5:1 pub
+5:5 type
+5:10 UNAME Ascii
+5:16 =
+5:18 UNAME String
+5:25 {
+5:27 NAME isAscii
+5:34 (
+5:35 it
+5:37 )
+5:39 }
+5:40 NL
+6:1 pub
+6:5 type
+6:10 UNAME Sep
+6:16 =
+6:18 UNAME String
+6:25 {
+6:27 it
+6:29 .
+6:30 NAME length
+6:37 >
+6:39 NUMBER 0
+6:41 }
+6:42 NL
+9:1 pub
+9:5 type
+9:10 UNAME Nfc
+9:16 =
+9:18 UNAME String
+9:25 {
+9:27 NAME normalize
+9:36 (
+9:37 it
+9:39 )
+9:41 ==
+9:44 it
+9:47 }
+9:48 NL
+11:1 pub
+11:5 fn
+11:8 NAME isEmpty
+11:15 (
+11:16 NAME s
+11:17 :
+11:19 UNAME String
+11:25 )
+11:26 :
+11:28 UNAME Bool
+11:33 =
+12:3 NAME s
+12:4 .
+12:5 NAME length
+12:12 ==
+12:15 NUMBER 0
+12:16 NL
+14:1 pub
+14:5 fn
+14:8 NAME isBlank
+14:15 (
+14:16 NAME s
+14:17 :
+14:19 UNAME String
+14:25 )
+14:26 :
+14:28 UNAME Bool
+14:33 =
+15:3 NAME s
+15:4 .
+15:5 NAME matches
+15:12 (
+15:13 STRING "\s*"
+15:18 )
+15:19 NL
+17:1 pub
+17:5 fn
+17:8 NAME isAscii
+17:15 (
+17:16 NAME s
+17:17 :
+17:19 UNAME String
+17:25 )
+17:26 :
+17:28 UNAME Bool
+17:33 =
+18:3 NAME s
+18:4 .
+18:5 NAME matches
+18:12 (
+18:13 STRING "[\x00-\x7F]*"
+18:27 )
+18:28 NL
+20:1 pub
+20:5 fn
+20:8 NAME isDigits
+20:16 (
+20:17 NAME s
+20:18 :
+20:20 UNAME String
+20:26 )
+20:27 :
+20:29 UNAME Bool
+20:34 =
+21:3 NAME s
+21:4 .
+21:5 NAME matches
+21:12 (
+21:13 STRING "[0-9]+"
+21:21 )
+21:22 NL
+23:1 pub
+23:5 fn
+23:8 NAME isAlphaNum
+23:18 (
+23:19 NAME s
+23:20 :
+23:22 UNAME String
+23:28 )
+23:29 :
+23:31 UNAME Bool
+23:36 =
+24:3 NAME s
+24:4 .
+24:5 NAME matches
+24:12 (
+24:13 STRING "[A-Za-z0-9]+"
+24:27 )
+24:28 NL
+26:1 pub
+26:5 fn
+26:8 NAME isOneLine
+26:17 (
+26:18 NAME s
+26:19 :
+26:21 UNAME String
+26:27 )
+26:28 :
+26:30 UNAME Bool
+26:35 =
+27:3 !
+27:4 NAME s
+27:5 .
+27:6 NAME matches
+27:13 (
+27:14 STRING ".*[\n\r\x85\u2028\u2029].*"
+27:42 )
+27:43 NL
+29:1 fn
+29:4 NAME edgeSpace
+29:13 (
+29:14 NAME s
+29:15 :
+29:17 UNAME String
+29:23 )
+29:24 :
+29:26 UNAME Bool
+29:31 =
+30:3 NAME s
+30:4 .
+30:5 NAME matches
+30:12 (
+30:13 STRING "\s.*"
+30:19 )
+30:21 ||
+30:24 NAME s
+30:25 .
+30:26 NAME matches
+30:33 (
+30:34 STRING ".*\s"
+30:40 )

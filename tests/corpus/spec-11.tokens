@@ -1,0 +1,182 @@
+1:1 external
+1:10 module
+1:17 UNAME Payments
+1:25 NL
+3:1 use
+3:5 UNAME Std
+3:8 /
+3:9 UNAME Money
+3:14 NL
+5:1 pub
+5:5 type
+5:10 UNAME Reason
+5:17 =
+5:19 UNAME String
+5:26 {
+5:28 it
+5:30 .
+5:31 NAME length
+5:38 <=
+5:41 NUMBER 500
+5:45 }
+5:46 NL
+7:1 pub
+7:5 type
+7:10 UNAME Outcome
+7:18 {
+8:3 UNAME Charged
+8:12 {
+8:14 NAME chargeId
+8:22 :
+8:24 UNAME Id
+8:27 }
+8:28 NL
+9:3 UNAME Declined
+9:12 {
+9:14 NAME reason
+9:20 :
+9:22 UNAME Reason
+9:29 }
+9:30 NL
+10:3 UNAME Timeout
+11:1 }
+11:2 NL
+13:1 trust
+13:7 STRING "Stripe records every successful charge under its idempotency key"
+13:73 NL
+14:1 state
+14:7 NAME charges
+14:15 :
+14:17 UNAME Map
+14:20 LANGLE
+14:21 UNAME Id
+14:23 ,
+14:25 UNAME Money
+14:30 .
+14:31 UNAME Amount
+14:37 RANGLE
+14:38 NL
+16:1 pub
+16:5 fn
+16:8 NAME chargedFor
+16:18 (
+16:19 NAME key
+16:22 :
+16:24 UNAME Id
+16:26 )
+16:27 :
+16:29 UNAME Money
+16:34 .
+16:35 UNAME Amount
+16:41 ?
+16:43 =
+16:45 NAME charges
+16:52 [
+16:53 NAME key
+16:56 ]
+16:57 NL
+18:1 trust
+18:7 STRING "Stripe charges at most once per key, and a timeout may or may not have charged"
+18:87 NL
+19:1 pub
+19:5 action
+19:12 NAME charge
+19:18 (
+19:19 NAME key
+19:22 :
+19:24 UNAME Id
+19:26 ,
+19:28 NAME amount
+19:34 :
+19:36 UNAME Money
+19:41 .
+19:42 UNAME Amount
+19:48 )
+19:50 ->
+19:53 NAME outcome
+19:60 :
+19:62 UNAME Outcome
+19:70 {
+20:3 changes
+20:11 {
+20:13 NAME charges
+20:20 [
+20:21 NAME key
+20:24 ]
+20:26 }
+20:27 NL
+21:3 then
+21:8 {
+22:5 NAME key
+22:9 in
+22:12 before
+22:18 .
+22:19 NAME charges
+22:34 =>
+22:37 after
+22:42 .
+22:43 NAME charges
+22:51 ==
+22:54 before
+22:60 .
+22:61 NAME charges
+22:69 &&
+22:72 NAME outcome
+22:80 is
+22:83 UNAME Outcome
+22:90 .
+22:91 UNAME Charged
+22:98 NL
+23:5 NAME outcome
+23:13 is
+23:16 UNAME Outcome
+23:23 .
+23:24 UNAME Charged
+23:34 =>
+23:37 after
+23:42 .
+23:43 NAME charges
+23:50 [
+23:51 NAME key
+23:54 ]
+23:56 ==
+23:59 NAME amount
+23:65 NL
+24:5 NAME outcome
+24:13 is
+24:16 UNAME Outcome
+24:23 .
+24:24 UNAME Declined
+24:34 =>
+24:37 after
+24:42 .
+24:43 NAME charges
+24:51 ==
+24:54 before
+24:60 .
+24:61 NAME charges
+24:68 NL
+25:5 NAME outcome
+25:13 is
+25:16 UNAME Outcome
+25:23 .
+25:24 UNAME Timeout
+25:34 =>
+25:37 after
+25:42 .
+25:43 NAME charges
+25:50 [
+25:51 NAME key
+25:54 ]
+25:56 ==
+25:59 NAME amount
+25:66 ||
+25:69 after
+25:74 .
+25:75 NAME charges
+25:83 ==
+25:86 before
+25:92 .
+25:93 NAME charges
+26:3 }
+27:1 }

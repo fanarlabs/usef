@@ -1,0 +1,74 @@
+1:1 auto
+1:6 action
+1:13 NAME expire
+1:19 (
+1:20 NAME id
+1:22 :
+1:24 UNAME OrderId
+1:31 )
+2:3 on
+2:6 {
+3:5 before
+3:11 .
+3:12 NAME orders
+3:18 [
+3:19 NAME id
+3:21 ]
+3:22 ?.
+3:24 NAME status
+3:31 ==
+3:34 UNAME Status
+3:40 .
+3:41 UNAME Pending
+3:48 NL
+4:5 UNAME Clock
+4:10 .
+4:11 NAME now
+4:14 (
+4:15 )
+4:17 -
+4:19 before
+4:25 .
+4:26 NAME orders
+4:32 [
+4:33 NAME id
+4:35 ]
+4:36 .
+4:37 NAME createdAt
+4:47 >=
+4:50 NUMBER 9
+4:51 .
+4:52 NAME minutes
+5:3 }
+6:3 within
+6:10 NUMBER 1
+6:11 .
+6:12 NAME minute
+6:18 NL
+7:1 {
+8:3 changes
+8:11 {
+8:13 NAME orders
+8:19 [
+8:20 NAME id
+8:22 ]
+8:23 .
+8:24 NAME status
+8:31 }
+8:32 NL
+9:3 then
+9:11 {
+9:13 after
+9:18 .
+9:19 NAME orders
+9:25 [
+9:26 NAME id
+9:28 ]
+9:29 .
+9:30 NAME status
+9:37 ==
+9:40 UNAME Status
+9:46 .
+9:47 UNAME Cancelled
+9:57 }
+10:1 }

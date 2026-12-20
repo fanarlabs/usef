@@ -1,0 +1,6 @@
+pub action f(x: Int) {
+  then {
+    after.a == x
+    -x < 0
+  }
+}
