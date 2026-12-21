@@ -21,6 +21,8 @@ vow_logic = { path = "crates/vow_logic" }
 vow_solver = { path = "crates/vow_solver" }
 vow_codegen = { path = "crates/vow_codegen" }
 vow_codegen_ts = { path = "crates/vow_codegen_ts" }
+vow_verify = { path = "crates/vow_verify" }
+vow_verify_ts = { path = "crates/vow_verify_ts" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
