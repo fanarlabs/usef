@@ -156,7 +156,7 @@ fn field_changes_keep_the_rest() {
     // forbids for a done task
     let Some(v) = verdicts(
         "module M
-type Task { title: String, done: Bool }
+type Task { title: String { it.length <= 200 }, done: Bool }
 state tasks : Map<Id, Task>
 rule doneAreZ = tasks.values.all { it.done => it.title == \"z\" }
 pub action finish(id: Id) {
@@ -196,7 +196,7 @@ pub action add(x: Id)
 fn patterns() {
     let Some(v) = verdicts(
         "module M
-type Name = String { it.matches(\"[a-z]+\") }
+type Name = String { it.matches(\"[a-z]+\") && it.length <= 50 }
 state a : Name
 state b : Name
 rule fine = a == \"abc\"
@@ -219,7 +219,7 @@ fn std_text_lemmas_leave_no_stray_facts() {
     let Some(_) = solver() else { return };
     let src = "module Notes\n\
         use Std/Text\n\
-        pub type Line = String { Text.isOneLine(it) }\n\
+        pub type Line = String { Text.isOneLine(it) && it.length <= 500 }\n\
         state lines : Map<Id, Line>\n\
         pub action add(id: Id, line: Line) -> short: String {\n\
           needs { id !in before.lines }\n\

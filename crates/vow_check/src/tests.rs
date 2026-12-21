@@ -495,3 +495,48 @@ fn unused_codes_are_unique() {
     let all = codes("module M\n");
     assert!(all.is_empty(), "{all:?}");
 }
+
+// ---- length bounds
+
+#[test]
+fn stored_text_needs_a_written_length_bound() {
+    assert_has("module M\nstate names : Map<Id, String>\n", "C0606");
+    assert_has(
+        "module M\ntype T { title: String, done: Bool }\nstate ts : Map<Id, T>\n",
+        "C0606",
+    );
+    assert_has(
+        "module M\ntype Word = String { it.matches(\"[a-z]+\") }\nstate w : Word\n",
+        "C0606",
+    );
+    for ok in [
+        "module M\nstate names : Map<Id, String { it.length <= 200 }>\n",
+        "module M\ntype Name = String { it.length >= 1 && it.length <= 80 }\nstate n : Name\n",
+        "module M\ntype Name = String { 80 >= it.length }\nstate n : Name\n",
+        "module M\ntype Code = String { it.matches(\"[A-Z]{2}[0-9]{1,4}\") }\nstate c : Code\n",
+        "module M\ntype Star = String { it.matches(\"[*+]\") }\nstate c : Star\n",
+        "module M\nstate ids : Set<Id>\n",
+    ] {
+        assert!(!codes(ok).contains(&"C0606".to_string()), "{ok}");
+    }
+}
+
+#[test]
+fn exposed_text_needs_a_written_length_bound() {
+    let src =
+        "module M\npub action greet(name: String) -> reply: String { then { reply == name } }\n";
+    let sys = "system App\n\nuse M\n\nexpose M.greet\n";
+    let msgs = messages(&[("m.vow", src), ("app.vow", sys)], Some("trust = [\"M\"]"));
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("C0606") && m.contains("`name` of `M.greet`")),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("C0606") && m.contains("`reply` of `M.greet`")),
+        "{msgs:?}"
+    );
+    // not exposed: nothing to bound
+    assert!(!codes(src).contains(&"C0606".to_string()));
+}

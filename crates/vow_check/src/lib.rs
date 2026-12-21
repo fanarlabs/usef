@@ -28,6 +28,7 @@ use vow_span::{FileId, Span};
 use vow_syntax::ast;
 
 mod actions;
+mod bounds;
 mod builtins;
 pub mod codes;
 mod collect;
@@ -61,6 +62,7 @@ pub fn check(project: &Project) -> Checked {
     c.bodies();
     c.stores();
     c.systems();
+    c.bounds();
     c.trust();
     c.unused_uses();
     let mut diagnostics = c.diags;
