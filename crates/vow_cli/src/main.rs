@@ -456,6 +456,8 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
     let opts = RenderOptions { color: color() };
     let mut sources = vow_span::SourceMap::new();
     let (mut proven, mut broken, mut other, mut unverified) = (0, 0, 0, 0);
+    // each assumption the results take on trust, and the operations that do
+    let mut assumed: Vec<(String, Vec<String>)> = Vec::new();
     for f in &files {
         let text = match std::fs::read_to_string(f) {
             Ok(t) => t,
@@ -500,6 +502,12 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
             other += 1;
         }
         for r in &reports {
+            for a in &r.assumes {
+                match assumed.iter_mut().find(|(x, _)| x == a) {
+                    Some((_, ops)) => ops.push(r.name.clone()),
+                    None => assumed.push((a.clone(), vec![r.name.clone()])),
+                }
+            }
             match &r.verdict {
                 Verdict::Proven {
                     bound,
@@ -540,6 +548,17 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
                     unverified += 1;
                     println!("not verified: {}: {reason}", r.name);
                 }
+            }
+        }
+    }
+    if !assumed.is_empty() {
+        // not proven by anything: the results hold only if these do
+        println!("trusted, not proven:");
+        for (a, ops) in &assumed {
+            if a == vow_verify::ONE_AT_A_TIME {
+                println!("  trust \"{a}\" (every action)");
+            } else {
+                println!("  trust \"{a}\" ({})", ops.join(", "));
             }
         }
     }

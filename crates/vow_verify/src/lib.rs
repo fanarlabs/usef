@@ -8,4 +8,4 @@
 pub mod ir;
 pub mod prove;
 
-pub use prove::{CANT_VERIFY, Options, Report, Verdict, verify};
+pub use prove::{CANT_VERIFY, ONE_AT_A_TIME, Options, Report, Verdict, verify};
