@@ -1,11 +1,12 @@
-// Runs the generated todo code against a small hand-written implementation,
-// the way an AI-written implementation would plug in.
+// Runs the generated todo code with the implementation in todo/impl, the
+// one `vow verify` checks against the contract.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as $ from "./todo/ts/runtime.js";
 import * as Todos from "./todo/ts/todos.js";
 import { mobileApp } from "./todo/ts/mobile-app.js";
+import { impl } from "./todo/impl/todos.js";
 
 class Memory<K, V> implements $.MapStore<K, V> {
   readonly rows = new Map<K, V>();
@@ -14,41 +15,6 @@ class Memory<K, V> implements $.MapStore<K, V> {
   async remove(k: K) { this.rows.delete(k); }
   async entries() { return [...this.rows]; }
 }
-
-const limit = Todos.makeLimit(100);
-assert.ok(limit.ok);
-
-const impl: Todos.Api = {
-  async mine(ctx) {
-    const me = await ctx.Session.user();
-    return (await ctx.Todos.todos.entries()).map(([, t]) => t).filter((t) => t.owner === me);
-  },
-  async add(ctx, title) {
-    const owner = await ctx.Session.user();
-    if (owner === null) return $.err(Todos.NotSignedIn());
-    const mine = (await ctx.Todos.todos.entries()).filter(([, t]) => t.owner === owner);
-    if (mine.length >= 100) return $.err(Todos.TooMany(limit.value));
-    const made = Todos.makeTodo({
-      id: `t${mine.length + 1}` as Todos.TodoId,
-      owner, title, done: false, createdAt: await ctx.Clock.now(), completedAt: null,
-    });
-    assert.ok(made.ok);
-    await ctx.Todos.todos.put(made.value.id, made.value);
-    return $.ok(made.value);
-  },
-  async complete(ctx, id) {
-    const owner = await ctx.Session.user();
-    if (owner === null) return $.err(Todos.NotSignedIn());
-    const t = await ctx.Todos.todos.get(id);
-    if (t === null) return $.err(Todos.NotFound(id));
-    if (t.owner !== owner) return $.err(Todos.NotYours(id));
-    await ctx.Todos.todos.put(id, { ...t, done: true, completedAt: await ctx.Clock.now() });
-    return $.ok(undefined);
-  },
-  async remove() { return $.ok(undefined); },
-  async purge() { return $.ok(undefined); },
-  async restore() { return $.ok(undefined); },
-};
 
 function app(user: string | null) {
   const store = new Memory<Todos.TodoId, Todos.Todo>();

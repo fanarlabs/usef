@@ -12,5 +12,5 @@
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true
   },
-  "include": ["*/ts/**/*.ts", "*.test.ts"]
+  "include": ["*/ts/**/*.ts", "*/impl/**/*.ts", "*.test.ts"]
 }

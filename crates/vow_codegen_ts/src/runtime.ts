@@ -521,6 +521,18 @@ export function refine<A, B>(p: Parser<A>, make: (v: A, at: string) => Result<B,
   };
 }
 
+// ---- new ids
+
+/**
+ * A new Id that no stored value uses: 32 random hex digits (122 random
+ * bits). The verifier takes it as unused, the one thing about it that it
+ * trusts.
+ */
+export function newId(): Id {
+  const c = (globalThis as unknown as { crypto: { randomUUID(): string } }).crypto;
+  return c.randomUUID().replace(/-/g, "") as Id;
+}
+
 // ---- state, through the store a module's store block names
 
 export interface MapStore<K, V> {
