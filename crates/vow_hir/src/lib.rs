@@ -307,7 +307,7 @@ pub struct Expr {
 }
 
 /// Which state a state reference reads.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum StateView {
     /// `x` in a rule, fn or lemma, where there is one state.
     Current,

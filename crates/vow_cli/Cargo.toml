@@ -21,3 +21,5 @@ vow_parser.workspace = true
 vow_project.workspace = true
 vow_check.workspace = true
 vow_hir.workspace = true
+vow_logic.workspace = true
+vow_solver.workspace = true

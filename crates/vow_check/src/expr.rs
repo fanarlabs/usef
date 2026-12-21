@@ -1060,19 +1060,19 @@ impl<'p> Checker<'p> {
             t => (t.clone(), false),
         };
         let wrap = |t: Ty| if optional { t.optional() } else { t };
-        if let Some(fields) = self.record_fields(&inner) {
-            if let Some((_, t)) = fields.iter().find(|(f, _)| f == n) {
-                let ty = wrap(t.clone());
-                return mk(
-                    ExprKind::Field {
-                        expr: Box::new(x),
-                        name: n.to_string(),
-                        safe,
-                    },
-                    ty,
-                    span,
-                );
-            }
+        if let Some(fields) = self.record_fields(&inner)
+            && let Some((_, t)) = fields.iter().find(|(f, _)| f == n)
+        {
+            let ty = wrap(t.clone());
+            return mk(
+                ExprKind::Field {
+                    expr: Box::new(x),
+                    name: n.to_string(),
+                    safe,
+                },
+                ty,
+                span,
+            );
         }
         if let Some((_, variants, args)) = self.variants_of(&inner) {
             let with: Vec<(String, Ty)> = variants
