@@ -171,8 +171,10 @@ dependencies = [
  "vow_check",
  "vow_diagnostics",
  "vow_hir",
+ "vow_logic",
  "vow_parser",
  "vow_project",
+ "vow_solver",
  "vow_span",
  "vow_syntax",
 ]
@@ -189,6 +191,17 @@ dependencies = [
 name = "vow_hir"
 version = "0.1.0"
 dependencies = [
+ "vow_span",
+]
+
+[[package]]
+name = "vow_logic"
+version = "0.1.0"
+dependencies = [
+ "vow_check",
+ "vow_hir",
+ "vow_project",
+ "vow_solver",
  "vow_span",
 ]
 
@@ -211,6 +224,10 @@ dependencies = [
  "vow_span",
  "vow_syntax",
 ]
+
+[[package]]
+name = "vow_solver"
+version = "0.1.0"
 
 [[package]]
 name = "vow_span"

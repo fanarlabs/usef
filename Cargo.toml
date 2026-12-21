@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 license = "UNLICENSED"
 publish = false
-rust-version = "1.85"
+rust-version = "1.88"
 
 [workspace.dependencies]
 vow_span = { path = "crates/vow_span" }
@@ -17,6 +17,8 @@ vow_parser = { path = "crates/vow_parser" }
 vow_hir = { path = "crates/vow_hir" }
 vow_project = { path = "crates/vow_project" }
 vow_check = { path = "crates/vow_check" }
+vow_logic = { path = "crates/vow_logic" }
+vow_solver = { path = "crates/vow_solver" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

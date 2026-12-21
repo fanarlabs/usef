@@ -1,0 +1,660 @@
+//! The logic core: checked contracts as solver queries.
+//!
+//! [`consistency`] builds one query per question worth asking of a
+//! contract on its own, before any implementation exists:
+//!
+//! - can every module's rules hold together?
+//! - can every action succeed at all?
+//! - can every `fails` line fire?
+//!
+//! Each query is a self-contained SMT-LIB script. A satisfying model is a
+//! concrete example (an example state, inputs and outcome); an
+//! unsatisfiable query comes with the contract lines that clash.
+//!
+//! Collections are bounded: every map, set and list holds at most
+//! [`Options::bound`] entries, which keeps every query free of
+//! quantifiers and every collection operation exact. "No example" thus
+//! means "no example with up to that many entries in each collection".
+//! See `enc.rs` for the encoding of each operation.
+
+mod enc;
+mod regex;
+mod sx;
+
+use vow_hir::{self as hir, DefId, DefKind, ExprKind, ModuleId, Program, StateView, Ty, TypeBody};
+use vow_span::Span;
+
+pub use enc::Label;
+use enc::{Enc, Env, Mode};
+use sx::*;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// The most entries in each collection.
+    pub bound: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { bound: 3 }
+    }
+}
+
+/// What a query asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Question {
+    /// Can the module's rules hold together, in some state?
+    RulesHold(ModuleId),
+    /// Can the action run to the end without failing?
+    ActionSucceeds(DefId),
+    /// Can this `fails` line be the one that fires?
+    FailsLineFires(DefId, usize),
+}
+
+/// One question as a solver script.
+#[derive(Clone, Debug)]
+pub struct Query {
+    pub question: Question,
+    /// The contract part the answer is about.
+    pub module: ModuleId,
+    pub span: Span,
+    /// The script, with the `Id` character checks left as free flags.
+    pub script: String,
+    /// The same with every Id drawn from a few plain names, for when an
+    /// example of the first breaks a check.
+    pub pooled_script: String,
+    /// The same with the checks spelled out, the last resort.
+    pub full_script: String,
+    /// How many flags, each printed with its string by `(get-value ..)`.
+    lazy: usize,
+    /// Whether "no example" can depend on the bound (a count, size or
+    /// sum of a bounded collection was used).
+    pub counts: bool,
+    pub bound: usize,
+    /// What the assertion named `aN` is, by N.
+    pub labels: Vec<Label>,
+    /// Parts encoded loosely. When a query that used any is satisfiable,
+    /// the example may not be real, so the answer is "unknown".
+    pub approx: Vec<String>,
+}
+
+impl Query {
+    /// The contract lines an unsat core names.
+    pub fn explain(&self, core: &[String]) -> Vec<&Label> {
+        core.iter()
+            .filter_map(|n| n.strip_prefix('a')?.parse::<usize>().ok())
+            .filter_map(|i| self.labels.get(i))
+            .collect()
+    }
+}
+
+/// The answer to a question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The solver found an example, checked against every definition.
+    Example,
+    /// No example exists (with up to `bound` entries per collection);
+    /// these contract parts clash.
+    NoExample { core: Vec<Label> },
+    /// Neither could be settled.
+    Unknown { reason: String },
+}
+
+impl Query {
+    /// Ask the solver. An example is only reported when nothing in it was
+    /// encoded loosely. The `Id` checks are hard for the solver, so the
+    /// question is asked first with every Id one of a few plain names
+    /// (an example is then real), then with each check a free flag (so
+    /// "no example" is final, and an example counts if its strings pass
+    /// the checks), and last with the checks in full.
+    pub fn solve(&self, solver: &vow_solver::Solver) -> Result<Verdict, vow_solver::NotFound> {
+        use vow_solver::Answer;
+        let (answer, script) = self.ask(solver)?;
+        Ok(match answer {
+            Answer::Sat if self.approx.is_empty() => Verdict::Example,
+            Answer::Sat => Verdict::Unknown {
+                reason: format!(
+                    "an example exists, but it leans on parts this version encodes loosely: {}",
+                    self.approx.join("; ")
+                ),
+            },
+            Answer::Unsat { core } => {
+                let core = self.minimize(solver, script, core)?;
+                let labels: Vec<Label> = self.explain(&core).into_iter().cloned().collect();
+                if labels.iter().any(|l| l.counts) {
+                    Verdict::Unknown {
+                        reason: format!(
+                            "no example with up to {} entries in each collection, but the clash counts entries, so a bigger example may exist",
+                            self.bound
+                        ),
+                    }
+                } else {
+                    Verdict::NoExample { core: labels }
+                }
+            }
+            Answer::Unknown { reason } => Verdict::Unknown { reason },
+        })
+    }
+
+    /// The answer, and the script that gave it.
+    fn ask(
+        &self,
+        solver: &vow_solver::Solver,
+    ) -> Result<(vow_solver::Answer, &str), vow_solver::NotFound> {
+        use vow_solver::Answer;
+        if self.lazy == 0 {
+            return Ok((solver.check(&self.full_script)?, &self.full_script));
+        }
+        // most contracts are consistent, and plain names find most
+        // examples fastest
+        let quick = solver.with_timeout(solver.timeout().min(std::time::Duration::from_secs(2)));
+        if quick.check(&self.pooled_script)? == Answer::Sat {
+            return Ok((Answer::Sat, &self.pooled_script));
+        }
+        let text = solver.run(&self.script)?;
+        Ok(match vow_solver::parse_answer(&text) {
+            Answer::Sat if self.examples_ok(&text) => (Answer::Sat, &self.script),
+            a @ Answer::Unsat { .. } => (a, &self.script),
+            _ => (solver.check(&self.full_script)?, &self.full_script),
+        })
+    }
+
+    /// Drop each fact of an unsat core that isn't needed for the clash,
+    /// so the report names only the lines that matter.
+    fn minimize(
+        &self,
+        solver: &vow_solver::Solver,
+        script: &str,
+        core: Vec<String>,
+    ) -> Result<Vec<String>, vow_solver::NotFound> {
+        use vow_solver::Answer;
+        // the label a line asserts, if any
+        fn named(line: &str) -> Option<&str> {
+            let rest = line.strip_suffix("))")?;
+            let at = rest.rfind(":named ")?;
+            Some(&rest[at + 7..])
+        }
+        // a trial that runs long keeps its fact, which is only less tidy
+        let solver = solver.with_timeout(solver.timeout().min(std::time::Duration::from_secs(2)));
+        let mut keep = core;
+        let mut i = 0;
+        while i < keep.len() && keep.len() > 1 {
+            let trial: Vec<&str> = keep
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, n)| n.as_str())
+                .collect();
+            let text: String = script
+                .lines()
+                .filter(|line| named(line).is_none_or(|n| trial.contains(&n)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            match solver.check(&text)? {
+                Answer::Unsat { core } => {
+                    keep = core;
+                    i = 0;
+                }
+                _ => i += 1,
+            }
+        }
+        Ok(keep)
+    }
+
+    /// Whether each `Id` flag in the example matches its string.
+    fn examples_ok(&self, text: &str) -> bool {
+        let values: String = text
+            .lines()
+            .skip_while(|l| l.trim() != "sat")
+            .skip(1)
+            .filter(|l| !l.trim_start().starts_with("(error"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let Some(Sx::L(pairs)) = sx::parse(&values) else {
+            return false;
+        };
+        if pairs.len() != self.lazy * 2 {
+            return false;
+        }
+        pairs.chunks(2).all(|pair| {
+            let value = |x: &Sx| match x {
+                Sx::L(p) if p.len() == 2 => match &p[1] {
+                    Sx::A(v) => Some(v.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let (Some(flag), Some(lit)) = (value(&pair[0]), value(&pair[1])) else {
+                return false;
+            };
+            let Some(text) = sx::unquote(&lit) else {
+                return false;
+            };
+            (flag == "true") == enc::is_id_chars(&text)
+        })
+    }
+}
+
+/// Every consistency question of the program's own modules.
+pub fn consistency(p: &Program, opts: Options) -> Vec<Query> {
+    let mut out = Vec::new();
+    for (mi, m) in p.modules.iter().enumerate() {
+        if m.is_std {
+            continue;
+        }
+        let mid = ModuleId(mi as u32);
+        let states: Vec<DefId> = defs(p, mid)
+            .filter(|(_, d)| matches!(d.kind, DefKind::State(_)))
+            .map(|(id, _)| id)
+            .collect();
+        let has_rules = defs(p, mid).any(|(_, d)| matches!(d.kind, DefKind::Rule(_)));
+        if !states.is_empty() && has_rules {
+            let mut e = Enc::new(p, opts.bound);
+            for s in &states {
+                e.state(*s, StateView::Before);
+            }
+            let span = p.def(states[0]).span;
+            out.push(finish(e, Question::RulesHold(mid), mid, span));
+        }
+        for (id, d) in defs(p, mid) {
+            let DefKind::Action(a) = &d.kind else {
+                continue;
+            };
+            out.push(action_query(p, opts, id, a, None));
+            for i in 0..a.fails.as_ref().map_or(0, |f| f.len()) {
+                out.push(action_query(p, opts, id, a, Some(i)));
+            }
+        }
+    }
+    out
+}
+
+fn defs(p: &Program, m: ModuleId) -> impl Iterator<Item = (DefId, &hir::Def)> {
+    p.module(m).defs.iter().enumerate().map(move |(i, d)| {
+        (
+            DefId {
+                module: m,
+                index: i as u32,
+            },
+            d,
+        )
+    })
+}
+
+fn finish(mut e: Enc, question: Question, module: ModuleId, span: Span) -> Query {
+    e.close();
+    let (script, labels) = e.script(Mode::Relaxed);
+    let (pooled_script, _) = e.script(Mode::Pooled);
+    let (full_script, _) = e.script(Mode::Full);
+    Query {
+        question,
+        module,
+        span,
+        script,
+        pooled_script,
+        full_script,
+        lazy: e.lazy.len(),
+        counts: e.counts,
+        bound: e.bound,
+        labels,
+        approx: e.approx.iter().cloned().collect(),
+    }
+}
+
+fn label(p: &Program, def: DefId, span: Span, text: String) -> Option<Label> {
+    let _ = p;
+    Some(Label {
+        text,
+        module: def.module,
+        span,
+        counts: false,
+    })
+}
+
+/// The action from before to after: inputs, locals, `needs`, the `fails`
+/// lines, the frame of `changes`, and `then`. With `line`, the question
+/// is whether that `fails` line fires (earlier ones don't); without, the
+/// question is whether it succeeds (no line fires).
+fn action_query(
+    p: &Program,
+    opts: Options,
+    id: DefId,
+    a: &hir::ActionDef,
+    line: Option<usize>,
+) -> Query {
+    let name = &p.def(id).name;
+    let m = id.module;
+    let mut e = Enc::new(p, opts.bound);
+    e.acting = Some(m);
+    let mut env = Env::new(m, StateView::Before);
+
+    // every state of the module, before
+    let states: Vec<DefId> = defs(p, m)
+        .filter(|(_, d)| matches!(d.kind, DefKind::State(_)))
+        .map(|(id, _)| id)
+        .collect();
+    for s in &states {
+        e.state(*s, StateView::Before);
+    }
+
+    for prm in &a.params {
+        let x = e.declare_value(&format!("{name}.{}", prm.name), &prm.ty);
+        let inv = e.inv(&prm.ty, x.clone(), &env);
+        e.assume(
+            label(p, id, prm.span, format!("the type of `{}`", prm.name)),
+            inv,
+        );
+        env.bind(&prm.name, x, prm.ty.clone());
+    }
+    for l in &a.locals {
+        let x = match l.calls {
+            Some(_) => {
+                // the result of calling another action: only its type is
+                // known here
+                e.approx
+                    .insert(format!("the result of the call in `{}`", l.name));
+                let x = e.declare_value(&format!("{name}.{}", l.name), &l.ty);
+                let inv = e.inv(&l.ty, x.clone(), &env);
+                e.assume(
+                    label(p, id, l.span, format!("the type of `{}`", l.name)),
+                    inv,
+                );
+                x
+            }
+            None => {
+                let v = e.ex_as(&l.expr, &l.ty, &env);
+                let x = e.declare_value(&format!("{name}.{}", l.name), &l.ty);
+                e.assume(
+                    label(p, id, l.span, format!("`{}`", l.name)),
+                    eq(x.clone(), v),
+                );
+                x
+            }
+        };
+        env.bind(&l.name, x, l.ty.clone());
+    }
+    if let Some(auto) = &a.auto {
+        for c in &auto.on {
+            let x = e.ex(c, &env);
+            e.assume(label(p, id, c.span, "an `on` line".into()), x);
+        }
+    }
+    for c in a.needs.iter().flatten() {
+        let x = e.ex(c, &env);
+        e.assume(label(p, id, c.span, "a `needs` line".into()), x);
+    }
+    let fails = a.fails.as_deref().unwrap_or(&[]);
+    let upto = line.unwrap_or(fails.len());
+    for f in &fails[..upto] {
+        let x = e.ex(f, &env);
+        let some = e.is_some(&f.ty, x);
+        e.assume(
+            label(p, id, f.span, "a `fails` line doesn't fire".into()),
+            not(some),
+        );
+    }
+    let (question, span) = match line {
+        Some(i) => {
+            let f = &fails[i];
+            let x = e.ex(f, &env);
+            let some = e.is_some(&f.ty, x);
+            e.assume(label(p, id, f.span, "this `fails` line fires".into()), some);
+            (Question::FailsLineFires(id, i), f.span)
+        }
+        None => {
+            if let Some(r) = &a.result {
+                let x = e.declare_value(&format!("{name}.{}", r.name), &r.ty);
+                let inv = e.inv(&r.ty, x.clone(), &env);
+                e.assume(
+                    label(p, id, r.span, format!("the type of `{}`", r.name)),
+                    inv,
+                );
+                env.bind(&r.name, x, r.ty.clone());
+            }
+            frame(&mut e, p, id, a, &states, &env);
+            let mut aenv = env.clone();
+            aenv.view = StateView::After;
+            for t in a.then.iter().flatten() {
+                let x = e.ex(t, &aenv);
+                e.assume(label(p, id, t.span, "a `then` line".into()), x);
+            }
+            (Question::ActionSucceeds(id), p.def(id).span)
+        }
+    };
+    finish(e, question, m, span)
+}
+
+/// A place `changes` names, as steps from a state.
+enum Step<'a> {
+    Key(&'a hir::Expr),
+    Field(&'a str),
+}
+
+fn location(e: &hir::Expr) -> Option<(DefId, Vec<Step<'_>>)> {
+    match &e.kind {
+        ExprKind::State { def, .. } => Some((*def, Vec::new())),
+        ExprKind::Index { expr, key } => {
+            let (d, mut s) = location(expr)?;
+            s.push(Step::Key(key));
+            Some((d, s))
+        }
+        ExprKind::Field { expr, name, .. } => {
+            let (d, mut s) = location(expr)?;
+            s.push(Step::Field(name));
+            Some((d, s))
+        }
+        _ => None,
+    }
+}
+
+fn each_root(e: &hir::Expr) -> Option<DefId> {
+    match &e.kind {
+        ExprKind::State { def, .. } => Some(*def),
+        ExprKind::Index { expr, .. } | ExprKind::Field { expr, .. } => each_root(expr),
+        ExprKind::Builtin {
+            receiver: Some(r), ..
+        } => each_root(r),
+        _ => None,
+    }
+}
+
+/// The after state of every state of the acting module: unchanged where
+/// `changes` doesn't name it, otherwise changed only at the places it
+/// names. Then its type and the module's rules hold after.
+fn frame(e: &mut Enc, p: &Program, id: DefId, a: &hir::ActionDef, states: &[DefId], env: &Env) {
+    let name = &p.def(id).name;
+    let changes = a.changes.as_deref().unwrap_or(&[]);
+    for &s in states {
+        let sname = p.def(s).name.clone();
+        let ty = match &p.def(s).kind {
+            DefKind::State(d) => d.ty.clone(),
+            _ => continue,
+        };
+        let before = e.state(s, StateView::Before);
+        let mut whole = false;
+        let mut loose = false;
+        // entries changed whole, and entries changed field by field
+        let mut keyed: Vec<(Sx, Option<Vec<String>>)> = Vec::new();
+        for c in changes {
+            if let ExprKind::Builtin {
+                op: hir::Builtin::Each,
+                ..
+            } = &c.kind
+            {
+                if each_root(c) == Some(s) {
+                    whole = true;
+                    loose = true;
+                }
+                continue;
+            }
+            let Some((root, steps)) = location(c) else {
+                continue;
+            };
+            if root != s {
+                continue;
+            }
+            let is_map = matches!(e.base(&ty), Ty::Map(..));
+            match steps.as_slice() {
+                [] => whole = true,
+                [Step::Key(k)] if is_map => {
+                    let kt = match e.base(&ty) {
+                        Ty::Map(k, _) => *k,
+                        _ => Ty::Error,
+                    };
+                    let k = e.ex_as(k, &kt, env);
+                    match keyed.iter_mut().find(|(x, _)| *x == k) {
+                        Some(entry) => entry.1 = None,
+                        None => keyed.push((k, None)),
+                    }
+                }
+                [Step::Key(k), Step::Field(f)] if is_map => {
+                    let kt = match e.base(&ty) {
+                        Ty::Map(k, _) => *k,
+                        _ => Ty::Error,
+                    };
+                    let k = e.ex_as(k, &kt, env);
+                    match keyed.iter_mut().find(|(x, _)| *x == k) {
+                        Some((_, Some(fs))) => fs.push(f.to_string()),
+                        Some((_, None)) => {}
+                        None => keyed.push((k, Some(vec![f.to_string()]))),
+                    }
+                }
+                _ => {
+                    whole = true;
+                    loose = true;
+                }
+            }
+        }
+        let after = if whole {
+            if loose {
+                e.approx.insert(format!(
+                    "the change to `{sname}`, taken as a change to all of it"
+                ));
+            }
+            e.declare_value(&format!("{}@after", p.qualified_name(s)), &ty)
+        } else if keyed.is_empty() {
+            before.clone()
+        } else {
+            keyed_after(e, &ty, &before, keyed, &format!("{name}.{sname}"), env)
+        };
+        e.set_state(s, StateView::After, after.clone());
+        if after != before {
+            let inv = e.inv(&ty, after, env);
+            let l = Label {
+                text: format!("the type of `{sname}` (after)"),
+                module: s.module,
+                span: p.def(s).span,
+                counts: false,
+            };
+            e.assume(Some(l), inv);
+        }
+    }
+    e.rules_for.insert((id.module, true));
+}
+
+/// A map after changing some entries: `store` of each changed key over
+/// the before map. A whole entry gets any value (or none); a changed
+/// field keeps the entry's presence and its other fields.
+fn keyed_after(
+    e: &mut Enc,
+    ty: &Ty,
+    before: &Sx,
+    keyed: Vec<(Sx, Option<Vec<String>>)>,
+    hint: &str,
+    env: &Env,
+) -> Sx {
+    let Ty::Map(kty, vty) = e.base(ty) else {
+        return before.clone();
+    };
+    let opt = Ty::Optional(vty.clone());
+    let mut after = before.clone();
+    let mut new_vals = Vec::new();
+    for (k, fields) in &keyed {
+        let old = app("select", vec![before.clone(), k.clone()]);
+        let new = match fields {
+            None => e.fresh_value(&format!("{hint}.new"), &opt),
+            Some(fs) => {
+                let has = e.is_some(&opt, old.clone());
+                let oldv = e.val(&opt, old.clone());
+                match e.rebuild(&vty, oldv, fs, hint) {
+                    Some(v) => {
+                        let s = e.some(&opt, v);
+                        ite(has, s, old.clone())
+                    }
+                    None => e.fresh_value(&format!("{hint}.new"), &opt),
+                }
+            }
+        };
+        after = app("store", vec![after, k.clone(), new.clone()]);
+        new_vals.push((k.clone(), new));
+    }
+    // a fresh name for the after map, so its entries can be listed
+    let sort = e.sort(ty);
+    let name = e.fresh_const(&format!("{hint}@after"), sort);
+    e.assume(None, eq(name.clone(), after));
+    // its entries: the before entries at their after values, then the
+    // changed keys that weren't there before
+    let mut entries = Vec::new();
+    let old = e.entries_of(before).unwrap_or_default();
+    for (present, key, _) in &old {
+        let cur = app("select", vec![name.clone(), key.clone()]);
+        let has = e.is_some(&opt, cur.clone());
+        let v = e.val(&opt, cur);
+        entries.push((and(vec![present.clone(), has]), key.clone(), Some(v)));
+    }
+    for (i, (k, _)) in new_vals.iter().enumerate() {
+        let cur = app("select", vec![name.clone(), k.clone()]);
+        let has = e.is_some(&opt, cur.clone());
+        let v = e.val(&opt, cur);
+        let mut fresh = vec![has];
+        for (present, key, _) in &old {
+            fresh.push(not(and(vec![present.clone(), eq(key.clone(), k.clone())])));
+        }
+        for (k2, _) in &new_vals[..i] {
+            fresh.push(not(eq(k2.clone(), k.clone())));
+        }
+        entries.push((and(fresh), k.clone(), Some(v)));
+    }
+    let _ = (kty, env);
+    e.register_entries(name.clone(), entries);
+    name
+}
+
+impl Enc<'_> {
+    /// A record value with some fields fresh and the rest from `old`.
+    fn rebuild(&mut self, ty: &Ty, old: Sx, fields: &[String], hint: &str) -> Option<Sx> {
+        let (def, args) = match self.base(ty) {
+            Ty::Named { def, args } => (def, args),
+            _ => return None,
+        };
+        let DefKind::Type(t) = &self.p.def(def).kind else {
+            return None;
+        };
+        let TypeBody::Record { fields: fs, .. } = &t.body else {
+            return None;
+        };
+        let fs: Vec<(String, Ty)> = fs
+            .iter()
+            .map(|f| (f.name.clone(), f.ty.subst(&args)))
+            .collect();
+        let mut xs = Vec::new();
+        for (f, fty) in &fs {
+            if fields.contains(f) {
+                xs.push(self.fresh_value(&format!("{hint}.{f}"), fty));
+            } else {
+                xs.push(self.field_of(ty, old.clone(), f)?);
+            }
+        }
+        let key = self.p.qualified_name(def);
+        let key = if args.is_empty() {
+            key
+        } else {
+            let a: Vec<String> = args.iter().map(|t| self.sort(t).to_string()).collect();
+            format!("{key}<{}>", a.join(","))
+        };
+        Some(call(&sym(&format!("{key}.mk")), xs))
+    }
+}
+
+#[cfg(test)]
+mod tests;

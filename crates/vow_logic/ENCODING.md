@@ -1,0 +1,90 @@
+# How contracts become solver queries
+
+`vow_logic` writes SMT-LIB text; `vow_solver` runs Z3 on it. This file says what each part of a contract becomes, and what the answers mean.
+
+## Answers
+
+Each query asks whether an example exists: a state (and, for an action, inputs and an outcome) that meets every fact in the query.
+
+| Z3 says | Reported as | Why it can be trusted |
+|---|---|---|
+| sat, nothing loose | ok | The model is a real example: every operation below is exact, and every `Id` in it was checked (see "Ids"). |
+| sat, something loose | unknown | The model may break a part that was encoded loosely (listed in the message), so it isn't shown as an example. |
+| unsat | problem | Loose parts only drop facts, so they can't cause unsat. The clash is shrunk to the facts it needs, and those lines are shown. |
+| unsat, and a clashing fact counts entries | unknown | With at most N entries, `size >= 100` can't hold, but a bigger example may exist. |
+| unknown or timeout | unknown | |
+
+"No example" always means no example with up to N entries in each collection (`--bound`, default 3), and the message says so.
+
+## Bounded collections
+
+Every map, set or list that is state, an input, a result or a local gets N symbolic entries: for entry i, a presence flag `has_i`, a key `key_i` and (for a map) a value `val_i`. Present keys are distinct, and the collection *is* those entries: the array equals the chain of `store`s of the present entries over an empty array. A list is a `Seq` of length at most N. A collection reached through another (a map's value that is a set) gets its own N entries the first time it is used.
+
+So nothing needs a quantifier: an operation over a collection is a formula over its N entries. A collection built by an operation (`filter`, `map`, `keys`, `values`, `List.of`) is a list of (guard, key, element) items over the same entries, turned into an array or sequence only when something needs one.
+
+| Operation | Encoding (exact, given the bound) |
+|---|---|
+| `x in s`, `m[k]` | `select` on the array; on a built collection, `or` over items of `guard and elem = x` |
+| `.all { p }` | `and` over items of `guard => p(elem)` |
+| `.any { p }` / `.none { p }` | `or` over items of `guard and p(elem)`, negated for `none` |
+| `.filter { p }` | the same items, guard `guard and p(elem)` |
+| `.map { f }` | the same items, element `f(elem)` |
+| `.keys`, `.values` | the same items, element the key or the value |
+| `.count { p }` | sum over items of `ite(guard and p(elem), 1, 0)`; for a set, an item equal to an earlier present one counts 0 |
+| `.size` | `seq.len` for a list; otherwise as `count` with `p = true` |
+| `.sum` | sum over items of `ite(guard, elem, 0)` (Decimal sums are Real) |
+| `.find { p }` | the first item with `guard and p(elem)`, as an `ite` chain ending in none |
+| `.isDistinct` | pairwise: two present items differ |
+| `.sortedBy { k }` | a fresh list with the same number of elements, each from the source, each source element as often as in the source, and `k` non-decreasing |
+| `.take(n)`, `.takeLast(n)` | `seq.extract` with `n` clamped to `0..len` |
+| `List.of`, `Set.of`, `.empty()` | items with guard `true`, or none |
+| `==` on collections | array or sequence equality (extensional, exact) |
+
+## Types
+
+| Vow | SMT |
+|---|---|
+| `Int`, `Time`, `Duration` | `Int` (milliseconds); `Time` within year 0..9999, `Duration` within ±10,000 years |
+| `Decimal` | `Real` |
+| `String`, `Id` | `String` |
+| `Bool` | `Bool` |
+| `T?` | a datatype per inner sort: `none` or `some(val)` |
+| records, errors, variants, `{ a: T }` | datatypes, one per type and type arguments |
+| `List<T>`, `Set<T>`, `Map<K, V>` | `Seq T`, `Array T Bool`, `Array K (Opt V)` |
+| opaque types | uninterpreted sorts |
+
+Every value gets its type's facts: refinements, record rules, field types, and those of its entries.
+
+### Ids
+
+An `Id` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. Z3 is slow on that check when strings meet other strings, so it starts as a free flag per `Id`, and a query is asked up to three times:
+
+1. every `Id` one of a few plain names (`id0`, `id1`, ...) or a valid literal from the contract: any example is real;
+2. each flag free: no example here means none at all; an example counts only if each flag matches its string;
+3. the check written in full.
+
+## Functions, lemmas and the rest
+
+- A function with a body is inlined at each call (the checker rules out recursion). A function without one is an uninterpreted function; only the trusted lemmas of its module say anything about it, as `forall` facts. Lemmas that are generic or about collections are left out (listed as loose).
+- `it.matches("...")` becomes a Z3 regular expression (classes, ranges, `\s`, escapes, quantifiers, `{m,n}`). A pattern it can't read is loose.
+- `.scale` is exact for up to 12 decimal places.
+- `eventually(c, d)` is about later states, so any state now can still meet it: it is a free flag.
+- Calling another action in a local: only the type of its result is known (loose).
+
+## Actions
+
+"Can it succeed" holds: the types and rules before, the inputs' and locals' types and values, `needs` (and `on` for an auto action), no `fails` line firing, the result's type, the frame, `then`, and the types and rules after.
+
+The frame says what `changes` allows:
+
+- a state not named is unchanged: after is before;
+- `x[k]`: after is `store(before, k, v)` for a fresh `v` (any value, or none);
+- `x[k].f`: as above, but `v` keeps the entry's presence and its other fields;
+- `x`: after is any value of its type;
+- a deeper place, or `.each`: any value of its type (loose).
+
+The after map's entries are the before entries at their after values, plus each changed key that wasn't there.
+
+"Can this `fails` line fire" holds the before part, `needs`, the earlier lines not firing, and this line firing. A line that can't fire is a warning.
+
+Migrations are not checked yet.

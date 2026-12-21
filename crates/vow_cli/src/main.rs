@@ -10,6 +10,10 @@ const USAGE: &str = "usage:
   vow check <folder>          check a project: every .vow file and vow.toml
   vow check <file.vow>...     report syntax problems in each file
   vow obligations <folder>    list what the verifier must prove
+  vow consistency <folder>    ask Z3 whether the contracts can all hold
+      [--bound N]             the most entries in each collection (default 3)
+  vow smt <folder> <Module.name> [relaxed|pooled|full]
+                              print the solver queries about one declaration
   vow parse <file.vow>        print the syntax tree
   vow tokens <file.vow>       print the tokens after layout";
 
@@ -22,6 +26,16 @@ fn main() -> ExitCode {
             check_project(path, false)
         }
         [cmd, path] if cmd == "obligations" => check_project(path, true),
+        [cmd, path] if cmd == "consistency" => consistency(path, 3),
+        [cmd, path, flag, n] if cmd == "consistency" && flag == "--bound" => match n.parse() {
+            Ok(n) if n > 0 => consistency(path, n),
+            _ => {
+                eprintln!("error: --bound takes a positive number");
+                ExitCode::from(2)
+            }
+        },
+        [cmd, path, name] if cmd == "smt" => smt(path, name, "relaxed"),
+        [cmd, path, name, mode] if cmd == "smt" => smt(path, name, mode),
         [cmd, paths @ ..] if cmd == "check" && !paths.is_empty() => check(paths),
         _ => {
             eprintln!("{USAGE}");
@@ -153,5 +167,168 @@ fn check_project(path: &str, obligations: bool) -> ExitCode {
     } else {
         eprintln!("{errors} problem(s) in {files} file(s)");
         ExitCode::FAILURE
+    }
+}
+
+/// Load and check a project, printing any problems. `None` if it has
+/// errors, so nothing later should run.
+fn load_checked(path: &str) -> Option<(vow_project::Project, vow_check::Checked)> {
+    let root = std::path::Path::new(path);
+    if !root.is_dir() {
+        eprintln!("error: {path} is not a folder");
+        return None;
+    }
+    let (project, mut diags) = vow_project::Project::load(root);
+    let checked = vow_check::check(&project);
+    diags.extend(checked.diagnostics.iter().cloned());
+    let opts = RenderOptions { color: color() };
+    for d in &diags {
+        eprint!("{}", render_in(d, &project.files, opts));
+    }
+    if diags.iter().any(|d| d.is_error()) {
+        eprintln!("fix the problems above first");
+        return None;
+    }
+    Some((project, checked))
+}
+
+fn describe(p: &vow_hir::Program, q: &vow_logic::Question) -> String {
+    use vow_logic::Question as Q;
+    match q {
+        Q::RulesHold(m) => format!("the rules of {} can hold together", p.module(*m).name),
+        Q::ActionSucceeds(a) => format!("{} can succeed", p.qualified_name(*a)),
+        Q::FailsLineFires(a, i) => {
+            format!("fails line {} of {} can fire", i + 1, p.qualified_name(*a))
+        }
+    }
+}
+
+/// Ask the solver every consistency question of the project.
+fn consistency(path: &str, bound: usize) -> ExitCode {
+    use vow_diagnostics::{Code, Diagnostic};
+    use vow_logic::Question as Q;
+    use vow_logic::Verdict;
+    let Some((project, checked)) = load_checked(path) else {
+        return ExitCode::FAILURE;
+    };
+    let solver = vow_solver::Solver::z3(std::time::Duration::from_secs(10));
+    if let Err(e) = solver.version() {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
+    let p = &checked.program;
+    let queries = vow_logic::consistency(p, vow_logic::Options { bound });
+    let opts = RenderOptions { color: color() };
+    let (mut ok, mut problems, mut unknown) = (0, 0, 0);
+    for q in &queries {
+        let what = describe(p, &q.question);
+        let verdict = match q.solve(&solver) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        match verdict {
+            Verdict::Example => ok += 1,
+            Verdict::Unknown { reason } => {
+                unknown += 1;
+                println!("unknown: {what}: {reason}");
+            }
+            Verdict::NoExample { core } => {
+                problems += 1;
+                let file = p.module(q.module).file;
+                let (code, message) = match &q.question {
+                    Q::RulesHold(m) => (
+                        Code("S0001"),
+                        format!("the rules of {} can never all hold", p.module(*m).name),
+                    ),
+                    Q::ActionSucceeds(a) => (
+                        Code("S0002"),
+                        format!("`{}` can never succeed", p.def(*a).name),
+                    ),
+                    Q::FailsLineFires(..) => (
+                        Code("S0003"),
+                        "this `fails` line can never fire".to_string(),
+                    ),
+                };
+                let mut d = match q.question {
+                    Q::FailsLineFires(..) => Diagnostic::warning(code, message),
+                    _ => Diagnostic::error(code, message),
+                }
+                .in_file(file)
+                .primary(q.span, "here");
+                let mut elsewhere = Vec::new();
+                for l in &core {
+                    if l.module == q.module {
+                        if l.span != q.span {
+                            d = d.secondary(l.span, l.text.clone());
+                        }
+                    } else {
+                        let f = project.files.get(p.module(l.module).file);
+                        let at = f.line_col(l.span.start);
+                        elsewhere.push(format!("{} ({}:{})", l.text, f.name(), at.line));
+                    }
+                }
+                if !elsewhere.is_empty() {
+                    d = d.note(format!("together with {}", elsewhere.join(", ")));
+                }
+                d = d.note(format!(
+                    "no example exists with up to {bound} entries in each collection"
+                ));
+                eprint!("{}", render_in(&d, &project.files, opts));
+            }
+        }
+    }
+    eprintln!(
+        "{} question(s): {ok} ok, {problems} problem(s), {unknown} unknown",
+        queries.len()
+    );
+    if problems == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Print the queries about one module (`Todos`) or declaration
+/// (`Todos.add`), for looking at what the solver is asked.
+fn smt(path: &str, name: &str, mode: &str) -> ExitCode {
+    use vow_logic::Question as Q;
+    let Some((_, checked)) = load_checked(path) else {
+        return ExitCode::FAILURE;
+    };
+    let p = &checked.program;
+    let mut found = false;
+    for q in vow_logic::consistency(p, vow_logic::Options::default()) {
+        let subject = match &q.question {
+            Q::RulesHold(m) => p.module(*m).name.clone(),
+            Q::ActionSucceeds(a) | Q::FailsLineFires(a, _) => p.qualified_name(*a),
+        };
+        if subject != name {
+            continue;
+        }
+        found = true;
+        println!("; {}", describe(p, &q.question));
+        for (i, l) in q.labels.iter().enumerate() {
+            println!(";   a{i}: {}", l.text);
+        }
+        for a in &q.approx {
+            println!(";   loose: {a}");
+        }
+        println!(
+            "{}",
+            match mode {
+                "pooled" => &q.pooled_script,
+                "full" => &q.full_script,
+                _ => &q.script,
+            }
+        );
+    }
+    if found {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("error: no module or action named {name}");
+        ExitCode::from(2)
     }
 }

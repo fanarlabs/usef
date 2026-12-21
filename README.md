@@ -15,9 +15,11 @@ A Cargo workspace with one crate per compiler stage. A stage depends only on the
 | `vow_project` | Loads a project: its `.vow` files, `vow.toml`, and the Std modules (Vow source embedded from `crates/vow_project/std/`) |
 | `vow_hir` | The checked program: every name resolved, every expression typed, and the proof obligations for the verifier |
 | `vow_check` | The type checker: names, `use` lists, types, actions, stores, systems and trust |
+| `vow_logic` | The logic core: checked contracts as solver queries (SMT-LIB), and what the answers mean |
+| `vow_solver` | Runs Z3 as a separate process and reads its answers |
 | `vow_cli` | The `vow` command; wiring only |
 
-Planned, in build-plan order: `vow_logic` (logic core), `vow_codegen` (TypeScript + Effect), `vow_verify` (verifier).
+Planned, in build-plan order: `vow_codegen` (TypeScript + Effect), `vow_verify` (verifier).
 
 ### The type checker
 
@@ -25,9 +27,19 @@ Planned, in build-plan order: `vow_logic` (logic core), `vow_codegen` (TypeScrip
 
 Narrowing is by proof, as the spec says: where a value fits only if the verifier proves something (it isn't null, it meets a refinement, a divisor isn't zero, it is a given variant), the checker records a proof obligation instead of an error. `vow obligations <folder>` lists them.
 
+### The logic core
+
+`vow_logic` turns the checked program into SMT-LIB queries, and `vow consistency <folder>` asks Z3 three kinds of question about the contracts alone: can each module's rules hold together, can each action succeed, and can each `fails` line fire. A clash is reported with the contract lines that cause it.
+
+Collections are bounded: each map, set and list holds at most 3 entries (`--bound N` to change it). That keeps every query free of quantifiers, so every collection operation is encoded exactly. An answer of "ok" rests on a real example; "no example" means none exists with up to that many entries; anything else is "unknown", never "ok". `crates/vow_logic/ENCODING.md` has the details.
+
+Z3 must be installed (`brew install z3`, or `pip install z3-solver`); set `VOW_Z3` to use one that isn't on the `PATH`.
+
 ## Tests
 
     cargo test --workspace
+
+The logic core's tests run Z3 and are skipped when it isn't installed (CI sets `VOW_REQUIRE_Z3=1` so they can't be skipped there).
 
 `tests/corpus/` holds every example from the spec and the standard library doc (all must parse). `tests/edge/` holds edge cases (see `tests/reference/README.md` for which must be rejected). `tests/reference/` holds the frozen v0.3 grammar and the Python reference parser. For each `.vow` file, the `.tokens` file is the reference token stream and the `.tree` file is the reference syntax tree (or `REJECT`). The Rust lexer and parser must reproduce both exactly. To regenerate them (Python 3, `pip install lark`):
 
@@ -38,12 +50,14 @@ Narrowing is by proof, as the spec says: where a value fits only if the verifier
 
 ## Diagnostic codes
 
-`L` codes come from the lexer (`crates/vow_syntax/src/lexer.rs`), `P` codes from the parser (`crates/vow_parser/src/codes.rs`), `V` codes from project loading (`crates/vow_project/src/lib.rs`) and `C` codes from the type checker (`crates/vow_check/src/codes.rs`). Common mistakes, such as chained comparisons or a lambda on the next line, have their own code and a hint.
+`L` codes come from the lexer (`crates/vow_syntax/src/lexer.rs`), `P` codes from the parser (`crates/vow_parser/src/codes.rs`), `V` codes from project loading (`crates/vow_project/src/lib.rs`), `C` codes from the type checker (`crates/vow_check/src/codes.rs`) and `S` codes from the consistency check (`crates/vow_cli/src/main.rs`). Common mistakes, such as chained comparisons or a lambda on the next line, have their own code and a hint.
 
 ## Try it
 
     cargo run -p vow_cli -- check tests/projects/todo
     cargo run -p vow_cli -- obligations tests/projects/todo
+    cargo run -p vow_cli -- consistency tests/projects/todo
+    cargo run -p vow_cli -- smt tests/projects/todo Todos.add
     cargo run -p vow_cli -- check tests/corpus/*.vow
     cargo run -p vow_cli -- parse tests/corpus/spec-13.vow
     cargo run -p vow_cli -- tokens tests/corpus/spec-13.vow
