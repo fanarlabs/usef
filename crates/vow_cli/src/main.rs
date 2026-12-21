@@ -12,6 +12,7 @@ const USAGE: &str = "usage:
   vow obligations <folder>    list what the verifier must prove
   vow consistency <folder>    ask Z3 whether the contracts can all hold
       [--bound N]             the most entries in each collection (default 3)
+  vow gen ts <folder> <out>   generate TypeScript into the out folder
   vow smt <folder> <Module.name> [relaxed|pooled|full]
                               print the solver queries about one declaration
   vow parse <file.vow>        print the syntax tree
@@ -34,6 +35,7 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        [cmd, target, path, out] if cmd == "gen" && target == "ts" => gen_ts(path, out),
         [cmd, path, name] if cmd == "smt" => smt(path, name, "relaxed"),
         [cmd, path, name, mode] if cmd == "smt" => smt(path, name, mode),
         [cmd, paths @ ..] if cmd == "check" && !paths.is_empty() => check(paths),
@@ -331,4 +333,47 @@ fn smt(path: &str, name: &str, mode: &str) -> ExitCode {
         eprintln!("error: no module or action named {name}");
         ExitCode::from(2)
     }
+}
+
+/// Generate TypeScript for a project into a folder.
+fn gen_ts(path: &str, out: &str) -> ExitCode {
+    let Some((project, checked)) = load_checked(path) else {
+        return ExitCode::FAILURE;
+    };
+    let source = |file: vow_span::FileId, span: vow_span::Span| {
+        project.files.get(file).slice(span).to_string()
+    };
+    let (pkg, diags) = vow_codegen::lower(&checked.program, &source);
+    if !diags.is_empty() {
+        let opts = RenderOptions { color: color() };
+        for d in &diags {
+            eprint!("{}", render_in(d, &project.files, opts));
+        }
+        return ExitCode::FAILURE;
+    }
+    let files = match vow_codegen_ts::generate(&pkg) {
+        Ok(f) => f,
+        Err(errors) => {
+            for e in errors {
+                eprintln!("error: {e}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    let root = std::path::Path::new(out);
+    for f in &files {
+        let dest = root.join(&f.path);
+        if let Some(dir) = dest.parent()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            eprintln!("error: cannot create {}: {e}", dir.display());
+            return ExitCode::from(2);
+        }
+        if let Err(e) = std::fs::write(&dest, &f.text) {
+            eprintln!("error: cannot write {}: {e}", dest.display());
+            return ExitCode::from(2);
+        }
+    }
+    eprintln!("wrote {} file(s) to {out}", files.len());
+    ExitCode::SUCCESS
 }

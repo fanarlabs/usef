@@ -17,9 +17,11 @@ A Cargo workspace with one crate per compiler stage. A stage depends only on the
 | `vow_check` | The type checker: names, `use` lists, types, actions, stores, systems and trust |
 | `vow_logic` | The logic core: checked contracts as solver queries (SMT-LIB), and what the answers mean |
 | `vow_solver` | Runs Z3 as a separate process and reads its answers |
+| `vow_codegen` | The target-neutral code IR: what any backend generates, lowered from the checked program |
+| `vow_codegen_ts` | The TypeScript backend: plain TypeScript, with a small runtime and no npm dependencies |
 | `vow_cli` | The `vow` command; wiring only |
 
-Planned, in build-plan order: `vow_codegen` (TypeScript + Effect), `vow_verify` (verifier).
+Planned, in build-plan order: `vow_verify` (verifier). A Rust backend would be another `vow_codegen_<target>` crate reading the same IR.
 
 ### The type checker
 
@@ -35,6 +37,12 @@ Collections are bounded: each map, set and list holds at most 3 entries (`--boun
 
 Z3 must be installed (`brew install z3`, or `pip install z3-solver`); set `VOW_Z3` to use one that isn't on the `PATH`.
 
+### Code generation
+
+`vow gen ts <folder> <out>` writes TypeScript for a checked project: one file per module, one per system, and `runtime.ts`. It generates the types, the refinement and rule checks (as branded types with `makeX` and `parseX`), the error types, a `Store` interface per module's state, the `Api` interface each module's implementation provides, and each system's door, which parses raw input before calling the implementation. Action bodies are not generated: they are the implementation the verifier checks.
+
+Actions return `{ ok: true, value } | { ok: false, error }` and never throw. What an action reaches (other modules, its own state) arrives in a plain `ctx` argument; everything async is a Promise. `crates/vow_codegen_ts/MAPPING.md` has the full mapping.
+
 ## Tests
 
     cargo test --workspace
@@ -46,11 +54,15 @@ The logic core's tests run Z3 and are skipped when it isn't installed (CI sets `
     python3 tests/reference/dump_tokens.py tests/corpus/*.vow tests/edge/*.vow
     python3 tests/reference/dump_tree.py tests/corpus/*.vow tests/edge/*.vow
 
-`tests/projects/todo/` is the spec's complete example; it must check with no problems.
+`tests/projects/todo/` is the spec's complete example and `tests/projects/shop/` a second one that uses more of the language; both must check with no problems.
+
+`tests/codegen/<project>/ts/` holds the TypeScript generated for each sample project, and `cargo test` fails if the output changes. After an intended change, run `VOW_UPDATE_GOLDEN=1 cargo test -p vow_codegen_ts` and review the diff. The same folder typechecks that output under strict settings and runs it against small hand-written implementations (Node 22):
+
+    cd tests/codegen && npm ci && npm run check && npm test
 
 ## Diagnostic codes
 
-`L` codes come from the lexer (`crates/vow_syntax/src/lexer.rs`), `P` codes from the parser (`crates/vow_parser/src/codes.rs`), `V` codes from project loading (`crates/vow_project/src/lib.rs`), `C` codes from the type checker (`crates/vow_check/src/codes.rs`) and `S` codes from the consistency check (`crates/vow_cli/src/main.rs`). Common mistakes, such as chained comparisons or a lambda on the next line, have their own code and a hint.
+`L` codes come from the lexer (`crates/vow_syntax/src/lexer.rs`), `P` codes from the parser (`crates/vow_parser/src/codes.rs`), `V` codes from project loading (`crates/vow_project/src/lib.rs`), `C` codes from the type checker (`crates/vow_check/src/codes.rs`) `S` codes from the consistency check (`crates/vow_cli/src/main.rs`) and `G` codes from code generation (`crates/vow_codegen/src/lower.rs`). Common mistakes, such as chained comparisons or a lambda on the next line, have their own code and a hint.
 
 ## Try it
 
@@ -58,6 +70,7 @@ The logic core's tests run Z3 and are skipped when it isn't installed (CI sets `
     cargo run -p vow_cli -- obligations tests/projects/todo
     cargo run -p vow_cli -- consistency tests/projects/todo
     cargo run -p vow_cli -- smt tests/projects/todo Todos.add
+    cargo run -p vow_cli -- gen ts tests/projects/todo out/
     cargo run -p vow_cli -- check tests/corpus/*.vow
     cargo run -p vow_cli -- parse tests/corpus/spec-13.vow
     cargo run -p vow_cli -- tokens tests/corpus/spec-13.vow

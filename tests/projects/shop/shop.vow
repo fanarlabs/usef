@@ -1,0 +1,97 @@
+module Shop
+
+use Session
+use Std/Money
+use Std/Text
+use Std/Number
+use Postgres
+
+pub type Sku   = Id
+pub type Qty   = Int { it >= 1 && it <= 99 }
+pub type Label = Text.Nfc { it.length <= 80 && Text.isOneLine(it) }
+
+pub type Line {
+  sku   : Sku
+  qty   : Qty
+  price : Money.Amount
+}
+
+pub type Status {
+  Open
+  Paid { at: Time }
+  Cancelled { reason: Label }
+}
+
+pub type Order {
+  id     : Id
+  owner  : Session.UserId
+  lines  : List<Line>
+  tags   : Set<Label>
+  status : Status
+  rule someLines = lines.size > 0
+  rule distinctSkus = lines.map { it.sku }.isDistinct()
+}
+
+pub error EmptyCart {}
+pub error UnknownSku { sku: Sku }
+pub error NotOpen    { id: Id }
+
+state prices : Map<Sku, Money.Amount>
+
+store prices in Postgres.table("prices") {
+  key   = id("sku")
+  value = decimal("price")
+}
+
+state orders : Map<Id, Order>
+
+store orders in Postgres.table("orders") {
+  key    = id("id")
+  id     = key
+  owner  = id("owner_id")
+  lines  = json("lines")
+  tags   = json("tags")
+  status = json("status")
+}
+
+rule keyIsId = orders.all { (k, o) -> k == o.id }
+
+pub fn total(o: Order): Decimal =
+  o.lines.sum { it.price * it.qty }
+
+pub fn biggest(o: Order): Line? =
+  o.lines.sortedBy { it.qty }.takeLast(1).find { it.qty > 0 }
+
+fn isPaid(o: Order): Bool = o.status is Status.Paid
+
+pub fn summary(o: Order, label: Label, n: Number.Nat): String =
+  Text.truncate(Text.trim(label), n) + (if (isPaid(o)) " (paid)" else "")
+
+pub fn open(): List<Order> =
+  orders.values.filter { it.status is Status.Open }
+
+pub action place(lines: List<Line>, tags: Set<Label>)
+  -> order: Order
+  errors EmptyCart | UnknownSku
+{
+  fails {
+    EmptyCart() when lines.size == 0
+    UnknownSku(lines.find { it.sku !in before.prices }.sku) when lines.any { it.sku !in before.prices }
+  }
+  changes { orders[order.id] }
+  then {
+    order.id !in before.orders
+    order.lines == lines
+    order.tags == tags
+    order.status == Status.Open
+    after.orders[order.id] == order
+  }
+}
+
+pub action cancel(id: Id, reason: Label)
+  errors NotOpen
+{
+  fails { NotOpen(id) when !(before.orders[id]?.status is Status.Open) }
+  changes { orders[id].status }
+  then { after.orders[id].status == Status.Cancelled(reason) }
+}
