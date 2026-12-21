@@ -406,6 +406,10 @@ function text(raw: unknown, at: string): Result<string, Invalid> {
   if (typeof raw !== "string") return invalid(at, "text");
   if (raw.includes("\u0000")) return invalid(at, "text without U+0000");
   if (!raw.isWellFormed()) return invalid(at, "well-formed Unicode text");
+  // the solver's strings stop at U+2FFFF, so nothing beyond it gets in
+  for (const c of raw) {
+    if (c.codePointAt(0)! > 0x2ffff) return invalid(at, "text without characters above U+2FFFF");
+  }
   return ok(raw);
 }
 
@@ -435,10 +439,38 @@ export const decimal: Parser<Decimal> = (raw, at) => {
   return d === null ? invalid(at, 'a decimal written as a string, such as "12.50"') : ok(d);
 };
 
-export const time: Parser<Time> = (raw, at) =>
-  typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= MAX_TIME
-    ? ok(raw as Time)
-    : invalid(at, "a time in milliseconds since 1970");
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/;
+
+/**
+ * A time as an RFC 3339 string in UTC ending in `Z`, to the millisecond:
+ * `2026-12-21T09:30:00Z` or `2026-12-21T09:30:00.250Z`. Anything that
+ * would need changing to fit (an offset, more than 3 fraction digits, a
+ * leap second, a day that doesn't exist) is rejected, not adjusted.
+ */
+export const time: Parser<Time> = (raw, at) => {
+  const want = "a time such as \"2026-12-21T09:30:00Z\" (RFC 3339, UTC, to the millisecond)";
+  if (typeof raw !== "string") return invalid(at, want);
+  const m = RFC3339.exec(raw);
+  if (!m) return invalid(at, want);
+  const [y, mo, d, h, mi, sec] = m.slice(1, 7).map(Number) as [number, number, number, number, number, number];
+  const ms = m[7] === undefined ? 0 : Number(m[7].padEnd(3, "0"));
+  const t = Date.UTC(y, mo - 1, d, h, mi, sec, ms);
+  const back = new Date(t);
+  const exact =
+    back.getUTCFullYear() === y &&
+    back.getUTCMonth() === mo - 1 &&
+    back.getUTCDate() === d &&
+    back.getUTCHours() === h &&
+    back.getUTCMinutes() === mi &&
+    back.getUTCSeconds() === sec;
+  if (!exact || t < 0 || t > MAX_TIME) return invalid(at, want);
+  return ok(t as Time);
+};
+
+/** A time in the form the door reads: RFC 3339 in UTC, to the millisecond. */
+export function timeText(t: Time): string {
+  return new Date(t).toISOString();
+}
 
 export const duration: Parser<Duration> = (raw, at) =>
   typeof raw === "number" && Number.isSafeInteger(raw) && Math.abs(raw) <= MAX_DURATION
