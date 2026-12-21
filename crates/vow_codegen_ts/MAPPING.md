@@ -1,0 +1,72 @@
+# How a contract becomes TypeScript
+
+`vow gen ts <folder> <out>` reads the checked program, lowers it to the target-neutral IR in `vow_codegen`, and prints that IR as TypeScript. The output is plain TypeScript: no framework, no npm dependencies, no globals. It typechecks under `strict`, `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`.
+
+## Files
+
+| Output | What it holds |
+|---|---|
+| `runtime.ts` | `Result`, brands, `Decimal`, text and collection helpers, the input parsers, the store interfaces, and the Std functions that have no body |
+| `<module>.ts` | One per contract module (and per Std module a project reaches, under `std/`): its types, checks, errors, pure functions, `Store` and `Api` |
+| `<system>.ts` | One per system: its door, which parses raw input and calls the implementation |
+
+## Types
+
+| Contract | TypeScript |
+|---|---|
+| `Bool`, `String` | `boolean`, `string` (lengths and order count code points, not UTF-16 units) |
+| `Int` | `number` when the type's own refinement keeps it within ±(2^53 − 1), otherwise `bigint` |
+| `Decimal` | the runtime's exact `Decimal` (scaled bigint); division keeps 34 places, half-even |
+| `Id`, `Time`, `Duration` | branded `string`, and branded milliseconds as `number` |
+| `T?` | `T \| null` |
+| `List<T>`, `Set<T>`, `Map<K, V>` | `ReadonlyArray`, `ReadonlySet`, `ReadonlyMap`; the runtime helpers compare by value |
+| record type | `readonly` interface; with rules, also `makeX` and `parseX` that check them |
+| variants | union tagged by `_tag`, the variant's name |
+| refined type | `Brand<Base, "Module.Name">`, with `makeX(value)` returning a `Result` and `parseX` for raw input |
+| opaque type | `Opaque<"Module.Name">`; only its module's implementation makes one |
+| `error E { ... }` | interface tagged `"Module.E"`, and a function `E(...)` that builds one |
+
+## Operations
+
+| Contract | TypeScript |
+|---|---|
+| pure `fn` with a body | an exported function, generated from the body |
+| `fn` without a body | a method of the module's `Api`, written by the implementation (Std ones come from the runtime) |
+| `fn` that reads state | a query on `Api`: `name(ctx, ...): Promise<R>` |
+| `action` | a method on `Api`: `name(ctx, ...): Promise<Result<R, E1 \| E2>>`; it never throws for a contract error |
+| `state` | a field of the module's `Store`: `MapStore`, `SetStore` or `ValueStore` |
+| what an action reaches | `ctx`: one field per module it reads or calls (`Api`), plus its own module's `Store` |
+| external module | an `Api` the provider implements; its methods take no `ctx` |
+| system | `XDeps { impl, ctx }`, an interface `X` with one door method per exposed operation, and `x(deps)` |
+| door method | takes `raw: unknown` (a JSON object of the parameters), parses it, and adds `Invalid` to the errors |
+
+## Input at the door
+
+Parsers check, they never convert: text with U+0000 or a lone surrogate is rejected; an `Nfc` value that is not normalised is rejected, not normalised. Maps arrive as lists of `[key, value]` pairs, sets as lists without repeats, variants as `{ "_tag": "Name", ...fields }`, `Decimal` as a string, and a `bigint` as a JSON number or, beyond 2^53, a string of digits. `Invalid` says where (`input.lines[2].qty`) and what was expected (the fact's source text).
+
+## Known limits
+
+- Maps keyed by records: the native `ReadonlyMap.get` uses identity; the runtime's `get` and `has` fall back to value equality.
+- `Text.fold`, `lower`, `upper` and `normalize` use the JavaScript Unicode tables, and `fold` is upper-then-lower, close to but not exactly Unicode case folding.
+- A pure function that calls a bodiless function of a non-Std module is reported as `G0001`: it would need that module's `Api`.
+- Results of exposed queries are returned as values, not serialised.
+- Runtime checks for trusted facts are not generated yet.
+
+## A second target: Rust, on paper
+
+The IR has nothing TypeScript-specific, and each IR construct has a direct Rust counterpart:
+
+| IR | Rust |
+|---|---|
+| `Type::Int(Small/Big)` | `i64` / `i128` or a bigint crate |
+| `Decimal` | `rust_decimal::Decimal` or a scaled `i128` |
+| `Record` | `struct` |
+| `Union` | `enum` with struct variants |
+| `Refined` | newtype `struct Name(Base)` with `TryFrom<Base>` running the checks |
+| `Opaque` | newtype with a private field |
+| `Optional` | `Option<T>` |
+| `List`, `Set`, `Map` | `Vec`, `BTreeSet`, `BTreeMap` (the IR types derive an order, which value equality needs) |
+| error declarations | one `struct` per error, and an `enum` per action's error list |
+| `Operation` | `async fn` on a trait per module, returning `Result<R, ActionError>` |
+| `needs` | a `Ctx` struct of `&dyn` trait objects, or a generic bound per module |
+| `Check` expressions | the same expression tree printed as Rust, `it` as `self.0` |

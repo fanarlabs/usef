@@ -1,0 +1,14 @@
+{
+  "name": "vow-codegen-golden",
+  "private": true,
+  "type": "module",
+  "description": "Typechecks and runs the generated TypeScript in the golden files.",
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json --noEmit false --outDir build && node --test build/*.test.js"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "22.20.8"
+  }
+}

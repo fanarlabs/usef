@@ -1,0 +1,302 @@
+//! The target-neutral description of what to generate.
+//!
+//! Every backend (TypeScript now, others later) renders this and nothing
+//! else, so it holds only what any target needs: declarations with their
+//! names resolved, types with their representation chosen, and the
+//! checks and pure functions as small expression trees. A backend never
+//! looks at the checked program itself.
+
+/// Everything generated for one project.
+#[derive(Clone, Debug, Default)]
+pub struct Package {
+    pub modules: Vec<Module>,
+    pub systems: Vec<System>,
+}
+
+/// A module, by its path: `Todos`, `Std/Number`.
+#[derive(Clone, Debug)]
+pub struct Module {
+    pub path: String,
+    /// The name its declarations are qualified with: `Todos`, `Number`.
+    pub name: String,
+    pub kind: ModuleKind,
+    /// Paths of the modules its declarations refer to.
+    pub imports: Vec<String>,
+    pub types: Vec<TypeDecl>,
+    /// Refinements written in place, by index.
+    pub refinements: Vec<Vec<Check>>,
+    pub errors: Vec<ErrorDecl>,
+    pub functions: Vec<Function>,
+    /// The module's state, which an implementation reads and writes
+    /// through a store. Empty for an external module.
+    pub states: Vec<StateDecl>,
+    /// What an implementation provides: actions, and public functions
+    /// that read state.
+    pub operations: Vec<Operation>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleKind {
+    /// Implemented by the AI, proven by the verifier.
+    Module,
+    /// Provided from outside; its contract is assumed.
+    External,
+    /// Ships with the compiler.
+    Std,
+}
+
+/// A reference to a declaration of some module.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Path {
+    pub module: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Type {
+    /// A whole number. `Small` fits a 64-bit float exactly (|n| < 2^53),
+    /// as the type's own facts prove; `Big` may not.
+    Int(IntRepr),
+    Decimal,
+    String,
+    Bool,
+    Id,
+    /// Milliseconds since 1970 (UTC).
+    Time,
+    /// Milliseconds.
+    Duration,
+    List(Box<Type>),
+    Set(Box<Type>),
+    Map(Box<Type>, Box<Type>),
+    Optional(Box<Type>),
+    /// A declared type or error, with its type arguments.
+    Named {
+        path: Path,
+        args: Vec<Type>,
+    },
+    /// `{ a: T, b: U }` written in place.
+    Record(Vec<Field>),
+    /// A refinement written in place, such as on a parameter: the base
+    /// type, and the module's in-place refinement by index (see
+    /// [`Module::refinements`]).
+    InPlace {
+        base: Box<Type>,
+        module: String,
+        index: usize,
+    },
+    /// A generic parameter of the declaration.
+    Param(String),
+    /// Anything: what the checker left unknown, such as the elements of
+    /// an empty list.
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntRepr {
+    Small,
+    Big,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub name: String,
+    pub ty: Type,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeDecl {
+    pub name: String,
+    pub params: Vec<String>,
+    pub body: TypeBody,
+}
+
+#[derive(Clone, Debug)]
+pub enum TypeBody {
+    /// Another name for a type, with nothing more to check.
+    Alias(Type),
+    /// A type with facts every value meets: a validated, distinct type.
+    Refined { base: Type, checks: Vec<Check> },
+    /// Fields, and rules every value meets.
+    Record {
+        fields: Vec<Field>,
+        checks: Vec<Check>,
+    },
+    /// One of several variants, each maybe with fields.
+    Union(Vec<Variant>),
+    /// A value only its provider can look inside.
+    Opaque,
+}
+
+#[derive(Clone, Debug)]
+pub struct Variant {
+    pub name: String,
+    pub fields: Option<Vec<Field>>,
+}
+
+/// A fact a value must meet, about `it` (a refinement) or about the
+/// record's fields (a record rule).
+#[derive(Clone, Debug)]
+pub struct Check {
+    /// The rule's name, or `refinement`.
+    pub name: String,
+    /// The fact as written, for messages.
+    pub text: String,
+    pub expr: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub struct ErrorDecl {
+    pub name: String,
+    pub fields: Vec<Field>,
+}
+
+/// A pure function: generated in full, since its body is the contract.
+#[derive(Clone, Debug)]
+pub struct Function {
+    pub name: String,
+    pub is_pub: bool,
+    pub type_params: Vec<String>,
+    pub params: Vec<Field>,
+    pub ret: Type,
+    /// `None` for a function without a body, which the target's runtime
+    /// provides (Std) or the module's provider does.
+    pub body: Option<Expr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StateDecl {
+    pub name: String,
+    pub ty: Type,
+}
+
+/// A method an implementation provides.
+#[derive(Clone, Debug)]
+pub struct Operation {
+    pub name: String,
+    pub kind: OperationKind,
+    pub params: Vec<Field>,
+    /// The result, if any.
+    pub result: Option<Type>,
+    /// The errors it can return, in the order written.
+    pub errors: Vec<Path>,
+    /// The modules it reaches (its own included, when it touches its
+    /// state), by path. Std modules never appear: they are pure.
+    pub needs: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperationKind {
+    Action,
+    /// An action the system runs on its own when its `on` facts hold.
+    Auto,
+    /// A public function that reads state.
+    Query,
+}
+
+/// A system: which operations it offers at its door, and which it runs.
+#[derive(Clone, Debug)]
+pub struct System {
+    pub name: String,
+    /// Operations callers can invoke with raw input.
+    pub exposes: Vec<Path>,
+    /// Automatic actions it runs.
+    pub performs: Vec<Path>,
+}
+
+/// An expression, typed. Only what checks and pure functions use.
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Type,
+}
+
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    /// A whole number as written, without `_`.
+    Int(String),
+    /// A decimal as written, without `_`.
+    Decimal(String),
+    String(String),
+    Bool(bool),
+    Null,
+    /// A parameter, lambda parameter or record field in scope.
+    Var(String),
+    /// The value a refinement is about.
+    It,
+    Not(Box<Expr>),
+    Neg(Box<Expr>),
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// `x ?: y`
+    Else {
+        value: Box<Expr>,
+        fallback: Box<Expr>,
+    },
+    /// `x is T.V`
+    Is {
+        expr: Box<Expr>,
+        variant: String,
+    },
+    If {
+        cond: Box<Expr>,
+        then: Box<Expr>,
+        els: Box<Expr>,
+    },
+    /// `x.f`, or `x?.f` when `safe`.
+    Field {
+        expr: Box<Expr>,
+        name: String,
+        safe: bool,
+    },
+    /// `m[k]`: null when absent.
+    Lookup {
+        map: Box<Expr>,
+        key: Box<Expr>,
+    },
+    /// A pure function.
+    Call {
+        path: Path,
+        args: Vec<Expr>,
+    },
+    /// A record or error from its fields in order, or a variant.
+    Construct {
+        path: Path,
+        variant: Option<String>,
+        args: Vec<Expr>,
+    },
+    /// A built-in operation; `receiver` is the value before the dot.
+    Builtin {
+        op: Builtin,
+        receiver: Option<Box<Expr>>,
+        args: Vec<Expr>,
+    },
+    Lambda {
+        params: Vec<String>,
+        body: Box<Expr>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Implies,
+    Or,
+    And,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    In,
+    NotIn,
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+/// The same operations the language has, by name.
+pub use vow_hir::Builtin;

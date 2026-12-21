@@ -1,0 +1,8 @@
+external module Session
+
+pub type UserId = Id
+
+trust "the auth layer sets it per request"
+state current : UserId?
+
+pub fn user(): UserId? = current

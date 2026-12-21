@@ -1,0 +1,1 @@
+trust = ["Session", "Postgres", "Std/Text", "Std/Money"]

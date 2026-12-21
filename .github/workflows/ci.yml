@@ -40,3 +40,19 @@ jobs:
       - run: python3 tests/reference/dump_tokens.py tests/corpus/*.vow tests/edge/*.vow
       - run: python3 tests/reference/dump_tree.py tests/corpus/*.vow tests/edge/*.vow
       - run: git diff --exit-code tests/
+
+  typescript:
+    # The generated TypeScript in the golden files must typecheck under
+    # strict settings and behave as the contract says.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tests/codegen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run check
+      - run: npm test

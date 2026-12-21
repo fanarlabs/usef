@@ -169,6 +169,8 @@ name = "vow_cli"
 version = "0.1.0"
 dependencies = [
  "vow_check",
+ "vow_codegen",
+ "vow_codegen_ts",
  "vow_diagnostics",
  "vow_hir",
  "vow_logic",
@@ -177,6 +179,27 @@ dependencies = [
  "vow_solver",
  "vow_span",
  "vow_syntax",
+]
+
+[[package]]
+name = "vow_codegen"
+version = "0.1.0"
+dependencies = [
+ "vow_check",
+ "vow_diagnostics",
+ "vow_hir",
+ "vow_project",
+ "vow_span",
+]
+
+[[package]]
+name = "vow_codegen_ts"
+version = "0.1.0"
+dependencies = [
+ "vow_check",
+ "vow_codegen",
+ "vow_project",
+ "vow_span",
 ]
 
 [[package]]
