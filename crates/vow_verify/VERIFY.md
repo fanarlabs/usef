@@ -18,9 +18,29 @@
 
 So the answer is "proven" for every state only when every path passed the first pass. Otherwise it says which paths hold only up to N entries, or weren't reached, and never claims more.
 
+## Other requests, and storage
+
+Storage is an ordinary external module (`Postgres`), and the verifier uses one rule for every external module: other requests may run between any two calls. So each call to the storage module (`get`, `search`, `transaction`) is a step of its own, where the module's states are new: all that is known about them is their types and their module's rules, and that a new id from `$.newId()` is still unused.
+
+The code converts with the store block's generated functions (`todosStore(ctx.Postgres)`: `ref`, `row`, `value`, `where`). A row is a state's entry under the block's key; `get` gives the entry at a key, and `search` the keys whose field holds a value (`found.size` is how many).
+
+`transaction(reads, scans, writes)` splits the path three ways:
+
+- **Committed**: at a new step where every read still gives the row the code passed (or none) and every scan still finds the same keys (so the same number of them); the writes are applied there. That step is where the contract is checked: `fails`, the contract's local definitions and `needs` are read there, and `before` is that step's state, `after` the state with the writes.
+- **Conflict**: nothing changes. The code looks again.
+- **Unknown**: the commit may or may not have happened. The request must stop (`throw`); returning or trying again is reported.
+
+A path without a committed transaction changed nothing, so it is checked at its last storage call, as if the whole action ran there. An error path must not have committed.
+
+`while (true)` is read once: every time round starts with new steps, and nothing declared outside the loop may change inside it, so the next time round is like this one. A path that reaches the end of the body tries again; it must not have committed or met an unknown outcome. A `throw` stops the request with a defect: allowed anywhere except after a commit, since the change would then go unreported.
+
+An automatic action's `on` facts must hold where its transaction commits; on a path that commits nothing they decide whether anything was due: where they don't hold, doing nothing is right.
+
+A rule that reads another module's state through a function, such as one comparing a stored time with `Clock.now()`, can break while nobody acts: one action can't keep it. Such a rule isn't checked after an action, and the action is reported "not verified", naming the rule.
+
 ## What is assumed on entry
 
-For each path: the states before the action, with every invariant and module rule; the parameters, with their types' facts; the contract's `needs` lines and its local definitions; and the auto `on` lines.
+For each path: the parameters, with their types' facts; at each step, the states with their types and module rules; and, at the step the contract is checked at, the contract's `needs` lines.
 
 ## Goals
 
@@ -37,8 +57,9 @@ A counterexample is reported only when the solver's model is exact for the encod
 
 ## The TypeScript subset
 
-- `const`/`let` locals (with optional type annotations), assignment, `if`/`else`, `return`.
-- `await` on `ctx` calls: state reads and writes (`ctx.todos.get/put/remove`, `entries`) and other modules' queries such as `ctx.Clock.now()`.
+- `const`/`let` locals (with optional type annotations), assignment, `if`/`else`, `return`, `while (true)`, `throw`.
+- `await` on `ctx` calls: the storage module's `get`, `search` and `transaction` (reads and writes as `new Map([[ref, row]])`, scans as `[{ table, filter, found }]`), and other modules' queries such as `ctx.Clock.now()`.
+- The store block's conversions: `todosStore(ctx.Postgres)` and its `place.name`, `ref`, `row`, `value`, `keyOf` and `where.<column>`; a transaction's result through `r.ok && r.value._tag === "Committed"`.
 - Result objects through the runtime: `$.ok(v)`, `$.err(e)`, error constructors such as `Todos.NotFound(...)`.
 - Record literals and spreads, field access, optional chaining, `??`, `!`, `as T`.
 - `===`/`!==` on primitives, `== null` (after `if (x === null) return ..`, `x` is known to hold a value, as in TypeScript), `&&`, `||`, `!`, `+ - *`, comparisons on numbers.
@@ -52,12 +73,13 @@ None of these is proven, so the report lists each one an action relies on under 
 
 - External reads (`Clock.now()`, the session) return the same value within one request.
 - `$.newId()` returns an id that is valid and not yet used in any id-keyed state. This is a trust: it holds for random 128-bit ids but is not proven.
-- One request at a time: no interleaving with other requests. Until other requests are modelled, `vow verify` reports every action's proof as "not verified: proven for one request at a time" and fails, because a proof that ignores concurrent requests isn't a pass.
+- The storage module is read through its contract's shape: a table's rows are a state's entries under its store block's key, and `get`, `search` and `transaction` mean what the Postgres contract says of them (`rows[r]`, `matching`, `stillTrue` and `applies`). The contract's own `trust` lines (SERIALIZABLE isolation, cells that keep values exactly) are what make that so.
 
 ## Limits of this first slice
 
 - A replay builds its big state from copies of one value, so a counterexample that needs many different entries at once is not found; the answer then stays a bounded proof, named as such. Replays go up to 300 entries.
 - Without a bound, sums, `.find`, `.sortedBy` and counting a set built by `map` aren't stated yet; a path that needs them falls back to the bounded pass.
 - Reads (`pub fn`) are not verified yet. Each one is reported as "not verified" and makes `vow verify` fail, so a read that leaks data can never come back clean.
-- Calls to other modules' actions, loops and helper functions are not read yet.
+- Calls to other modules' actions, helper functions, `for` loops and a second transaction after a commit are not read yet.
+- When the check without a bound runs out of time, a replay is still tried at the sizes the code's own numbers name (a limit of 100 gives a replay on 100 entries), so a counterexample such as the 101st todo let in by a missing scan is still found and confirmed.
 - Number overflow is not modelled.

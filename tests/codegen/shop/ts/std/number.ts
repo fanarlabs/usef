@@ -14,3 +14,4 @@ export function makeNat(it: bigint, at = "value"): $.Result<Nat, $.Invalid> {
   return bad === null ? $.ok(it as Nat) : $.invalid(at, bad);
 }
 export const parseNat: $.Parser<Nat> = $.refine($.bigint, makeNat);
+export const wireNat: $.Wire<Nat> = $.wire.bigint;

@@ -238,10 +238,14 @@ impl<'a> Lower<'a> {
                         })
                         .collect(),
                 }),
-                DefKind::State(s) if kind == ModuleKind::Module => out.states.push(StateDecl {
-                    name: d.name.clone(),
-                    ty: self.ty(&s.ty),
-                }),
+                DefKind::State(s) if kind == ModuleKind::Module => {
+                    let store = s.store.and_then(|b| self.store(m, b));
+                    out.states.push(StateDecl {
+                        name: d.name.clone(),
+                        ty: self.ty(&s.ty),
+                        store,
+                    })
+                }
                 DefKind::Fn(f) => {
                     let params: Vec<Field> = f
                         .params
@@ -415,10 +419,52 @@ impl<'a> Lower<'a> {
         let mut seen: HashSet<DefId> = HashSet::new();
         let mut out: BTreeSet<u32> = BTreeSet::new();
         self.reach(d, &mut seen, &mut out);
-        out.into_iter()
-            .map(ModuleId)
-            .filter(|m| !self.p.module(*m).is_std)
-            .map(|m| self.p.module(m).path.clone())
+        // a module's own state is reached through its storage modules
+        let mut paths: BTreeSet<String> = BTreeSet::new();
+        for m in out.into_iter().map(ModuleId) {
+            if self.p.module(m).is_std {
+                continue;
+            }
+            let providers = self.providers(m);
+            if providers.is_empty() || self.unstored(m) {
+                paths.insert(self.p.module(m).path.clone());
+            }
+            paths.extend(providers);
+        }
+        paths.into_iter().collect()
+    }
+
+    /// The module has state without a store block (an external module's).
+    fn unstored(&self, m: ModuleId) -> bool {
+        let stored: HashSet<DefId> = self
+            .p
+            .module(m)
+            .defs
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DefKind::Store(s) => Some(s.state),
+                _ => None,
+            })
+            .collect();
+        self.p.module(m).defs.iter().enumerate().any(|(i, d)| {
+            matches!(d.kind, DefKind::State(_))
+                && !stored.contains(&DefId {
+                    module: m,
+                    index: i as u32,
+                })
+        })
+    }
+
+    /// The storage modules a module's state lives in.
+    fn providers(&self, m: ModuleId) -> BTreeSet<String> {
+        self.p
+            .module(m)
+            .defs
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DefKind::Store(s) => Some(self.p.module(s.provider).path.clone()),
+                _ => None,
+            })
             .collect()
     }
 

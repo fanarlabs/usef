@@ -539,15 +539,21 @@ impl<'a> Emit<'a> {
             self.out.push('\n');
             self.function(f);
         }
-        if !m.states.is_empty() {
+        if m.states.iter().any(|s| s.store.is_none()) {
             self.out.push('\n');
             self.line("/** The module's state, read and written only through its store. */");
             self.line("export interface Store {");
-            for s in &m.states {
+            for s in m.states.iter().filter(|s| s.store.is_none()) {
                 let t = self.store_ty(&s.ty);
                 let _ = writeln!(self.out, "  readonly {}: {t};", s.name);
             }
             self.line("}");
+        }
+        for s in &m.states {
+            if let Some(st) = &s.store {
+                self.out.push('\n');
+                self.store_decl(&s.name, st);
+            }
         }
         self.api();
         self.facts();
@@ -587,6 +593,159 @@ impl<'a> Emit<'a> {
             );
         }
         self.line("];");
+    }
+
+    /// `function todosStore(db)`: a store block as conversions between the
+    /// state's values and its storage module's cells. Nothing here reads or
+    /// saves: the implementation does, through the storage module.
+    fn store_decl(&mut self, state: &str, st: &StoreDecl) {
+        let provider = self
+            .g
+            .modules
+            .get(st.provider.as_str())
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| st.provider.clone());
+        let sc = Scope::new();
+        let p = |n: &str| format!("{provider}.{n}");
+        let _ = writeln!(
+            self.out,
+            "/**\n * How `{state}` is kept in {provider}, from its store block. These only\n * convert: reading and saving is the implementation's, through {provider}.\n */"
+        );
+        let _ = writeln!(
+            self.out,
+            "export function {state}Store(db: {}) {{",
+            p("Api")
+        );
+        let place = self.ex(&st.place, &sc);
+        let _ = writeln!(self.out, "  const place = {place};");
+        self.line("  const columns = {");
+        for (name, _, x) in &st.columns {
+            let c = self.ex(x, &sc);
+            let _ = writeln!(self.out, "    {}: {c},", ident(name));
+        }
+        self.line("  };");
+        let _ = writeln!(self.out, "  const at = {};", lit(state));
+        let (key_ty, value_ty) = match &st.shape {
+            StoreShape::Records { key, record } => (Some(key.clone()), Some(record.clone())),
+            StoreShape::Values { key, value } => (Some(key.clone()), Some(value.clone())),
+            StoreShape::Keys { key } => (Some(key.clone()), None),
+            StoreShape::Single { value } => (None, Some(value.clone())),
+        };
+        let has = |n: &str| st.columns.iter().any(|(c, _, _)| c == n);
+        if !st.tables {
+            self.line("  return { place, columns };");
+            self.line("}");
+            return;
+        }
+        let cell = p("Cell");
+        let _ = writeln!(
+            self.out,
+            "  /** The cell a row has for a column; a missing one is a defect. */\n  const cell = (row: {}, c: {{ readonly name: {} }}): {cell} => $.present(row.get(c.name) ?? null, `${{at}}.${{c.name}}`);",
+            p("Row"),
+            p("Name"),
+        );
+        self.line("  return {");
+        self.line("    place,");
+        self.line("    columns,");
+        if let (Some(k), true) = (&key_ty, has("key")) {
+            let kt = self.ty(k);
+            let kp = self.parser(k);
+            let kw = self.encoder(k);
+            let _ = writeln!(
+                self.out,
+                "    /** Where the value at a key is kept. */\n    ref: (k: {kt}): {} => ({{ table: place.name, key: db.write(columns.key, k) }}),",
+                p("Ref")
+            );
+            let _ = writeln!(
+                self.out,
+                "    /** The key a ref holds, checked like input at the door. */\n    keyOf: (r: {}): {kt} => $.stored({kp}, {kw}, $.present(db.read(columns.key, r.key), `${{at}} key`) as {kt}, `${{at}} key`),",
+                p("Ref")
+            );
+        }
+        // the row a value is saved as, and the value a row holds
+        let fields: Vec<Field> = match (&st.shape, &value_ty) {
+            (StoreShape::Records { .. }, Some(Type::Named { path, args })) => {
+                self.g.fields(path, args).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        if let Some(k) = &key_ty {
+            let kt = self.ty(k);
+            let mut cells = vec!["[columns.key.name, db.write(columns.key, k)]".to_string()];
+            let vparam = match &value_ty {
+                Some(v) => format!(", v: {}", self.ty(v)),
+                None => String::new(),
+            };
+            match &st.shape {
+                StoreShape::Records { .. } => {
+                    for (name, _, _) in &st.columns {
+                        if name == "key" {
+                            continue;
+                        }
+                        let n = ident(name);
+                        cells.push(format!("[columns.{n}.name, db.write(columns.{n}, v.{n})]"));
+                    }
+                }
+                StoreShape::Values { .. } if has("value") => {
+                    cells.push("[columns.value.name, db.write(columns.value, v)]".into());
+                }
+                _ => {}
+            }
+            let _ = writeln!(
+                self.out,
+                "    /** The row a value is saved as. */\n    row: (k: {kt}{vparam}): {} => new Map([\n      {},\n    ]),",
+                p("Row"),
+                cells.join(",\n      ")
+            );
+        }
+        if let Some(v) = &value_ty {
+            let vt = self.ty(v);
+            let vp = self.parser(v);
+            let vw = self.encoder(v);
+            let read = |n: &str, ty: &Type| -> String {
+                let r = format!("db.read(columns.{n}, cell(row, columns.{n}))");
+                if matches!(ty, Type::Optional(_)) {
+                    r
+                } else {
+                    format!("$.present({r}, `${{at}}.${{columns.{n}.name}}`)")
+                }
+            };
+            let body = match &st.shape {
+                StoreShape::Records { .. } => {
+                    let mut parts = Vec::new();
+                    for f in &fields {
+                        let n = ident(&f.name);
+                        if st.key_fields.contains(&f.name) {
+                            parts.push(format!("{n}: {}", read("key", &Type::Id)));
+                        } else if has(&f.name) {
+                            parts.push(format!("{n}: {}", read(&f.name, &f.ty)));
+                        }
+                    }
+                    format!("{{\n        {},\n      }}", parts.join(",\n        "))
+                }
+                _ => read("value", v),
+            };
+            let _ = writeln!(
+                self.out,
+                "    /** The value a row holds, checked like input at the door. */\n    value: (row: {}): {vt} =>\n      $.stored({vp}, {vw}, {body} as unknown as {vt}, at),",
+                p("Row")
+            );
+        }
+        // filters for search, one per column
+        let filter = p("Filter");
+        self.line("    /** The rows whose column holds a value, for search. */");
+        self.line("    where: {");
+        for (name, ty, _) in &st.columns {
+            let n = ident(name);
+            let t = self.ty(ty);
+            let _ = writeln!(
+                self.out,
+                "      {n}: (v: {t}): {filter} => ({{ col: columns.{n}.name, value: db.write(columns.{n}, v) }}),"
+            );
+        }
+        self.line("    },");
+        self.line("  };");
+        self.line("}");
     }
 
     fn store_ty(&mut self, t: &Type) -> String {
@@ -692,6 +851,66 @@ impl<'a> Emit<'a> {
         }
     }
 
+    /// How a value of `t` is written as JSON: the form its parser reads.
+    fn encoder(&mut self, t: &Type) -> String {
+        match t {
+            Type::Int(IntRepr::Small) => "$.wire.int".into(),
+            Type::Int(IntRepr::Big) => "$.wire.bigint".into(),
+            Type::Decimal => "$.wire.decimal".into(),
+            Type::String => "$.wire.string".into(),
+            Type::Bool => "$.wire.bool".into(),
+            Type::Id => "$.wire.id".into(),
+            Type::Time => "$.wire.time".into(),
+            Type::Duration => "$.wire.duration".into(),
+            Type::List(x) => format!("$.wire.list({})", self.encoder(x)),
+            Type::Set(x) => format!("$.wire.set({})", self.encoder(x)),
+            Type::Map(k, v) => format!("$.wire.map_({}, {})", self.encoder(k), self.encoder(v)),
+            Type::Optional(x) => format!("$.wire.optional({})", self.encoder(x)),
+            Type::Named { path, args } => {
+                let n = self.qual_prefixed("wire", path);
+                if self.g.types.get(path).is_some_and(|d| !d.params.is_empty()) {
+                    let a: Vec<String> = args.iter().map(|x| self.encoder(x)).collect();
+                    format!("{n}({})", a.join(", "))
+                } else {
+                    n
+                }
+            }
+            Type::Record(fs) => self.record_encoder(fs),
+            Type::InPlace { base, .. } => self.encoder(base),
+            Type::Param(n) => format!("wire_{n}"),
+            Type::Unknown => "$.wire.unknown".into(),
+        }
+    }
+
+    fn record_encoder(&mut self, fs: &[Field]) -> String {
+        let parts: Vec<String> = fs
+            .iter()
+            .map(|f| format!("{}: {}", f.name, self.encoder(&f.ty)))
+            .collect();
+        format!("$.wire.record({{ {} }})", parts.join(", "))
+    }
+
+    /// `function wireX<T>(wire_T: $.Wire<T>): $.Wire<X<T>>`, or a constant.
+    fn wire_decl(&mut self, name: &str, params: &[String], body: &str) {
+        if params.is_empty() {
+            let _ = writeln!(
+                self.out,
+                "export const wire{name}: $.Wire<{name}> = {body};"
+            );
+        } else {
+            let ps: Vec<String> = params
+                .iter()
+                .map(|p| format!("wire_{p}: $.Wire<{p}>"))
+                .collect();
+            let g = Self::generics(params);
+            let _ = writeln!(
+                self.out,
+                "export function wire{name}{g}({}): $.Wire<{name}{g}> {{\n  return {body};\n}}",
+                ps.join(", ")
+            );
+        }
+    }
+
     fn record_parser(&mut self, fs: &[Field]) -> String {
         let parts: Vec<String> = fs
             .iter()
@@ -740,6 +959,8 @@ impl<'a> Emit<'a> {
                 let _ = writeln!(self.out, "export type {name}{g} = {ty};");
                 let p = self.parser(x);
                 self.parser_decl(name, &t.params, &p);
+                let w = self.encoder(x);
+                self.wire_decl(name, &t.params, &w);
             }
             TypeBody::Opaque => {
                 let _ = writeln!(self.out, "/** Only its provider can look inside. */");
@@ -750,6 +971,8 @@ impl<'a> Emit<'a> {
                 );
                 let body = format!("$.never({})", lit(&qualified));
                 self.parser_decl(name, &t.params, &body);
+                let w = format!("$.wire.never({})", lit(&qualified));
+                self.wire_decl(name, &t.params, &w);
             }
             TypeBody::Refined { base, checks } => {
                 let b = self.ty(base);
@@ -766,6 +989,8 @@ impl<'a> Emit<'a> {
                 );
                 let p = format!("$.refine({}, make{name})", self.parser(base));
                 self.parser_decl(name, &t.params, &p);
+                let w = self.encoder(base);
+                self.wire_decl(name, &t.params, &w);
             }
             TypeBody::Record { fields, checks } => {
                 let _ = writeln!(self.out, "export interface {name}{g} {{");
@@ -794,6 +1019,8 @@ impl<'a> Emit<'a> {
                     let p = format!("$.refine({}, make{name})", self.record_parser(fields));
                     self.parser_decl(name, &t.params, &p);
                 }
+                let w = self.record_encoder(fields);
+                self.wire_decl(name, &t.params, &w);
             }
             TypeBody::Union(vs) => {
                 let alts: Vec<String> = vs
@@ -822,6 +1049,17 @@ impl<'a> Emit<'a> {
                     .collect();
                 let body = format!("$.union<{name}{g}>({{ {} }})", ps.join(", "));
                 self.parser_decl(name, &t.params, &body);
+                let ws: Vec<String> = vs
+                    .iter()
+                    .map(|v| match &v.fields {
+                        Some(fs) if !fs.is_empty() => {
+                            format!("{}: {}", v.name, self.record_encoder(fs))
+                        }
+                        _ => format!("{}: null", v.name),
+                    })
+                    .collect();
+                let w = format!("$.wire.union<{name}{g}>({{ {} }})", ws.join(", "));
+                self.wire_decl(name, &t.params, &w);
             }
         }
     }
@@ -971,7 +1209,7 @@ impl<'a> Emit<'a> {
             .filter_map(|n| {
                 let m = self.g.modules.get(n.as_str())?;
                 if n == &self.m.path {
-                    if m.states.is_empty() {
+                    if m.states.iter().all(|s| s.store.is_some()) {
                         None
                     } else {
                         Some(format!("readonly {}: Store", m.name))
@@ -1688,7 +1926,7 @@ fn system(g: &Index, s: &System) -> String {
             continue;
         };
         if m.kind == ModuleKind::Module {
-            if !m.states.is_empty() {
+            if m.states.iter().any(|s| s.store.is_none()) {
                 ctx_parts.push(format!("readonly {}: {}.Store", m.name, m.name));
             }
         } else {

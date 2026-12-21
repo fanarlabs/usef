@@ -832,18 +832,8 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
                     } else {
                         format!("every state with up to {bound} entries per collection")
                     };
-                    // a proof that takes requests one at a time says
-                    // nothing about two at once, so it isn't a pass
-                    if r.assumes.iter().any(|a| a == vow_verify::ONE_AT_A_TIME) {
-                        unverified += 1;
-                        println!(
-                            "not verified: {}: proven for one request at a time ({states})",
-                            r.name
-                        );
-                    } else {
-                        proven += 1;
-                        println!("proven: {} ({states})", r.name);
-                    }
+                    proven += 1;
+                    println!("proven: {} ({states})", r.name);
                     for u in bounded {
                         println!("  only up to {bound} entries: {u}");
                     }
@@ -876,11 +866,7 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
         // not proven by anything: the results hold only if these do
         println!("trusted, not proven:");
         for (a, ops) in &assumed {
-            if a == vow_verify::ONE_AT_A_TIME {
-                println!("  trust \"{a}\" (every action)");
-            } else {
-                println!("  trust \"{a}\" ({})", ops.join(", "));
-            }
+            println!("  trust \"{a}\" ({})", ops.join(", "));
         }
     }
     println!(

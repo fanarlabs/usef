@@ -589,25 +589,94 @@ export function newId(): Id {
   return c.randomUUID().replace(/-/g, "") as Id;
 }
 
-// ---- state, through the store a module's store block names
+// ---- writing values in the form the door reads
 
-export interface MapStore<K, V> {
-  get(key: K): Promise<V | null>;
-  put(key: K, value: V): Promise<void>;
-  remove(key: K): Promise<void>;
-  entries(): Promise<ReadonlyArray<readonly [K, V]>>;
+/** Writes a value as JSON, in the form its type's parser reads back. */
+export type Wire<T> = (v: T) => unknown;
+
+type Wires<T> = { readonly [K in keyof T]: Wire<T[K]> };
+
+export const wire = {
+  int: ((v: number) => v) as Wire<number>,
+  bigint: ((v: bigint) =>
+    v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : v.toString()) as Wire<bigint>,
+  decimal: ((v: Decimal) => v.toString()) as Wire<Decimal>,
+  string: ((v: string) => v) as Wire<string>,
+  bool: ((v: boolean) => v) as Wire<boolean>,
+  id: ((v: Id) => v) as Wire<Id>,
+  time: ((v: Time) => timeText(v)) as Wire<Time>,
+  duration: ((v: Duration) => v) as Wire<Duration>,
+  unknown: ((v: unknown) => v) as Wire<unknown>,
+  list<T>(w: Wire<T>): Wire<ReadonlyArray<T>> {
+    return (v) => v.map((x) => w(x));
+  },
+  set<T>(w: Wire<T>): Wire<ReadonlySet<T>> {
+    return (v) => [...v].map((x) => w(x));
+  },
+  map_<K, V>(wk: Wire<K>, wv: Wire<V>): Wire<ReadonlyMap<K, V>> {
+    return (v) => [...v].map(([k, x]) => [wk(k), wv(x)]);
+  },
+  optional<T>(w: Wire<T>): Wire<T | null> {
+    return (v) => (v === null ? null : w(v));
+  },
+  record<T>(fields: Wires<T>): Wire<T> {
+    return (v) => {
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(fields) as Array<keyof T & string>) out[k] = fields[k](v[k]);
+      return out;
+    };
+  },
+  union<T extends { readonly _tag: string }>(variants: {
+    readonly [tag: string]: Wire<never> | null;
+  }): Wire<T> {
+    return (v) => {
+      const { _tag, ...rest } = v as unknown as Record<string, unknown>;
+      const w = variants[_tag as string];
+      return w === null || w === undefined ? { _tag } : { _tag, ...(w(rest as never) as object) };
+    };
+  },
+  never<T>(what: string): Wire<T> {
+    return () => {
+      throw new Defect(`no ${what} can be written out`);
+    };
+  },
+};
+
+// ---- defects: what a correct implementation never meets
+
+/**
+ * Something the contract says can't happen did: a stored value that breaks
+ * its type, or a storage module that can't answer. The request stops; the
+ * contract's errors are only for what it names.
+ */
+export class Defect extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "Defect";
+  }
 }
 
-export interface SetStore<T> {
-  has(value: T): Promise<boolean>;
-  add(value: T): Promise<void>;
-  remove(value: T): Promise<void>;
-  values(): Promise<ReadonlyArray<T>>;
+/**
+ * A value read from storage, checked like input at the door: its type's
+ * parser must read back exactly what it is written as. A mismatch is a
+ * defect, never a value the contract hasn't promised.
+ */
+export function stored<T>(parse: Parser<T>, write: Wire<T>, v: T, at: string): T {
+  let raw: unknown;
+  try {
+    raw = write(v);
+  } catch (e) {
+    throw new Defect(`${at} read from storage can't be written out: ${String(e)}`);
+  }
+  const r = parse(raw, at);
+  if (!r.ok) throw new Defect(`${at} read from storage is not valid: ${r.error.at} must be ${r.error.expected}`);
+  return r.value;
 }
 
-export interface ValueStore<T> {
-  get(): Promise<T>;
-  set(value: T): Promise<void>;
+/** A cell a storage module gave back as null, for a field that is never null. */
+export function present<T>(v: T | null, at: string): T {
+  if (v === null) throw new Defect(`${at} read from storage is missing`);
+  return v;
 }
 
 // ---- Std functions without a body, whose facts the Std contracts pin

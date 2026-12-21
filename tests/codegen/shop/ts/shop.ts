@@ -10,6 +10,7 @@ import * as Text from "./std/text.js";
 
 export type Sku = $.Id;
 export const parseSku: $.Parser<Sku> = $.id;
+export const wireSku: $.Wire<Sku> = $.wire.id;
 
 export type Qty = $.Brand<number, "Shop.Qty">;
 function checkQty(it: number): string | null {
@@ -22,6 +23,7 @@ export function makeQty(it: number, at = "value"): $.Result<Qty, $.Invalid> {
   return bad === null ? $.ok(it as Qty) : $.invalid(at, bad);
 }
 export const parseQty: $.Parser<Qty> = $.refine($.int, makeQty);
+export const wireQty: $.Wire<Qty> = $.wire.int;
 
 export type Label = $.Brand<Text.Nfc, "Shop.Label">;
 function checkLabel(it: Text.Nfc): string | null {
@@ -34,6 +36,7 @@ export function makeLabel(it: Text.Nfc, at = "value"): $.Result<Label, $.Invalid
   return bad === null ? $.ok(it as Label) : $.invalid(at, bad);
 }
 export const parseLabel: $.Parser<Label> = $.refine(Text.parseNfc, makeLabel);
+export const wireLabel: $.Wire<Label> = Text.wireNfc;
 
 export interface Line {
   readonly sku: Sku;
@@ -41,12 +44,14 @@ export interface Line {
   readonly price: Money.Amount;
 }
 export const parseLine: $.Parser<Line> = $.record({ sku: parseSku, qty: parseQty, price: Money.parseAmount });
+export const wireLine: $.Wire<Line> = $.wire.record({ sku: wireSku, qty: wireQty, price: Money.wireAmount });
 
 export type Status =
   | { readonly _tag: "Open" }
   | { readonly _tag: "Paid"; readonly at: $.Time }
   | { readonly _tag: "Cancelled"; readonly reason: Label };
 export const parseStatus: $.Parser<Status> = $.union<Status>({ Open: null, Paid: $.record({ at: $.time }), Cancelled: $.record({ reason: parseLabel }) });
+export const wireStatus: $.Wire<Status> = $.wire.union<Status>({ Open: null, Paid: $.wire.record({ at: $.wire.time }), Cancelled: $.wire.record({ reason: wireLabel }) });
 
 export interface Order {
   readonly id: $.Id;
@@ -66,6 +71,7 @@ export function makeOrder(v: { readonly id: $.Id; readonly owner: Session.UserId
   return bad === null ? $.ok(v) : $.invalid(at, bad);
 }
 export const parseOrder: $.Parser<Order> = $.refine($.record({ id: $.id, owner: Session.parseUserId, lines: $.list(parseLine), tags: $.set(parseLabel), status: parseStatus }), makeOrder);
+export const wireOrder: $.Wire<Order> = $.wire.record({ id: $.wire.id, owner: Session.wireUserId, lines: $.wire.list(wireLine), tags: $.wire.set(wireLabel), status: wireStatus });
 
 export interface EmptyCart {
   readonly _tag: "Shop.EmptyCart";
@@ -106,18 +112,99 @@ export function summary(o: Order, label: Label, n: Number.Nat): string {
   return (Text.truncate(Text.trim(label), (n as Number.Nat)) + (isPaid(o) ? " (paid)" : ""));
 }
 
-/** The module's state, read and written only through its store. */
-export interface Store {
-  readonly prices: $.MapStore<Sku, Money.Amount>;
-  readonly orders: $.MapStore<$.Id, Order>;
+/**
+ * How `prices` is kept in Postgres, from its store block. These only
+ * convert: reading and saving is the implementation's, through Postgres.
+ */
+export function pricesStore(db: Postgres.Api) {
+  const place = Postgres.table(("prices" as Postgres.Name));
+  const columns = {
+    key: Postgres.id(("sku" as Postgres.Name)),
+    value: Postgres.decimal(("price" as Postgres.Name)),
+  };
+  const at = "prices";
+  /** The cell a row has for a column; a missing one is a defect. */
+  const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
+  return {
+    place,
+    columns,
+    /** Where the value at a key is kept. */
+    ref: (k: Sku): Postgres.Ref => ({ table: place.name, key: db.write(columns.key, k) }),
+    /** The key a ref holds, checked like input at the door. */
+    keyOf: (r: Postgres.Ref): Sku => $.stored(parseSku, wireSku, $.present(db.read(columns.key, r.key), `${at} key`) as Sku, `${at} key`),
+    /** The row a value is saved as. */
+    row: (k: Sku, v: Money.Amount): Postgres.Row => new Map([
+      [columns.key.name, db.write(columns.key, k)],
+      [columns.value.name, db.write(columns.value, v)],
+    ]),
+    /** The value a row holds, checked like input at the door. */
+    value: (row: Postgres.Row): Money.Amount =>
+      $.stored(Money.parseAmount, Money.wireAmount, $.present(db.read(columns.value, cell(row, columns.value)), `${at}.${columns.value.name}`) as unknown as Money.Amount, at),
+    /** The rows whose column holds a value, for search. */
+    where: {
+      key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),
+      value: (v: $.Decimal): Postgres.Filter => ({ col: columns.value.name, value: db.write(columns.value, v) }),
+    },
+  };
+}
+
+/**
+ * How `orders` is kept in Postgres, from its store block. These only
+ * convert: reading and saving is the implementation's, through Postgres.
+ */
+export function ordersStore(db: Postgres.Api) {
+  const place = Postgres.table(("orders" as Postgres.Name));
+  const columns = {
+    key: Postgres.id(("id" as Postgres.Name)),
+    owner: Postgres.id(("owner_id" as Postgres.Name)),
+    lines: Postgres.json(("lines" as Postgres.Name)),
+    tags: Postgres.json(("tags" as Postgres.Name)),
+    status: Postgres.json(("status" as Postgres.Name)),
+  };
+  const at = "orders";
+  /** The cell a row has for a column; a missing one is a defect. */
+  const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
+  return {
+    place,
+    columns,
+    /** Where the value at a key is kept. */
+    ref: (k: $.Id): Postgres.Ref => ({ table: place.name, key: db.write(columns.key, k) }),
+    /** The key a ref holds, checked like input at the door. */
+    keyOf: (r: Postgres.Ref): $.Id => $.stored($.id, $.wire.id, $.present(db.read(columns.key, r.key), `${at} key`) as $.Id, `${at} key`),
+    /** The row a value is saved as. */
+    row: (k: $.Id, v: Order): Postgres.Row => new Map([
+      [columns.key.name, db.write(columns.key, k)],
+      [columns.owner.name, db.write(columns.owner, v.owner)],
+      [columns.lines.name, db.write(columns.lines, v.lines)],
+      [columns.tags.name, db.write(columns.tags, v.tags)],
+      [columns.status.name, db.write(columns.status, v.status)],
+    ]),
+    /** The value a row holds, checked like input at the door. */
+    value: (row: Postgres.Row): Order =>
+      $.stored(parseOrder, wireOrder, {
+        id: $.present(db.read(columns.key, cell(row, columns.key)), `${at}.${columns.key.name}`),
+        owner: $.present(db.read(columns.owner, cell(row, columns.owner)), `${at}.${columns.owner.name}`),
+        lines: $.present(db.read(columns.lines, cell(row, columns.lines)), `${at}.${columns.lines.name}`),
+        tags: $.present(db.read(columns.tags, cell(row, columns.tags)), `${at}.${columns.tags.name}`),
+        status: $.present(db.read(columns.status, cell(row, columns.status)), `${at}.${columns.status.name}`),
+      } as unknown as Order, at),
+    /** The rows whose column holds a value, for search. */
+    where: {
+      key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),
+      owner: (v: $.Id): Postgres.Filter => ({ col: columns.owner.name, value: db.write(columns.owner, v) }),
+      lines: (v: ReadonlyArray<Line>): Postgres.Filter => ({ col: columns.lines.name, value: db.write(columns.lines, v) }),
+      tags: (v: ReadonlySet<Label>): Postgres.Filter => ({ col: columns.tags.name, value: db.write(columns.tags, v) }),
+      status: (v: Status): Postgres.Filter => ({ col: columns.status.name, value: db.write(columns.status, v) }),
+    },
+  };
 }
 
 /** What the implementation of this module provides. Each method gets the modules it reaches in `ctx`. */
 export interface Api {
   /** reads state */
-  open(ctx: { readonly Shop: Store }): Promise<ReadonlyArray<Order>>;
+  open(ctx: { readonly Postgres: Postgres.Api }): Promise<ReadonlyArray<Order>>;
   /** action */
-  place(ctx: { readonly Shop: Store }, lines: ReadonlyArray<Line>, tags: ReadonlySet<Label>): Promise<$.Result<Order, EmptyCart | UnknownSku>>;
+  place(ctx: { readonly Postgres: Postgres.Api }, lines: ReadonlyArray<Line>, tags: ReadonlySet<Label>): Promise<$.Result<Order, EmptyCart | UnknownSku>>;
   /** action */
-  cancel(ctx: { readonly Shop: Store }, id: $.Id, reason: Label): Promise<$.Result<void, NotOpen>>;
+  cancel(ctx: { readonly Postgres: Postgres.Api }, id: $.Id, reason: Label): Promise<$.Result<void, NotOpen>>;
 }

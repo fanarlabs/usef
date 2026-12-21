@@ -3,13 +3,14 @@
 
 import * as $ from "./runtime.js";
 import * as Clock from "./clock.js";
+import * as Postgres from "./postgres.js";
 import * as Session from "./session.js";
 import * as Todos from "./todos.js";
 
 /** What MobileApp needs: the implementations, and the modules they reach. */
 export interface MobileAppDeps {
   readonly impl: { readonly Todos: Todos.Api };
-  readonly ctx: { readonly Clock: Clock.Api; readonly Session: Session.Api; readonly Todos: Todos.Store };
+  readonly ctx: { readonly Clock: Clock.Api; readonly Postgres: Postgres.Api; readonly Session: Session.Api };
 }
 
 export interface MobileApp {
