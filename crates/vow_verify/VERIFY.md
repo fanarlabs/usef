@@ -8,13 +8,15 @@
 2. `src/prove.rs` matches each method to its action and runs the body symbolically over the logic core's encoding (`vow_logic`), once per path through the body.
 3. Each path is asked twice (see "Two passes"): can the goals below fail on this path, first for collections of every size, then for collections of up to N entries (3 by default).
 
-## Two passes
+## Three passes
 
 **For every size.** Collections have no bound: an operation over a map's entries is a quantifier over its keys, and a count is a function with facts about it (`crates/vow_logic/ENCODING.md`, "Without a bound"). Here only "no example" is used: it proves the path for every state. Z3's examples with quantifiers can be partial, so any other answer just moves on to the second pass.
 
 **Up to N entries.** The bounded encoding, with no quantifiers. "No example" proves the path for states with up to N entries per collection; an example is a real counterexample and is shown as a trace. A path no such state reaches (such as `TooMany`, which needs 100 todos) is listed as not reached.
 
-So the answer is "proven" for every state only when every path passed the first pass. Otherwise it says which paths hold only up to N entries, or weren't reached, and never claims more. A bug that needs a big state (an off-by-one at the 100th todo) therefore shows up as a bounded answer, never as a proof for every state; finding its counterexample needs a bigger bound.
+**Replay on a big state.** When the first pass found an example and the bounded pass found none, the example may need a bigger state: its counts say how big (for the off-by-one at the 100th todo, a count of 100). The path is then replayed on a state of exactly that size: each map state before holds that many copies of one value the solver picks, under plain keys `k0`, `k1`, ... (a text field equal to the first key follows each copy's key), and `$.newId()` gives a plain new id. Everything in a replay is exact: counts are sums over the listed entries, the `Id` check is spelled out, and a replay that needs a count over an unlisted collection or any loose part is not trusted. So an example there is a real counterexample, shown as a trace with the state summarised (`(100 entries) {"k0": ..., … and 97 more}`). A replay that finds nothing leaves the bounded answer as it was.
+
+So the answer is "proven" for every state only when every path passed the first pass. Otherwise it says which paths hold only up to N entries, or weren't reached, and never claims more.
 
 ## What is assumed on entry
 
@@ -52,7 +54,7 @@ Rejected on purpose, because their JavaScript meaning differs from the contract'
 
 ## Limits of this first slice
 
-- Counterexamples come from the bounded pass only, so one that needs more than N entries is reported as a bounded proof (and named as such), not found.
+- A replay builds its big state from copies of one value, so a counterexample that needs many different entries at once is not found; the answer then stays a bounded proof, named as such. Replays go up to 300 entries.
 - Without a bound, sums, `.find`, `.sortedBy` and counting a set built by `map` aren't stated yet; a path that needs them falls back to the bounded pass.
 - Queries are skipped; only actions are verified.
 - Calls to other modules' actions, loops and helper functions are not read yet.

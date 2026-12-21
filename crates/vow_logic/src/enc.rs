@@ -186,6 +186,11 @@ pub struct Enc<'a> {
     count_fns: Vec<CountFn>,
     count_keys: HashMap<String, usize>,
     known_stores: Vec<KnownStore>,
+    /// Replaying on states of this size (see `new_pinned`).
+    pub pinned: Option<usize>,
+    ground_counts: Vec<Sx>,
+    /// Empty maps the count facts know.
+    empties: Vec<(Sx, Sx)>,
 }
 
 impl<'a> Enc<'a> {
@@ -223,6 +228,9 @@ impl<'a> Enc<'a> {
             count_fns: Vec::new(),
             count_keys: HashMap::new(),
             known_stores: Vec::new(),
+            pinned: None,
+            ground_counts: Vec::new(),
+            empties: Vec::new(),
         }
     }
 
@@ -231,7 +239,13 @@ impl<'a> Enc<'a> {
     /// The script: declarations, then labelled assertions, then the
     /// check. Labels are `a0`, `a1`, ... in the order returned.
     pub fn script(&self, mode: Mode) -> (String, Vec<Label>) {
-        let mut out = String::from("(set-option :produce-unsat-cores true)\n");
+        // cores explain a clash; a replay never reads them, and asking
+        // for them makes its big queries far slower
+        let mut out = if self.pinned.is_some() {
+            String::new()
+        } else {
+            String::from("(set-option :produce-unsat-cores true)\n")
+        };
         for s in &self.sorts {
             out.push_str(&format!("{s}\n"));
         }
@@ -300,7 +314,11 @@ impl<'a> Enc<'a> {
                 }
             }
         }
-        out.push_str("(check-sat)\n(get-unsat-core)\n");
+        out.push_str(if self.pinned.is_some() {
+            "(check-sat)\n"
+        } else {
+            "(check-sat)\n(get-unsat-core)\n"
+        });
         if mode == Mode::Relaxed && !self.lazy.is_empty() {
             let terms: Vec<String> = self
                 .lazy
@@ -776,6 +794,9 @@ impl<'a> Enc<'a> {
         };
         let name = format!("{}@{which}", self.p.qualified_name(def));
         let term = self.declare_value(&name, &ty);
+        if let (Some(n), StateView::Before) = (self.pinned, view) {
+            self.pin_map(&name, &term, &ty, n);
+        }
         self.states.insert((def, view), term.clone());
         let env = Env::new(def.module, view);
         let inv = self.inv(&ty, term.clone(), &env);
@@ -965,10 +986,25 @@ impl<'a> Enc<'a> {
                         return if is_id_chars(&text) { tru() } else { fls() };
                     }
                     if self.fun_keys.insert("vow.isid".into()) {
-                        self.funs.push(app(
-                            "declare-fun",
-                            vec![a("vow.isid"), Sx::L(vec![a("String")]), a("Bool")],
-                        ));
+                        let f = if self.pinned.is_some() {
+                            // replaying: the check in full, so an example
+                            // is a real one
+                            app(
+                                "define-fun",
+                                vec![
+                                    a("vow.isid"),
+                                    Sx::L(vec![Sx::L(vec![a("s"), a("String")])]),
+                                    a("Bool"),
+                                    app("str.in_re", vec![a("s"), id_chars()]),
+                                ],
+                            )
+                        } else {
+                            app(
+                                "declare-fun",
+                                vec![a("vow.isid"), Sx::L(vec![a("String")]), a("Bool")],
+                            )
+                        };
+                        self.funs.push(f);
                     }
                     return and(vec![size, app("vow.isid", vec![x])]);
                 }
@@ -1712,7 +1748,9 @@ impl<'a> Enc<'a> {
 
     /// The elements of a collection term.
     fn coll_of_term(&mut self, ty: &Ty, x: Sx) -> Coll {
-        if self.unbounded {
+        // a replay's pinned maps have known entries: those, exactly
+        let pinned = self.pinned.is_some() && self.enums.contains_key(&x);
+        if self.unbounded && !pinned {
             return self.coll_of_term_unbounded(ty, x);
         }
         match self.base(ty) {

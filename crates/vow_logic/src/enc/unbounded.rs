@@ -67,6 +67,100 @@ impl Enc<'_> {
         e
     }
 
+    /// An encoder that replays a path on states of a given size: each
+    /// map state before has exactly `size` entries, with plain keys, and
+    /// everything is encoded exactly, so an example is a real one.
+    pub fn new_pinned(p: &Program, size: usize) -> Enc<'_> {
+        let mut e = Enc::new_unbounded(p);
+        e.pinned = Some(size);
+        e
+    }
+
+    /// Counts made outside any quantifier, whose values in an example
+    /// say how big a state it needs.
+    pub fn ground_counts(&self) -> &[Sx] {
+        &self.ground_counts
+    }
+
+    /// A map state with exactly `n` entries: copies of one value the
+    /// solver picks, under plain keys `k0`, `k1`, ... (a text field equal
+    /// to the first key follows each copy's key, so a rule like "the key
+    /// is the id" can hold). A chain of writes over the empty map, each
+    /// known to the count facts. Picking one value keeps the replay small;
+    /// a state it can't express just isn't found.
+    pub(crate) fn pin_map(&mut self, name: &str, term: &Sx, ty: &Ty, n: usize) {
+        let (k, v) = match self.base(ty) {
+            Ty::Map(k, v) => (*k, *v),
+            _ => return,
+        };
+        let sort = self.sort(ty);
+        let ks = self.sort(&k);
+        let vs = self.sort(&v);
+        let opt = Ty::Optional(Box::new(v.clone()));
+        let none = self.none(&opt);
+        let empty = Sx::L(vec![Sx::L(vec![a("as"), a("const"), sort.clone()]), none]);
+        let m0 = self.named_const(&format!("{name}.0"), sort.clone());
+        self.side(eq(m0.clone(), empty));
+        self.empties.push((m0.clone(), sort.clone()));
+        let template = self.named_const(&format!("{name}.value"), vs);
+        let plain_keys = matches!(self.base(&k), Ty::Id | Ty::String | Ty::Int);
+        let key_at = |i: usize, e: &mut Self| -> Sx {
+            match e.base(&k) {
+                Ty::Id | Ty::String => string(&format!("k{i}")),
+                Ty::Int => int(i as i64),
+                _ => e.named_const(&format!("{name}.key{i}"), ks.clone()),
+            }
+        };
+        let first = key_at(0, self);
+        let ctor = self.record_ctor(&v);
+        let mut cur = m0;
+        let mut entries = Vec::new();
+        let mut keys = Vec::new();
+        for i in 0..n {
+            let key = key_at(i, self);
+            keys.push(key.clone());
+            let val = match (&ctor, i, plain_keys) {
+                (Some((c, fields)), i, true) if i > 0 => {
+                    let mut args = Vec::new();
+                    for (f, ft) in fields.clone() {
+                        let Some((x, _)) = self.select_field(&v, template.clone(), &f) else {
+                            return;
+                        };
+                        let same_sort = matches!(
+                            (self.base(&ft), self.base(&k)),
+                            (Ty::Id | Ty::String, Ty::Id | Ty::String) | (Ty::Int, Ty::Int)
+                        );
+                        args.push(if same_sort {
+                            ite(eq(x.clone(), first.clone()), key.clone(), x)
+                        } else {
+                            x
+                        });
+                    }
+                    call(&sym(c), args)
+                }
+                _ => template.clone(),
+            };
+            let next = self.named_const(&format!("{name}.{}", i + 1), sort.clone());
+            let stored = self.some(&opt, val.clone());
+            self.side(eq(
+                next.clone(),
+                app("store", vec![cur.clone(), key.clone(), stored]),
+            ));
+            self.register_store(next.clone(), cur, key.clone(), sort.clone());
+            entries.push(Entry {
+                present: tru(),
+                key,
+                val: Some(val),
+            });
+            cur = next;
+        }
+        if keys.len() > 1 {
+            self.side(app("distinct", keys));
+        }
+        self.side(eq(term.clone(), cur));
+        self.enums.insert(term.clone(), entries);
+    }
+
     /// A collection term's elements as one item over a bound variable:
     /// a list index, a set element or a map key.
     pub(crate) fn coll_of_term_unbounded(&mut self, ty: &Ty, x: Sx) -> Coll {
@@ -178,6 +272,12 @@ impl Enc<'_> {
         }
     }
 
+    /// Whether a bound variable is in scope, so that a term may mention
+    /// it.
+    pub fn in_scope(&self) -> bool {
+        !self.scopes.is_empty()
+    }
+
     /// A fresh bound variable.
     pub fn bound_var(&mut self, hint: &str) -> Sx {
         self.fresh += 1;
@@ -250,6 +350,11 @@ impl Enc<'_> {
     /// How many values of `var` meet `cond`, which must hold for only
     /// finitely many (a collection's membership is part of it).
     pub fn count_where(&mut self, var: &Sx, sort: &Sx, cond: Sx) -> Sx {
+        if self.pinned.is_some() {
+            // a replay counts only listed entries exactly
+            self.approx
+                .insert("a count over a collection the replay doesn't list".into());
+        }
         let mut params: Vec<(Sx, Sx)> = Vec::new();
         let mut locals = vec![var.clone()];
         let Some(template) = self.abstract_term(&cond, var, &mut locals, &mut params) else {
@@ -277,7 +382,11 @@ impl Enc<'_> {
             }
         };
         let args: Vec<Sx> = params.into_iter().map(|(x, _)| x).collect();
-        call(&self.count_fns[i].name, args)
+        let x = call(&self.count_fns[i].name, args);
+        if self.scopes.is_empty() && !self.ground_counts.contains(&x) {
+            self.ground_counts.push(x.clone());
+        }
+        x
     }
 
     /// Tell the encoder that `named` is `store(base, key, _)`, so that
@@ -318,6 +427,24 @@ impl Enc<'_> {
                 let fact = implies(body, app(">=", vec![head.clone(), int(1)]));
                 let sel = app("select", vec![vars[j].clone(), k]);
                 self.side(quantified(&bs, fact, vec![head.clone(), sel]));
+            }
+            // nothing counts in an empty map
+            for &j in &pointwise {
+                for (empty, sort) in self.empties.clone() {
+                    if sort != cf.sorts[j] {
+                        continue;
+                    }
+                    let mut xs = vars.clone();
+                    xs[j] = empty;
+                    let c = call(&cf.name, xs);
+                    let bs: Vec<(Sx, Sx)> = binders
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != j)
+                        .map(|(_, b)| b.clone())
+                        .collect();
+                    self.side(quantified(&bs, eq(c.clone(), int(0)), vec![c]));
+                }
             }
             // each write changes it by the one key written
             for &j in &pointwise {

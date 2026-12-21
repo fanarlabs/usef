@@ -124,22 +124,45 @@ fn the_bounded_check_alone_cant_reach_too_many() {
 }
 
 #[test]
-fn an_off_by_one_limit_is_never_proven_for_every_state() {
-    // the 100th todo gets through: no state with 3 entries shows it, so
-    // the answer is a bounded proof, never a proof for every state
+fn an_off_by_one_limit_is_caught_with_100_todos() {
+    // the 101st todo gets through: no state with 3 entries shows it; the
+    // check without a bound finds it, and a replay on 100 real todos
+    // confirms it before it is reported
     let code = plant("t.owner === user) >= 100", "t.owner === user) > 100");
     let Some(all) = verify(&code) else { return };
-    let v = verdict(&all, "Todos.add");
-    assert!(matches!(v, Verdict::Proven { .. }), "{v:?}");
-    assert!(!proven_for_every_state(v), "{v:?}");
+    match verdict(&all, "Todos.add") {
+        Verdict::Counterexample { broken, trace } => {
+            assert!(
+                broken.iter().any(|b| b.contains("TooMany(100)")),
+                "{broken:?}"
+            );
+            assert!(
+                trace.iter().any(|t| t.contains("(100 entries)")),
+                "{trace:?}"
+            );
+            assert!(
+                trace.iter().any(|t| t.contains("`$.count(..)` gives 100")),
+                "{trace:?}"
+            );
+        }
+        other => panic!("expected a counterexample, got {other:?}"),
+    }
 }
 
 #[test]
-fn counting_the_wrong_todos_is_never_proven_for_every_state() {
+fn counting_the_wrong_todos_is_caught_with_100_todos() {
+    // 100 finished todos: the code counts none of them
     let code = plant("t.owner === user) >= 100", "t.done === false) >= 100");
     let Some(all) = verify(&code) else { return };
-    let v = verdict(&all, "Todos.add");
-    assert!(!proven_for_every_state(v), "{v:?}");
+    match verdict(&all, "Todos.add") {
+        Verdict::Counterexample { trace, .. } => {
+            assert!(
+                trace.iter().any(|t| t.contains("(100 entries)")),
+                "{trace:?}"
+            );
+        }
+        other => panic!("expected a counterexample, got {other:?}"),
+    }
 }
 
 #[test]

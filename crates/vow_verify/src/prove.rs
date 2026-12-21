@@ -207,6 +207,20 @@ fn kebab(s: &str) -> String {
     out
 }
 
+/// How a path is encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// Collections of up to the bound: exact, with real examples.
+    Bounded,
+    /// Collections of every size: only proofs count.
+    Unbounded,
+    /// Map states of exactly this size, exact: a replay.
+    Pinned(usize),
+}
+
+/// The biggest state a replay builds.
+const MAX_REPLAY: usize = 300;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Alias {
     Runtime,
@@ -243,6 +257,9 @@ struct PathResult {
     reach_script: (String, String),
     counts: bool,
     approx: Vec<String>,
+    /// Counts made outside quantifiers (without a bound), whose values
+    /// say how big a state an example needs.
+    ground_counts: Vec<Sx>,
     what: String,
 }
 
@@ -265,7 +282,7 @@ impl Verifier<'_> {
         let mut todo: Vec<Vec<bool>> = vec![Vec::new()];
         let mut paths = Vec::new();
         while let Some(prefix) = todo.pop() {
-            let r = match self.path(&prefix, false) {
+            let r = match self.path(&prefix, Pass::Bounded) {
                 Ok(r) => r,
                 Err(d) => return Ok(Err(d)),
             };
@@ -287,13 +304,29 @@ impl Verifier<'_> {
         for r in &paths {
             // for every size first; the bounded check then looks for a
             // counterexample, or a proof up to the bound
+            let mut size = None;
             if self.opts.unbounded
-                && let Ok(u) = self.path(&r.taken, true)
-                && prove_unbounded(solver, &u)?
+                && let Ok(u) = self.path(&r.taken, Pass::Unbounded)
             {
-                continue;
+                match prove_unbounded(solver, &u)? {
+                    None => continue,
+                    Some(n) => size = n,
+                }
             }
-            match solve(solver, r)? {
+            let answer = solve(solver, r)?;
+            // the example without a bound may need a bigger state than
+            // the bounded check has: replay the path, exactly, on one
+            // that big; only a confirmed example is reported
+            if matches!(answer, Answer::Holds | Answer::Unreachable)
+                && let Some(n) = size
+                && n > self.opts.bound
+                && n <= MAX_REPLAY
+                && let Ok(big) = self.path(&r.taken, Pass::Pinned(n))
+                && let Some(Answer::Breaks { broken, trace }) = replay(solver, &big)?
+            {
+                return Ok(Ok(Verdict::Counterexample { broken, trace }));
+            }
+            match answer {
                 Answer::Holds => bounded.push(r.what.clone()),
                 Answer::Unreachable => unexamined.push(r.what.clone()),
                 Answer::Breaks { broken, trace } => {
@@ -314,16 +347,16 @@ impl Verifier<'_> {
     }
 
     /// Run the body along the decisions given (and `true` past them).
-    fn path(&self, decisions: &[bool], unbounded: bool) -> Result<PathResult, Vec<Diagnostic>> {
+    fn path(&self, decisions: &[bool], pass: Pass) -> Result<PathResult, Vec<Diagnostic>> {
         let p = self.p;
         let DefKind::Action(act) = &p.def(self.def).kind else {
             unreachable!()
         };
         let m = self.def.module;
-        let mut e = if unbounded {
-            Enc::new_unbounded(p)
-        } else {
-            Enc::new(p, self.opts.bound)
+        let mut e = match pass {
+            Pass::Bounded => Enc::new(p, self.opts.bound),
+            Pass::Unbounded => Enc::new_unbounded(p),
+            Pass::Pinned(n) => Enc::new_pinned(p, n),
         };
         e.acting = Some(m);
         let mut env = Env::new(m, StateView::Before);
@@ -618,6 +651,7 @@ impl Verifier<'_> {
             reach_script: reach,
             counts: run.e.counts,
             approx,
+            ground_counts: run.e.ground_counts().to_vec(),
             what,
         })
     }
@@ -1486,7 +1520,7 @@ impl<'a> Run<'_, 'a> {
                 };
                 V::T(app("select", vec![cur, k]), opt)
             }
-            "entries" if self.e.unbounded => {
+            "entries" if self.e.unbounded && self.e.entries_of(&cur).is_none() => {
                 let ks = self.e.sort(&kt);
                 let k = self.e.bound_var("k");
                 let sel = app("select", vec![cur, k.clone()]);
@@ -1695,7 +1729,13 @@ impl<'a> Run<'_, 'a> {
                 }
             }
             "newId" => {
-                let x = self.e.fresh_value("newId", &Ty::Id);
+                let x = if self.e.pinned.is_some() {
+                    // a replay: one plain new id, which keeps it small
+                    self.fresh += 1;
+                    sx::string(&format!("new{}", self.fresh))
+                } else {
+                    self.e.fresh_value("newId", &Ty::Id)
+                };
                 // trusted: a new id is no key of any state yet
                 let inv = self.e.inv(&Ty::Id, x.clone(), &self.env.clone());
                 self.e.assume(None, inv);
@@ -1756,7 +1796,11 @@ impl<'a> Run<'_, 'a> {
                                 ite(and(vec![it.guard.clone(), p.clone()]), a("1"), a("0"))
                             })
                             .collect();
-                        V::T(sum(terms), Ty::Int)
+                        let n = sum(terms);
+                        if !self.e.in_scope() {
+                            self.show(span, "`$.count(..)` gives".into(), Some(n.clone()));
+                        }
+                        V::T(n, Ty::Int)
                     }
                     "any" => V::T(
                         or(items
@@ -2254,20 +2298,7 @@ fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solv
             ids.join(" ")
         ));
     }
-    extra.push_str("(echo \"--values--\")\n");
-    let mut terms = Vec::new();
-    for (g, _) in &r.goals {
-        terms.push(g.clone());
-    }
-    for s in &r.shows {
-        if let Some(t) = &s.term {
-            terms.push(t.to_string());
-        }
-        for (p, k, v) in &s.entries {
-            terms.extend([p.to_string(), k.to_string(), v.to_string()]);
-        }
-    }
-    extra.push_str(&format!("(get-value ({}))\n", terms.join(" ")));
+    extra.push_str(&value_queries(r));
     // Plain names first, which give readable counterexamples (only a
     // counterexample counts there: the names restrict the search); then
     // the relaxation, whose "holds" is final; then everything in full.
@@ -2326,13 +2357,24 @@ fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solv
 
 /// Whether a path holds for collections of every size. Only "no
 /// example" counts: examples from quantified facts may be partial.
+///
+/// `None` when it holds; otherwise the size of state its example needs,
+/// when there is one: the biggest count in it.
 fn prove_unbounded(
     solver: &vow_solver::Solver,
     r: &PathResult,
-) -> Result<bool, vow_solver::NotFound> {
+) -> Result<Option<Option<usize>>, vow_solver::NotFound> {
     let t0 = std::time::Instant::now();
     let s = solver.with_timeout(solver.timeout().min(std::time::Duration::from_secs(10)));
-    let text = s.run(&r.script_relaxed)?;
+    let mut script = r.script_relaxed.clone();
+    if !r.ground_counts.is_empty() {
+        let ts: Vec<String> = r.ground_counts.iter().map(|t| t.to_string()).collect();
+        script.push_str(&format!(
+            "(echo \"--values--\")\n(get-value ({}))\n",
+            ts.join(" ")
+        ));
+    }
+    let text = s.run(&script)?;
     if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
         let _ = std::fs::write(
             std::env::temp_dir().join(format!(
@@ -2348,10 +2390,66 @@ fn prove_unbounded(
             t0.elapsed()
         );
     }
-    Ok(matches!(
-        vow_solver::parse_answer(&text),
-        vow_solver::Answer::Unsat { .. }
-    ))
+    if let vow_solver::Answer::Unsat { .. } = vow_solver::parse_answer(&text) {
+        return Ok(None);
+    }
+    let size = values_after(&text)
+        .iter()
+        .filter_map(|(_, v)| v.to_string().parse::<usize>().ok())
+        .max();
+    Ok(Some(size))
+}
+
+/// Replay a path on a pinned state: everything is exact there, so an
+/// example is a real counterexample.
+fn replay(
+    solver: &vow_solver::Solver,
+    r: &PathResult,
+) -> Result<Option<Answer>, vow_solver::NotFound> {
+    if !r.approx.is_empty() || !r.lazy.is_empty() {
+        return Ok(None);
+    }
+    let t0 = std::time::Instant::now();
+    let script = format!("{}{}", r.script_relaxed, value_queries(r));
+    let text = solver.run(&script)?;
+    if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
+        let _ = std::fs::write(
+            std::env::temp_dir().join(format!(
+                "vow-verify-{}-replay.smt2",
+                r.what.replace(' ', "_")
+            )),
+            &script,
+        );
+        eprintln!(
+            "{}: replay: {} ({:?})",
+            r.what,
+            text.lines().next().unwrap_or(""),
+            t0.elapsed()
+        );
+    }
+    Ok(match vow_solver::parse_answer(&text) {
+        vow_solver::Answer::Sat => Some(breaks(r, &values_after(&text))),
+        _ => None,
+    })
+}
+
+/// What to print after a check to show a counterexample.
+fn value_queries(r: &PathResult) -> String {
+    let mut extra = String::from("(echo \"--values--\")\n");
+    let mut terms = Vec::new();
+    for (g, _) in &r.goals {
+        terms.push(g.clone());
+    }
+    for s in &r.shows {
+        if let Some(t) = &s.term {
+            terms.push(t.to_string());
+        }
+        for (p, k, v) in &s.entries {
+            terms.extend([p.to_string(), k.to_string(), v.to_string()]);
+        }
+    }
+    extra.push_str(&format!("(get-value ({}))\n", terms.join(" ")));
+    extra
 }
 
 /// The `(get-value ..)` pairs printed after the marker.
@@ -2431,18 +2529,33 @@ fn breaks(r: &PathResult, values: &[(Sx, Sx)]) -> Answer {
             format!("line {}: ", s.line)
         };
         if !s.entries.is_empty() {
-            let shown: Vec<String> = s
+            let mut shown: Vec<String> = s
                 .entries
                 .iter()
-                .filter(|(p, _, _)| lookup(&p.to_string()).as_deref() == Some("true"))
+                .filter(|(p, _, _)| {
+                    p.to_string() == "true" || lookup(&p.to_string()).as_deref() == Some("true")
+                })
                 .map(|(_, k, v)| {
-                    let k = lookup(&k.to_string()).unwrap_or_else(|| "?".into());
+                    let k = lookup(&k.to_string()).unwrap_or_else(|| pretty(k));
                     match lookup(&v.to_string()) {
                         Some(v) if v != "true" => format!("{k}: {v}"),
                         _ => k,
                     }
                 })
                 .collect();
+            // a big state: the first few entries, and how many more
+            if shown.len() > 4 {
+                let more = shown.len() - 3;
+                shown.truncate(3);
+                shown.push(format!("… and {more} more"));
+                trace.push(format!(
+                    "{at}{} ({} entries) {{{}}}",
+                    s.text,
+                    more + 3,
+                    shown.join(", ")
+                ));
+                continue;
+            }
             trace.push(format!("{at}{} {{{}}}", s.text, shown.join(", ")));
             continue;
         }

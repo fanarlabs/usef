@@ -50,6 +50,8 @@ The verifier (`vow verify`) first tries to prove each path for collections of ev
 - `Id` is a free predicate plus its length, which is weaker than the regular expression and keeps it out of quantifiers.
 - `.sum`, `.find`, `.sortedBy`, `.isDistinct` on a list and counting a set built by `map` are loose for now.
 
+`Enc::new_pinned(p, n)` is the verifier's replay: the same encoding, but each map state before is exactly `n` copies of one value under plain keys, listed as its entries, so operations over it are exact sums and conjunctions; the `Id` check is spelled out; and a count over any other collection is marked loose. An example there is a real one.
+
 ## Types
 
 | Vow | SMT |
