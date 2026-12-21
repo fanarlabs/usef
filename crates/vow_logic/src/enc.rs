@@ -71,6 +71,9 @@ pub struct Label {
     pub counts: bool,
 }
 
+mod unbounded;
+use unbounded::{Binder, CountFn, KnownStore, Q};
+
 /// One entry of a bounded map or set: present or not, its key, its value.
 #[derive(Clone, Debug)]
 struct Entry {
@@ -87,6 +90,9 @@ pub(crate) struct Coll {
     ordered: Option<Sx>,
     /// Whether equal elements count once (a set).
     is_set: bool,
+    /// With no bound: the one item stands for every element, through
+    /// this variable.
+    binder: Option<Binder>,
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +179,13 @@ pub struct Enc<'a> {
     /// The Id flag of each string term, so a string checked once is
     /// never checked again.
     id_flags: HashMap<Sx, Sx>,
+    /// Collections have no bound: see `unbounded.rs`.
+    pub unbounded: bool,
+    /// Bound variables in scope, innermost last.
+    scopes: Vec<(Sx, Sx)>,
+    count_fns: Vec<CountFn>,
+    count_keys: HashMap<String, usize>,
+    known_stores: Vec<KnownStore>,
 }
 
 impl<'a> Enc<'a> {
@@ -205,6 +218,11 @@ impl<'a> Enc<'a> {
             dt_order: Vec::new(),
             depth: 0,
             id_flags: HashMap::new(),
+            unbounded: false,
+            scopes: Vec::new(),
+            count_fns: Vec::new(),
+            count_keys: HashMap::new(),
+            known_stores: Vec::new(),
         }
     }
 
@@ -312,6 +330,13 @@ impl<'a> Enc<'a> {
     pub fn fresh_const(&mut self, hint: &str, sort: Sx) -> Sx {
         self.fresh += 1;
         let name = sym(&format!("{hint}!{}", self.fresh));
+        if !self.scopes.is_empty() {
+            // made up for each value of the variables in scope
+            let (vars, sorts): (Vec<Sx>, Vec<Sx>) = self.scopes.iter().cloned().unzip();
+            self.funs
+                .push(app("declare-fun", vec![name.clone(), Sx::L(sorts), sort]));
+            return call(&name, vars);
+        }
         self.consts
             .push(app("declare-const", vec![name.clone(), sort]));
         name
@@ -645,6 +670,9 @@ impl<'a> Enc<'a> {
     }
 
     fn shape(&mut self, name: &str, c: &Sx, ty: &Ty) {
+        if self.unbounded {
+            return;
+        }
         match self.base(ty) {
             Ty::Map(..) | Ty::Set(_) => {
                 self.enumerate(name, c, ty);
@@ -839,6 +867,9 @@ impl<'a> Enc<'a> {
                 self.trusted_lemmas(m);
             }
         }
+        if self.unbounded {
+            self.count_lemmas();
+        }
     }
 
     /// Trusted lemmas are facts about opaque functions: "for every" their
@@ -925,6 +956,22 @@ impl<'a> Enc<'a> {
                     app(">=", vec![len.clone(), int(1)]),
                     app("<=", vec![len, int(128)]),
                 ]);
+                if self.unbounded {
+                    // for proofs: a free predicate is enough, and keeps
+                    // regular expressions out of quantifiers
+                    if let Sx::A(lit) = &x
+                        && let Some(text) = crate::sx::unquote(lit)
+                    {
+                        return if is_id_chars(&text) { tru() } else { fls() };
+                    }
+                    if self.fun_keys.insert("vow.isid".into()) {
+                        self.funs.push(app(
+                            "declare-fun",
+                            vec![a("vow.isid"), Sx::L(vec![a("String")]), a("Bool")],
+                        ));
+                    }
+                    return and(vec![size, app("vow.isid", vec![x])]);
+                }
                 if self.in_quant {
                     return and(vec![size, app("str.in_re", vec![x, id_chars()])]);
                 }
@@ -1066,21 +1113,21 @@ impl<'a> Enc<'a> {
             Ty::List(t) | Ty::Set(t) => {
                 let c = self.coll_of_term(ty, x);
                 let mut out = Vec::new();
-                for it in c.items {
+                for it in c.items.clone() {
                     let i = self.inv(t, it.elem, env);
                     out.push(implies(it.guard, i));
                 }
-                and(out)
+                self.wrap(&c, Q::All, and(out))
             }
             Ty::Map(k, v) => {
                 let c = self.coll_of_term(ty, x);
                 let mut out = Vec::new();
-                for it in c.items {
+                for it in c.items.clone() {
                     let ki = self.inv(k, it.key.clone().unwrap_or(tru()), env);
                     let vi = self.inv(v, it.elem, env);
                     out.push(implies(it.guard, and(vec![ki, vi])));
                 }
-                and(out)
+                self.wrap(&c, Q::All, and(out))
             }
         }
     }
@@ -1513,10 +1560,10 @@ impl<'a> Enc<'a> {
                 let c = self.coll(rhs, env);
                 let items: Vec<Sx> = c
                     .items
-                    .into_iter()
-                    .map(|it| and(vec![it.guard, eq(it.elem, x.clone())]))
+                    .iter()
+                    .map(|it| and(vec![it.guard.clone(), eq(it.elem.clone(), x.clone())]))
                     .collect();
-                or(items)
+                self.wrap(&c, Q::Any, or(items))
             }
         }
     }
@@ -1665,6 +1712,9 @@ impl<'a> Enc<'a> {
 
     /// The elements of a collection term.
     fn coll_of_term(&mut self, ty: &Ty, x: Sx) -> Coll {
+        if self.unbounded {
+            return self.coll_of_term_unbounded(ty, x);
+        }
         match self.base(ty) {
             Ty::List(t) => {
                 self.side(app(
@@ -1683,6 +1733,7 @@ impl<'a> Enc<'a> {
                     items,
                     ordered: Some(x),
                     is_set: false,
+                    binder: None,
                 }
             }
             Ty::Set(_) => {
@@ -1698,6 +1749,7 @@ impl<'a> Enc<'a> {
                         .collect(),
                     ordered: None,
                     is_set: true,
+                    binder: None,
                 }
             }
             Ty::Map(..) => {
@@ -1713,12 +1765,14 @@ impl<'a> Enc<'a> {
                         .collect(),
                     ordered: None,
                     is_set: false,
+                    binder: None,
                 }
             }
             _ => Coll {
                 items: Vec::new(),
                 ordered: None,
                 is_set: false,
+                binder: None,
             },
         }
     }
@@ -1790,6 +1844,7 @@ impl<'a> Enc<'a> {
                         items,
                         ordered: None,
                         is_set: *op == Builtin::SetOf,
+                        binder: None,
                     };
                 }
                 Builtin::ListEmpty | Builtin::SetEmpty | Builtin::MapEmpty => {
@@ -1797,6 +1852,7 @@ impl<'a> Enc<'a> {
                         items: Vec::new(),
                         ordered: None,
                         is_set: *op == Builtin::SetEmpty,
+                        binder: None,
                     };
                 }
                 Builtin::SortedBy | Builtin::Take | Builtin::TakeLast => {
@@ -1952,6 +2008,9 @@ impl<'a> Enc<'a> {
                     return app("seq.len", vec![scalar(self)]);
                 }
                 let c = self.coll(r, env);
+                if c.binder.is_some() {
+                    return self.count_coll(&c, Vec::new(), ty);
+                }
                 let items = if c.is_set {
                     self.distinct_items(&c)
                 } else {
@@ -1968,15 +2027,24 @@ impl<'a> Enc<'a> {
             Builtin::All | Builtin::Any | Builtin::None | Builtin::Count => {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
-                let items = if op == Builtin::Count && c.is_set {
+                let items = if op == Builtin::Count && c.is_set && c.binder.is_none() {
                     self.distinct_items(&c)
                 } else {
-                    c.items
+                    c.items.clone()
                 };
                 let mut out = Vec::new();
                 for it in &items {
                     let p = self.apply(&args[0], it, &recv_ty, env);
                     out.push((it.guard.clone(), p));
+                }
+                if c.binder.is_some() {
+                    let (g, p) = out.pop().expect("one item");
+                    return match op {
+                        Builtin::All => self.wrap(&c, Q::All, implies(g, p)),
+                        Builtin::Any => self.wrap(&c, Q::Any, and(vec![g, p])),
+                        Builtin::None => not(self.wrap(&c, Q::Any, and(vec![g, p]))),
+                        _ => self.count_coll(&c, vec![p], ty),
+                    };
                 }
                 match op {
                     Builtin::All => and(out.into_iter().map(|(g, p)| implies(g, p)).collect()),
@@ -1995,6 +2063,10 @@ impl<'a> Enc<'a> {
             Builtin::Sum => {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
+                if c.binder.is_some() {
+                    self.end(&c);
+                    return self.unknown(ty, "a sum without a bound");
+                }
                 let real = matches!(self.base(ty), Ty::Decimal);
                 let zero = if real { a("0.0") } else { int(0) };
                 let elem_ty = self.elem_ty(&recv_ty);
@@ -2023,6 +2095,10 @@ impl<'a> Enc<'a> {
             Builtin::Find => {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
+                if c.binder.is_some() {
+                    self.end(&c);
+                    return self.unknown(ty, "`.find` without a bound");
+                }
                 let mut out = self.none(ty);
                 for it in c.items.iter().rev() {
                     let p = self.apply(&args[0], it, &recv_ty, env);
@@ -2034,6 +2110,13 @@ impl<'a> Enc<'a> {
             Builtin::IsDistinct => {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
+                if c.binder.is_some() {
+                    self.end(&c);
+                    if c.is_set {
+                        return tru();
+                    }
+                    return self.unknown(ty, "`.isDistinct` without a bound");
+                }
                 if c.is_set {
                     return tru();
                 }
@@ -2084,6 +2167,10 @@ impl<'a> Enc<'a> {
             Builtin::SortedBy => {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
+                if c.binder.is_some() {
+                    self.end(&c);
+                    return self.unknown(ty, "`.sortedBy` without a bound");
+                }
                 self.sorted(c, &args[0], &recv_ty, ty, env)
             }
             Builtin::Take | Builtin::TakeLast => {
@@ -2109,6 +2196,13 @@ impl<'a> Enc<'a> {
 
     /// A collection as a term of its type.
     fn materialize(&mut self, c: Coll, ty: &Ty) -> Sx {
+        if c.binder.is_some() {
+            if let Some(s) = c.ordered.clone() {
+                self.end(&c);
+                return s;
+            }
+            return self.materialize_unbounded(c, ty);
+        }
         if let Some(s) = c.ordered {
             return s;
         }

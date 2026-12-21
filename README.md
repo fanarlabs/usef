@@ -49,13 +49,13 @@ Actions return `{ ok: true, value } | { ok: false, error }` and never throw. Wha
 
 `vow verify <folder> <impl.ts>...` proves that each action's implementation keeps its contract: it fails with the first `fails` line that fires (and changes nothing), it writes only what `changes` allows, and on success every `then` line, every invariant and every rule holds. Each answer is one of three:
 
-- **proven**, for every state with up to 3 entries per collection (`--bound N` to change it);
+- **proven**, for every state. A path the proof for every size can't settle is checked for states with up to 3 entries per collection (`--bound N`), and the answer says which paths that covers;
 - **counterexample**, with the contract line it breaks and a line-by-line trace of the input, the state before, the values along the path and the result;
 - **unknown**, with the reason. Unknown never counts as proven.
 
     cargo run -p vow_cli -- verify tests/projects/todo tests/codegen/todo/impl/todos.ts
 
-It reads a small subset of plain async TypeScript (single request, no loops yet) and assumes that external reads such as `Clock.now()` are stable within one request and that `$.newId()` returns a fresh id. `crates/vow_verify/VERIFY.md` has the method, the subset and the limits.
+All five todo actions are proven for every state, including `TooMany`, which needs 100 todos. It reads a small subset of plain async TypeScript (single request, no loops yet) and assumes that external reads such as `Clock.now()` are stable within one request and that `$.newId()` returns a fresh id. `crates/vow_verify/VERIFY.md` has the method, the subset and the limits.
 
 ## Tests
 

@@ -15,7 +15,9 @@ const USAGE: &str = "usage:
   vow gen ts <folder> <out>   generate TypeScript into the out folder
   vow verify <folder> <impl.ts>...
                               prove an implementation keeps the contracts
-      [--bound N]             the most entries in each collection (default 3)
+      [--bound N]             the most entries per collection when a path
+                              can only be checked up to a size (default 3)
+      [--bounded]             skip the proof for every size
   vow smt <folder> <Module.name> [relaxed|pooled|full]
                               print the solver queries about one declaration
   vow parse <file.vow>        print the syntax tree
@@ -386,10 +388,13 @@ fn gen_ts(path: &str, out: &str) -> ExitCode {
 fn verify(path: &str, rest: &[String]) -> ExitCode {
     use vow_verify::Verdict;
     let mut bound = 3;
+    let mut bounded_only = false;
     let mut files = Vec::new();
     let mut it = rest.iter();
     while let Some(a) = it.next() {
-        if a == "--bound" {
+        if a == "--bounded" {
+            bounded_only = true;
+        } else if a == "--bound" {
             match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) if n > 0 => bound = n,
                 _ => {
@@ -442,7 +447,10 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
             &text,
             &contract,
             &solver,
-            vow_verify::Options { bound },
+            vow_verify::Options {
+                bound,
+                unbounded: !bounded_only,
+            },
         );
         let (reports, diags) = match result {
             Ok(r) => r,
@@ -457,12 +465,23 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
         }
         for r in &reports {
             match &r.verdict {
-                Verdict::Proven { bound, unexamined } => {
+                Verdict::Proven {
+                    bound,
+                    bounded,
+                    unexamined,
+                } => {
                     proven += 1;
-                    println!(
-                        "proven: {} (every state with up to {bound} entries per collection)",
-                        r.name
-                    );
+                    if bounded.is_empty() && unexamined.is_empty() {
+                        println!("proven: {} (every state)", r.name);
+                    } else {
+                        println!(
+                            "proven: {} (every state with up to {bound} entries per collection)",
+                            r.name
+                        );
+                    }
+                    for u in bounded {
+                        println!("  only up to {bound} entries: {u}");
+                    }
                     for u in unexamined {
                         println!("  not reached with up to {bound} entries: {u}");
                     }
