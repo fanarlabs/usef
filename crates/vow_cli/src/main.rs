@@ -13,6 +13,9 @@ const USAGE: &str = "usage:
   vow consistency <folder>    ask Z3 whether the contracts can all hold
       [--bound N]             the most entries in each collection (default 3)
   vow gen ts <folder> <out>   generate TypeScript into the out folder
+  vow verify <folder> <impl.ts>...
+                              prove an implementation keeps the contracts
+      [--bound N]             the most entries in each collection (default 3)
   vow smt <folder> <Module.name> [relaxed|pooled|full]
                               print the solver queries about one declaration
   vow parse <file.vow>        print the syntax tree
@@ -36,6 +39,7 @@ fn main() -> ExitCode {
             }
         },
         [cmd, target, path, out] if cmd == "gen" && target == "ts" => gen_ts(path, out),
+        [cmd, path, rest @ ..] if cmd == "verify" && !rest.is_empty() => verify(path, rest),
         [cmd, path, name] if cmd == "smt" => smt(path, name, "relaxed"),
         [cmd, path, name, mode] if cmd == "smt" => smt(path, name, mode),
         [cmd, paths @ ..] if cmd == "check" && !paths.is_empty() => check(paths),
@@ -376,4 +380,115 @@ fn gen_ts(path: &str, out: &str) -> ExitCode {
     }
     eprintln!("wrote {} file(s) to {out}", files.len());
     ExitCode::SUCCESS
+}
+
+/// Prove each implementation file against the project's contracts.
+fn verify(path: &str, rest: &[String]) -> ExitCode {
+    use vow_verify::Verdict;
+    let mut bound = 3;
+    let mut files = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        if a == "--bound" {
+            match it.next().and_then(|n| n.parse().ok()) {
+                Some(n) if n > 0 => bound = n,
+                _ => {
+                    eprintln!("error: --bound takes a positive number");
+                    return ExitCode::from(2);
+                }
+            }
+        } else {
+            files.push(a.clone());
+        }
+    }
+    let Some((project, checked)) = load_checked(path) else {
+        return ExitCode::FAILURE;
+    };
+    let contract = |file: vow_span::FileId, span: vow_span::Span| {
+        project.files.get(file).slice(span).to_string()
+    };
+    let solver = vow_solver::Solver::z3(std::time::Duration::from_secs(20));
+    if let Err(e) = solver.version() {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
+    let opts = RenderOptions { color: color() };
+    let mut sources = vow_span::SourceMap::new();
+    let (mut proven, mut broken, mut other) = (0, 0, 0);
+    for f in &files {
+        let text = match std::fs::read_to_string(f) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("error: cannot read {f}: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let id = sources.add(SourceFile::new(f.clone(), text.clone()));
+        let (imp, diags) = vow_verify_ts::parse(id, &text);
+        for d in &diags {
+            eprint!("{}", render_in(d, &sources, opts));
+        }
+        let Some(imp) = imp else {
+            other += 1;
+            continue;
+        };
+        if diags.iter().any(|d| d.is_error()) {
+            other += 1;
+            continue;
+        }
+        let result = vow_verify::verify(
+            &checked.program,
+            &imp,
+            &text,
+            &contract,
+            &solver,
+            vow_verify::Options { bound },
+        );
+        let (reports, diags) = match result {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        for d in &diags {
+            eprint!("{}", render_in(d, &sources, opts));
+            other += 1;
+        }
+        for r in &reports {
+            match &r.verdict {
+                Verdict::Proven { bound, unexamined } => {
+                    proven += 1;
+                    println!(
+                        "proven: {} (every state with up to {bound} entries per collection)",
+                        r.name
+                    );
+                    for u in unexamined {
+                        println!("  not reached with up to {bound} entries: {u}");
+                    }
+                }
+                Verdict::Counterexample { broken: b, trace } => {
+                    broken += 1;
+                    println!("counterexample: {}", r.name);
+                    for x in b {
+                        println!("  breaks: {x}");
+                    }
+                    for t in trace {
+                        println!("    {t}");
+                    }
+                }
+                Verdict::Unknown { reason } => {
+                    other += 1;
+                    println!("unknown: {}: {reason}", r.name);
+                }
+                Verdict::Skipped { reason } => println!("skipped: {}: {reason}", r.name),
+            }
+        }
+    }
+    println!("{proven} proven, {broken} with a counterexample, {other} unknown or not verified");
+    if broken > 0 || other > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }

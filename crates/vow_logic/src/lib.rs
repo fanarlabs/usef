@@ -17,9 +17,9 @@
 //! means "no example with up to that many entries in each collection".
 //! See `enc.rs` for the encoding of each operation.
 
-mod enc;
+pub mod enc;
 mod regex;
-mod sx;
+pub mod sx;
 
 use vow_hir::{self as hir, DefId, DefKind, ExprKind, ModuleId, Program, StateView, Ty, TypeBody};
 use vow_span::Span;

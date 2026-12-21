@@ -1,0 +1,2373 @@
+//! Proving an action body against its contract.
+//!
+//! The body runs symbolically, one path at a time: each `if` splits the
+//! run, and a path ends at a `return`. For each path the solver is asked
+//! whether some input and state take that path and break the contract
+//! (or one of the checks the code relies on, such as a cast). No answer
+//! means the path keeps its contract; an answer is a counterexample,
+//! shown as a step-by-step trace.
+//!
+//! What a path must do:
+//!
+//! - returning `err(e)`: some `fails` line fires, `e` is the first one
+//!   that does, and no state changed;
+//! - returning `ok(v)`: no `fails` line fires, state changed only where
+//!   `changes` says, every `then` line holds with the result `v`, and the
+//!   state after has its types and meets its module's rules.
+//!
+//! Collections are bounded as in the logic core, so a proof holds for
+//! every state with up to that many entries in each collection.
+
+use std::collections::HashMap;
+
+use vow_diagnostics::{Code, Diagnostic};
+use vow_hir::{self as hir, DefId, DefKind, ModuleId, Program, StateView, Ty, TypeBody};
+use vow_logic::enc::{Enc, Env, Mode};
+use vow_logic::sx::{self, Sx, a, and, app, eq, ite, not, or, sym};
+use vow_span::{FileId, Span};
+
+use crate::ir::{self, BinOp, ExprKind, Pattern, Prop, StmtKind, UnOp};
+
+/// The code can't be verified as written.
+pub const CANT_VERIFY: Code = Code("I0001");
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// The most entries in each collection.
+    pub bound: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { bound: 3 }
+    }
+}
+
+/// What the verifier found about one operation.
+#[derive(Clone, Debug)]
+pub struct Report {
+    /// `Todos.add`.
+    pub name: String,
+    pub file: FileId,
+    pub span: Span,
+    pub verdict: Verdict,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Every path keeps the contract, for every state with up to `bound`
+    /// entries in each collection. `unexamined` lists branches no such
+    /// state reaches (a bigger one might).
+    Proven {
+        bound: usize,
+        unexamined: Vec<String>,
+    },
+    /// A path breaks the contract: what breaks, and the steps there.
+    Counterexample {
+        broken: Vec<String>,
+        trace: Vec<String>,
+    },
+    /// Neither could be settled.
+    Unknown { reason: String },
+    /// Not checked in this version (queries, for now).
+    Skipped { reason: String },
+}
+
+/// Verify every operation of an implementation.
+pub fn verify(
+    p: &Program,
+    imp: &ir::Impl,
+    source: &str,
+    contract: &dyn Fn(FileId, Span) -> String,
+    solver: &vow_solver::Solver,
+    opts: Options,
+) -> Result<(Vec<Report>, Vec<Diagnostic>), vow_solver::NotFound> {
+    let mut diags = Vec::new();
+    let mut aliases = HashMap::new();
+    for (alias, stem) in &imp.imports {
+        if stem == "runtime" {
+            aliases.insert(alias.clone(), Alias::Runtime);
+        } else if let Some(m) = module_by_file(p, stem) {
+            aliases.insert(alias.clone(), Alias::Module(m));
+        }
+    }
+    let Some(&Alias::Module(m)) = aliases.get(&imp.module) else {
+        diags.push(
+            Diagnostic::error(
+                CANT_VERIFY,
+                format!("`{}` doesn't name a contract module", imp.module),
+            )
+            .in_file(imp.file)
+            .primary(imp.span, "here")
+            .note("import the generated module file: `import * as Todos from \"./gen/todos.js\"`"),
+        );
+        return Ok((Vec::new(), diags));
+    };
+    let mut reports = Vec::new();
+    for method in &imp.methods {
+        let found = p
+            .module(m)
+            .defs
+            .iter()
+            .position(|d| d.name == method.name)
+            .map(|i| DefId {
+                module: m,
+                index: i as u32,
+            });
+        let name = format!("{}.{}", p.module(m).name, method.name);
+        let Some(def) = found else {
+            diags.push(
+                Diagnostic::error(
+                    CANT_VERIFY,
+                    format!("the contract has no operation `{name}`"),
+                )
+                .in_file(imp.file)
+                .primary(method.span, "here"),
+            );
+            continue;
+        };
+        let verdict = match &p.def(def).kind {
+            DefKind::Action(_) => {
+                let v = Verifier {
+                    p,
+                    imp,
+                    source,
+                    contract,
+                    method,
+                    def,
+                    aliases: &aliases,
+                    opts,
+                };
+                match v.run(solver)? {
+                    Ok(v) => v,
+                    Err(mut d) => {
+                        diags.append(&mut d);
+                        continue;
+                    }
+                }
+            }
+            DefKind::Fn(_) => Verdict::Skipped {
+                reason: "queries are checked in a later version".into(),
+            },
+            _ => {
+                diags.push(
+                    Diagnostic::error(
+                        CANT_VERIFY,
+                        format!("`{name}` isn't an action or a function"),
+                    )
+                    .in_file(imp.file)
+                    .primary(method.span, "here"),
+                );
+                continue;
+            }
+        };
+        reports.push(Report {
+            name,
+            file: imp.file,
+            span: method.span,
+            verdict,
+        });
+    }
+    Ok((reports, diags))
+}
+
+/// The contract module a generated file is for: `todos` is `Todos`.
+fn module_by_file(p: &Program, stem: &str) -> Option<ModuleId> {
+    p.modules
+        .iter()
+        .position(|m| {
+            let last = m.path.rsplit('/').next().unwrap_or(&m.path);
+            kebab(last) == stem
+        })
+        .map(|i| ModuleId(i as u32))
+}
+
+fn kebab(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Alias {
+    Runtime,
+    Module(ModuleId),
+}
+
+struct Verifier<'a> {
+    p: &'a Program,
+    imp: &'a ir::Impl,
+    source: &'a str,
+    contract: &'a dyn Fn(FileId, Span) -> String,
+    method: &'a ir::Method,
+    def: DefId,
+    aliases: &'a HashMap<String, Alias>,
+    opts: Options,
+}
+
+/// One path through the body, and what it must keep.
+struct PathResult {
+    /// The branches taken, in order.
+    taken: Vec<bool>,
+    script_pooled: String,
+    script_relaxed: String,
+    script_full: String,
+    /// Each Id flag and its string.
+    lazy: Vec<(Sx, Sx)>,
+    /// The names of the goal flags and what each says.
+    goals: Vec<(String, String)>,
+    /// Terms to show in a trace, with how to show them.
+    shows: Vec<Show>,
+    /// The path condition alone, to tell an unreachable path: with plain
+    /// names (a model shows it is reachable) and relaxed (no model shows
+    /// it isn't).
+    reach_script: (String, String),
+    counts: bool,
+    approx: Vec<String>,
+    what: String,
+}
+
+#[derive(Clone, Debug)]
+struct Show {
+    line: usize,
+    text: String,
+    term: Option<Sx>,
+    /// For a map: its entries (present, key, value), shown as `{k: v}`.
+    entries: Vec<(Sx, Sx, Sx)>,
+}
+
+impl Verifier<'_> {
+    fn run(
+        &self,
+        solver: &vow_solver::Solver,
+    ) -> Result<Result<Verdict, Vec<Diagnostic>>, vow_solver::NotFound> {
+        // every path: run with a prefix of decisions, then try the other
+        // side of each decision past it
+        let mut todo: Vec<Vec<bool>> = vec![Vec::new()];
+        let mut paths = Vec::new();
+        while let Some(prefix) = todo.pop() {
+            let r = match self.path(&prefix) {
+                Ok(r) => r,
+                Err(d) => return Ok(Err(d)),
+            };
+            for i in prefix.len()..r.taken.len() {
+                let mut alt = r.taken[..i].to_vec();
+                alt.push(!r.taken[i]);
+                todo.push(alt);
+            }
+            paths.push(r);
+            if paths.len() > 64 {
+                return Ok(Ok(Verdict::Unknown {
+                    reason: "more than 64 paths".into(),
+                }));
+            }
+        }
+        paths.sort_by(|a, b| a.taken.cmp(&b.taken));
+        let mut unexamined = Vec::new();
+        for r in &paths {
+            match solve(solver, r)? {
+                Answer::Holds => {}
+                Answer::Unreachable => unexamined.push(r.what.clone()),
+                Answer::Breaks { broken, trace } => {
+                    return Ok(Ok(Verdict::Counterexample { broken, trace }));
+                }
+                Answer::Unknown(reason) => {
+                    return Ok(Ok(Verdict::Unknown {
+                        reason: format!("{}: {reason}", r.what),
+                    }));
+                }
+            }
+        }
+        Ok(Ok(Verdict::Proven {
+            bound: self.opts.bound,
+            unexamined,
+        }))
+    }
+
+    /// Run the body along the decisions given (and `true` past them).
+    fn path(&self, decisions: &[bool]) -> Result<PathResult, Vec<Diagnostic>> {
+        let p = self.p;
+        let DefKind::Action(act) = &p.def(self.def).kind else {
+            unreachable!()
+        };
+        let m = self.def.module;
+        let mut e = Enc::new(p, self.opts.bound);
+        e.acting = Some(m);
+        let mut env = Env::new(m, StateView::Before);
+        let name = p.qualified_name(self.def);
+
+        // the module's states, before
+        let states: Vec<DefId> = (0..p.module(m).defs.len())
+            .map(|i| DefId {
+                module: m,
+                index: i as u32,
+            })
+            .filter(|d| matches!(p.def(*d).kind, DefKind::State(_)))
+            .collect();
+        let mut stores = HashMap::new();
+        for s in &states {
+            let t = e.state(*s, StateView::Before);
+            stores.insert(*s, t);
+        }
+
+        let mut run = Run {
+            v: self,
+            e,
+            env: Env::new(m, StateView::Before),
+            vars: Vec::new(),
+            ctx: self.method.params.first().cloned().unwrap_or_default(),
+            decisions: decisions.to_vec(),
+            taken: Vec::new(),
+            path: Vec::new(),
+            goals: Vec::new(),
+            shows: Vec::new(),
+            stores,
+            fresh: 0,
+            diags: Vec::new(),
+        };
+
+        // inputs: the contract's parameters, named as the code names them
+        if self.method.params.len() != act.params.len() + 1 {
+            return Err(vec![run.error(
+                self.method.span,
+                format!("`{name}` takes ctx and {} parameter(s)", act.params.len()),
+            )]);
+        }
+        for (prm, code_name) in act.params.iter().zip(&self.method.params[1..]) {
+            let x = run
+                .e
+                .declare_value(&format!("{name}.{}", prm.name), &prm.ty);
+            let inv = run.e.inv(&prm.ty, x.clone(), &env);
+            let l = run.e.label(self.def, format!("the type of `{}`", prm.name));
+            run.e.assume(Some(l), inv);
+            env.bind(&prm.name, x.clone(), prm.ty.clone());
+            run.vars.push(Var {
+                name: code_name.clone(),
+                val: V::T(x.clone(), prm.ty.clone()),
+                mutable: false,
+            });
+            run.shows.push(Show {
+                line: 0,
+                text: format!("input `{}`", prm.name),
+                term: Some(x),
+                entries: Vec::new(),
+            });
+        }
+        for s in &states {
+            let t = run.stores[s].clone();
+            let entries: Vec<(Sx, Sx, Sx)> = run
+                .e
+                .entries_of(&t)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(p, k, v)| (p, k, v.unwrap_or(a("true"))))
+                .collect();
+            run.shows.push(Show {
+                line: 0,
+                text: format!("state `{}` before", p.def(*s).name),
+                term: if entries.is_empty() { Some(t) } else { None },
+                entries,
+            });
+        }
+        // the contract's locals, `needs` and `on`
+        for l in &act.locals {
+            if l.calls.is_some() {
+                return Err(vec![
+                    run.error(
+                        self.method.span,
+                        "actions that call other modules' actions are checked in a later version"
+                            .into(),
+                    ),
+                ]);
+            }
+            let v = run.e.ex_as(&l.expr, &l.ty, &env);
+            env.bind(&l.name, v, l.ty.clone());
+        }
+        for c in act.needs.iter().flatten() {
+            let x = run.e.ex(c, &env);
+            run.e.assume(None, x);
+        }
+        if let Some(auto) = &act.auto {
+            for c in &auto.on {
+                let x = run.e.ex(c, &env);
+                run.e.assume(None, x);
+            }
+        }
+        run.env = env.clone();
+
+        // the body
+        let flow = run.block(&self.method.body);
+        if !run.diags.is_empty() {
+            return Err(run.diags);
+        }
+        let (ret, ret_span) = match flow {
+            Flow::Return(v, s) => (v, s),
+            Flow::Continue => {
+                return Err(vec![run.error(
+                    self.method.span,
+                    "this path ends without returning `$.ok(...)` or `$.err(...)`".into(),
+                )]);
+            }
+        };
+
+        // what the contract asks of this outcome
+        let fails = act.fails.as_deref().unwrap_or(&[]);
+        let mut fires = Vec::new();
+        for f in fails {
+            let x = run.e.ex(f, &env);
+            let some = run.e.is_some(&f.ty, x.clone());
+            fires.push((some, x, f.ty.clone(), f.span));
+        }
+        let what;
+        match ret {
+            V::Err(err) => {
+                what = format!(
+                    "the path returning an error at line {}",
+                    line_of(self.source, ret_span)
+                );
+                let (eterm, ety) = match *err {
+                    V::T(x, t) => (x, t),
+                    _ => {
+                        return Err(vec![
+                            run.error(ret_span, "`$.err` needs a contract error".into()),
+                        ]);
+                    }
+                };
+                // the first line that fires is this error
+                let mut alts = Vec::new();
+                for (i, (some, x, fty, _)) in fires.iter().enumerate() {
+                    let inner = fty.non_null().clone();
+                    if run.e.base(&inner) != run.e.base(&ety) {
+                        continue;
+                    }
+                    let mut c: Vec<Sx> = fires[..i].iter().map(|f| not(f.0.clone())).collect();
+                    c.push(some.clone());
+                    let val = run.e.val(fty, x.clone());
+                    c.push(eq(val, eterm.clone()));
+                    alts.push(and(c));
+                }
+                let ename = type_name(p, &ety);
+                run.goal(
+                    format!("`{ename}` is the error of the first `fails` line that fires"),
+                    or(alts),
+                );
+                for s in &states {
+                    let now = run.stores[s].clone();
+                    let before = run.e.state(*s, StateView::Before);
+                    run.goal(
+                        format!("a failed action leaves `{}` unchanged", p.def(*s).name),
+                        eq(now, before),
+                    );
+                }
+            }
+            V::Ok(val) => {
+                what = format!(
+                    "the path succeeding at line {}",
+                    line_of(self.source, ret_span)
+                );
+                for (some, _, _, span) in &fires {
+                    let text = self.contract_text(*span);
+                    run.goal(
+                        format!("`fails` line `{text}` doesn't fire"),
+                        not(some.clone()),
+                    );
+                }
+                // the result
+                let mut aenv = env.clone();
+                if let Some(r) = &act.result {
+                    let x = run.term_of(*val, &r.ty, ret_span, "the result");
+                    aenv.bind(&r.name, x, r.ty.clone());
+                }
+                // the frame of `changes`
+                for s in &states {
+                    let now = run.stores[s].clone();
+                    let allowed = run.frame(act, *s, &now, &aenv);
+                    if let Some(x) = allowed {
+                        run.goal(
+                            format!("`{}` changes only where `changes` says", p.def(*s).name),
+                            x,
+                        );
+                    }
+                }
+                // the after state
+                for s in &states {
+                    let now = run.stores[s].clone();
+                    run.e.set_state(*s, StateView::After, now);
+                }
+                aenv.view = StateView::After;
+                for t in act.then.iter().flatten() {
+                    let x = run.e.ex(t, &aenv);
+                    let text = self.contract_text(t.span);
+                    run.goal(format!("`then` line `{text}` holds"), x);
+                }
+                for s in &states {
+                    let now = run.stores[s].clone();
+                    let ty = match &p.def(*s).kind {
+                        DefKind::State(d) => d.ty.clone(),
+                        _ => continue,
+                    };
+                    let inv = run.e.inv(&ty, now, &aenv);
+                    run.goal(
+                        format!("every value in `{}` has its type after", p.def(*s).name),
+                        inv,
+                    );
+                }
+                for d in &p.module(m).defs {
+                    if let DefKind::Rule(r) = &d.kind {
+                        // a rule about later states is kept by the
+                        // automatic actions, not by one action's step
+                        if mentions_eventually(&r.expr) {
+                            continue;
+                        }
+                        let x = run.e.ex(&r.expr, &aenv);
+                        run.goal(format!("rule `{}` holds after", d.name), x);
+                    }
+                }
+            }
+            _ => {
+                return Err(vec![run.error(
+                    ret_span,
+                    "an action returns `$.ok(...)` or `$.err(...)`".into(),
+                )]);
+            }
+        }
+        if !run.diags.is_empty() {
+            return Err(run.diags);
+        }
+
+        // the queries
+        run.e.close();
+        let path_conds = run.path.clone();
+        for c in &path_conds {
+            run.e.assume(None, c.clone());
+        }
+        // relaxed: "unreachable" is then final, and a path it can't rule
+        // out is simply checked
+        let reach = (run.e.script(Mode::Pooled).0, run.e.script(Mode::Relaxed).0);
+        let mut goals = Vec::new();
+        let mut flags = Vec::new();
+        for (i, (text, x)) in run.goals.iter().enumerate() {
+            let g = sym(&format!("goal!{i}"));
+            flags.push(g.clone());
+            goals.push((g.to_string(), text.clone()));
+            let _ = x;
+        }
+        let decl: String = run
+            .goals
+            .iter()
+            .enumerate()
+            .map(|(i, (_, x))| {
+                format!(
+                    "(declare-const {} Bool)\n(assert (= {} {x}))\n",
+                    sym(&format!("goal!{i}")),
+                    sym(&format!("goal!{i}"))
+                )
+            })
+            .collect();
+        let negated = format!("(assert {})\n", not(and(flags)));
+        let finish = |s: String| -> String {
+            // the goals go before the check
+            let at = s.find("(check-sat)").unwrap_or(s.len());
+            format!("{}{decl}{negated}{}", &s[..at], &s[at..])
+        };
+        let (pooled, _) = run.e.script(Mode::Pooled);
+        let (relaxed, _) = run.e.script(Mode::Relaxed);
+        let (full, _) = run.e.script(Mode::Full);
+        let approx: Vec<String> = run.e.approx.iter().cloned().collect();
+        Ok(PathResult {
+            taken: run.taken.clone(),
+            script_pooled: finish(pooled),
+            script_relaxed: finish(relaxed),
+            script_full: finish(full),
+            lazy: run.e.lazy.clone(),
+            goals,
+            shows: run.shows.clone(),
+            reach_script: reach,
+            counts: run.e.counts,
+            approx,
+            what,
+        })
+    }
+
+    fn contract_text(&self, span: Span) -> String {
+        let file = self.p.module(self.def.module).file;
+        let text = (self.contract)(file, span);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+fn line_of(source: &str, span: Span) -> usize {
+    source[..(span.start as usize).min(source.len())]
+        .matches('\n')
+        .count()
+        + 1
+}
+
+fn type_name(p: &Program, t: &Ty) -> String {
+    match t {
+        Ty::Named { def, .. } => p.def(*def).name.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+// ---- running a body
+
+#[derive(Clone, Debug)]
+enum V {
+    T(Sx, Ty),
+    Null,
+    Undef,
+    Ctx,
+    CtxMod(ModuleId),
+    Store(DefId),
+    Ns(Alias),
+    /// A collection as items: guard, key (for entries), element.
+    Items(Vec<Item>, ItemsKind),
+    Lambda(Vec<Pattern>, Box<ir::Expr>),
+    Ok(Box<V>),
+    Err(Box<V>),
+}
+
+#[derive(Clone, Debug)]
+struct Item {
+    guard: Sx,
+    key: Option<Sx>,
+    elem: Sx,
+}
+
+#[derive(Clone, Debug)]
+enum ItemsKind {
+    /// `[key, value]` pairs of a map.
+    Entries(Ty, Ty),
+    /// Elements of a type.
+    Of(Ty),
+}
+
+struct Var {
+    name: String,
+    val: V,
+    mutable: bool,
+}
+
+enum Flow {
+    Continue,
+    Return(V, Span),
+}
+
+struct Run<'v, 'a> {
+    v: &'v Verifier<'a>,
+    e: Enc<'a>,
+    /// The contract's names, for expressions the encoder evaluates.
+    env: Env,
+    vars: Vec<Var>,
+    ctx: String,
+    decisions: Vec<bool>,
+    taken: Vec<bool>,
+    path: Vec<Sx>,
+    goals: Vec<(String, Sx)>,
+    shows: Vec<Show>,
+    /// Each state of the module, as the code has left it so far.
+    stores: HashMap<DefId, Sx>,
+    fresh: usize,
+    diags: Vec<Diagnostic>,
+}
+
+impl<'a> Run<'_, 'a> {
+    fn error(&self, span: Span, msg: String) -> Diagnostic {
+        Diagnostic::error(CANT_VERIFY, msg)
+            .in_file(self.v.imp.file)
+            .primary(span, "here")
+    }
+
+    fn fail(&mut self, span: Span, msg: impl Into<String>) -> V {
+        let d = self.error(span, msg.into());
+        self.diags.push(d);
+        V::Undef
+    }
+
+    fn goal(&mut self, text: String, x: Sx) {
+        self.goals.push((text, x));
+    }
+
+    fn line(&self, span: Span) -> usize {
+        line_of(self.v.source, span)
+    }
+
+    fn show(&mut self, span: Span, text: String, term: Option<Sx>) {
+        let line = self.line(span);
+        self.shows.push(Show {
+            line,
+            text,
+            term,
+            entries: Vec::new(),
+        });
+    }
+
+    fn lookup(&self, name: &str) -> Option<&V> {
+        self.vars
+            .iter()
+            .rev()
+            .find(|v| v.name == name)
+            .map(|v| &v.val)
+    }
+
+    // ---- statements
+
+    fn block(&mut self, stmts: &[ir::Stmt]) -> Flow {
+        let mark = self.vars.len();
+        for s in stmts {
+            if let Flow::Return(v, sp) = self.stmt(s) {
+                self.vars.truncate(mark);
+                return Flow::Return(v, sp);
+            }
+            if !self.diags.is_empty() {
+                break;
+            }
+        }
+        self.vars.truncate(mark);
+        Flow::Continue
+    }
+
+    fn stmt(&mut self, s: &ir::Stmt) -> Flow {
+        match &s.kind {
+            StmtKind::Let {
+                name,
+                ty,
+                value,
+                mutable,
+            } => {
+                let want = ty.as_ref().and_then(|t| self.resolve(t));
+                let v = self.eval(value, want.as_ref(), true);
+                let v = match (&v, &want) {
+                    (V::T(x, t), Some(w)) => {
+                        let x = self.e.coerce(x.clone(), t, w);
+                        V::T(x, w.clone())
+                    }
+                    (V::Null, Some(w)) => {
+                        let n = self.e.none(w);
+                        V::T(n, w.clone())
+                    }
+                    _ => v,
+                };
+                if let V::T(x, _) = &v {
+                    self.show(s.span, format!("`{name}` is"), Some(x.clone()));
+                }
+                self.vars.push(Var {
+                    name: name.clone(),
+                    val: v,
+                    mutable: *mutable,
+                });
+                Flow::Continue
+            }
+            StmtKind::Assign { name, value } => {
+                let Some(i) = self.vars.iter().rposition(|v| &v.name == name) else {
+                    self.fail(s.span, format!("`{name}` isn't declared here"));
+                    return Flow::Continue;
+                };
+                if !self.vars[i].mutable {
+                    self.fail(s.span, format!("`{name}` is a const"));
+                    return Flow::Continue;
+                }
+                let want = match &self.vars[i].val {
+                    V::T(_, t) => Some(t.clone()),
+                    _ => None,
+                };
+                let v = self.eval(value, want.as_ref(), true);
+                let v = match (v, &want) {
+                    (V::T(x, t), Some(w)) => V::T(self.e.coerce(x, &t, w), w.clone()),
+                    (V::Null, Some(w)) => V::T(self.e.none(w), w.clone()),
+                    (v, _) => v,
+                };
+                if let V::T(x, _) = &v {
+                    self.show(s.span, format!("`{name}` becomes"), Some(x.clone()));
+                }
+                self.vars[i].val = v;
+                Flow::Continue
+            }
+            StmtKind::If { cond, then, els } => {
+                let c = self.eval(cond, Some(&Ty::Bool), false);
+                let c = match c {
+                    V::T(x, t) if matches!(self.e.base(&t), Ty::Bool) => x,
+                    V::Undef => return Flow::Continue,
+                    _ => {
+                        self.fail(cond.span, "a condition must be a boolean (compare with `=== null` instead of testing a value)");
+                        return Flow::Continue;
+                    }
+                };
+                let i = self.taken.len();
+                let go = self.decisions.get(i).copied().unwrap_or(true);
+                self.taken.push(go);
+                let text = self.v.source[cond.span.range()].to_string();
+                self.show(s.span, format!("`{text}` is {go}"), None);
+                self.path.push(if go { c } else { not(c) });
+                if go {
+                    self.block(then)
+                } else {
+                    self.block(els)
+                }
+            }
+            StmtKind::Return(x) => {
+                let v = self.eval(x, None, true);
+                match &v {
+                    V::Ok(inner) => {
+                        let t = match &**inner {
+                            V::T(x, _) => Some(x.clone()),
+                            _ => None,
+                        };
+                        self.show(s.span, "returns ok".into(), t);
+                    }
+                    V::Err(inner) => {
+                        let t = match &**inner {
+                            V::T(x, _) => Some(x.clone()),
+                            _ => None,
+                        };
+                        self.show(s.span, "returns the error".into(), t);
+                    }
+                    _ => {}
+                }
+                Flow::Return(v, s.span)
+            }
+            StmtKind::Expr(x) => {
+                let _ = self.eval(x, None, true);
+                Flow::Continue
+            }
+        }
+    }
+
+    // ---- types as written
+
+    fn resolve(&mut self, t: &ir::TypeRef) -> Option<Ty> {
+        let base = match t.path.as_slice() {
+            [ns, name] => match self.v.aliases.get(ns) {
+                Some(Alias::Module(m)) => {
+                    let i = self
+                        .v
+                        .p
+                        .module(*m)
+                        .defs
+                        .iter()
+                        .position(|d| &d.name == name);
+                    i.map(|i| Ty::Named {
+                        def: DefId {
+                            module: *m,
+                            index: i as u32,
+                        },
+                        args: Vec::new(),
+                    })
+                }
+                Some(Alias::Runtime) => match name.as_str() {
+                    "Id" => Some(Ty::Id),
+                    "Time" => Some(Ty::Time),
+                    "Duration" => Some(Ty::Duration),
+                    _ => None,
+                },
+                None => None,
+            },
+            [n] => match n.as_str() {
+                "string" => Some(Ty::String),
+                "boolean" => Some(Ty::Bool),
+                "number" | "bigint" => Some(Ty::Int),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(base) = base else {
+            let text = self.v.source[t.span.range()].to_string();
+            self.fail(
+                t.span,
+                format!("the verifier doesn't know the type `{text}`"),
+            );
+            return None;
+        };
+        Some(if t.nullable {
+            Ty::Optional(Box::new(base))
+        } else {
+            base
+        })
+    }
+
+    // ---- values into contract terms
+
+    /// A value as a term of type `want`, with a check where the code's
+    /// type promises less than `want` needs.
+    fn term_of(&mut self, v: V, want: &Ty, span: Span, what: &str) -> Sx {
+        match v {
+            V::T(x, t) => self.e.coerce(x, &t, want),
+            V::Null => {
+                if matches!(self.e.base(want), Ty::Optional(_)) {
+                    self.e.none(want)
+                } else {
+                    self.fail(span, format!("{what} can't be null"));
+                    a("false")
+                }
+            }
+            V::Undef if !self.diags.is_empty() => a("false"),
+            _ => {
+                self.fail(span, format!("{what} isn't a contract value"));
+                a("false")
+            }
+        }
+    }
+
+    /// Bind values for an expression the encoder evaluates.
+    fn bind(&mut self, x: Sx, ty: &Ty) -> hir::Expr {
+        self.fresh += 1;
+        let name = format!("%v{}", self.fresh);
+        self.env.bind(&name, x, ty.clone());
+        hir::Expr {
+            kind: hir::ExprKind::Var(name),
+            ty: ty.clone(),
+            span: Span::at(0),
+        }
+    }
+
+    // ---- expressions
+
+    fn eval(&mut self, x: &ir::Expr, want: Option<&Ty>, effects: bool) -> V {
+        let span = x.span;
+        match &x.kind {
+            ExprKind::Null => V::Null,
+            ExprKind::Undefined => V::Undef,
+            ExprKind::Bool(b) => V::T(a(if *b { "true" } else { "false" }), Ty::Bool),
+            ExprKind::Number(n) | ExprKind::BigInt(n) => {
+                let t = match want {
+                    Some(w) if matches!(self.e.base(w), Ty::Int) => w.clone(),
+                    _ => Ty::Int,
+                };
+                let lit = if let Some(rest) = n.strip_prefix('-') {
+                    app("-", vec![a(rest)])
+                } else {
+                    a(n.clone())
+                };
+                V::T(lit, t)
+            }
+            ExprKind::String(s) => V::T(sx::string(s), Ty::String),
+            ExprKind::Var(n) => {
+                if n == &self.ctx {
+                    return V::Ctx;
+                }
+                if let Some(v) = self.lookup(n) {
+                    return v.clone();
+                }
+                if let Some(al) = self.v.aliases.get(n) {
+                    return V::Ns(*al);
+                }
+                self.fail(span, format!("`{n}` isn't known here"))
+            }
+            ExprKind::Field {
+                expr,
+                name,
+                optional,
+            } => {
+                let base = self.eval(expr, None, effects);
+                self.field(base, name, *optional, span)
+            }
+            ExprKind::Index { .. } => self.fail(span, "indexing (`a[i]`)"),
+            ExprKind::Unary { op, expr } => {
+                let v = self.eval(expr, None, effects);
+                match (op, v) {
+                    (UnOp::Not, V::T(x, t)) if matches!(self.e.base(&t), Ty::Bool) => {
+                        V::T(not(x), Ty::Bool)
+                    }
+                    (UnOp::Neg, V::T(x, t)) if is_num(&self.e.base(&t)) => {
+                        V::T(app("-", vec![x]), Ty::Int)
+                    }
+                    _ => self.fail(span, "this operator works on booleans and numbers"),
+                }
+            }
+            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, want, effects, span),
+            ExprKind::Cond { cond, then, els } => {
+                let c = self.eval(cond, Some(&Ty::Bool), false);
+                let t = self.eval(then, want, false);
+                let f = self.eval(els, want, false);
+                let V::T(c, _) = c else {
+                    return self.fail(span, "a condition must be a boolean");
+                };
+                let ty = match (&t, &f, want) {
+                    (_, _, Some(w)) => w.clone(),
+                    (V::T(_, ty), _, _) => ty.clone(),
+                    (_, V::T(_, ty), _) => ty.clone(),
+                    _ => return self.fail(span, "`?:` needs typed values"),
+                };
+                let tt = self.term_of(t, &ty, span, "a branch");
+                let ff = self.term_of(f, &ty, span, "a branch");
+                V::T(ite(c, tt, ff), ty)
+            }
+            ExprKind::Call { callee, args, .. } => self.call(callee, args, want, effects, span),
+            ExprKind::Await(inner) => self.eval(inner, want, effects),
+            ExprKind::Object(props) => self.object(props, want, span),
+            ExprKind::Array(_) => self.fail(span, "array literals"),
+            ExprKind::Arrow { params, body } => V::Lambda(params.clone(), body.clone()),
+            ExprKind::As { expr, ty } => {
+                let Some(target) = self.resolve(ty) else {
+                    return V::Undef;
+                };
+                let v = self.eval(expr, Some(&target), effects);
+                match v {
+                    V::T(x, from) => {
+                        let x = self.e.coerce(x, &from, &target);
+                        if self.e.base(&from) != from || from != target {
+                            // the cast promises the target's facts
+                            let inv = self.e.inv(&target, x.clone(), &self.env.clone());
+                            let text = self.v.source[span.range()].to_string();
+                            let line = self.line(span);
+                            self.goal(format!("the cast `{text}` at line {line} holds"), inv);
+                        }
+                        V::T(x, target)
+                    }
+                    other => other,
+                }
+            }
+            ExprKind::NonNull(inner) => {
+                let v = self.eval(inner, None, effects);
+                self.unwrap(v, span)
+            }
+        }
+    }
+
+    /// The value inside an optional, which must not be null here.
+    fn unwrap(&mut self, v: V, span: Span) -> V {
+        match v {
+            V::T(x, t) if matches!(self.e.base(&t), Ty::Optional(_)) => {
+                let some = self.e.is_some(&t, x.clone());
+                let line = self.line(span);
+                self.goal(format!("the value at line {line} isn't null"), some);
+                let inner = t.non_null().clone();
+                let inner = match self.e.base(&t) {
+                    Ty::Optional(i) if matches!(inner, Ty::Optional(_)) => *i,
+                    _ => inner,
+                };
+                let val = self.e.val(&t, x);
+                V::T(val, inner)
+            }
+            other => other,
+        }
+    }
+
+    fn field(&mut self, base: V, name: &str, optional: bool, span: Span) -> V {
+        match base {
+            V::Ctx => {
+                let m = self
+                    .v
+                    .p
+                    .modules
+                    .iter()
+                    .position(|m| m.name == name)
+                    .map(|i| ModuleId(i as u32));
+                match m {
+                    Some(m) => V::CtxMod(m),
+                    None => self.fail(span, format!("`ctx` has no module `{name}`")),
+                }
+            }
+            V::CtxMod(m) if m == self.v.def.module => {
+                let d = self
+                    .v
+                    .p
+                    .module(m)
+                    .defs
+                    .iter()
+                    .position(|d| d.name == name && matches!(d.kind, DefKind::State(_)));
+                match d {
+                    Some(i) => V::Store(DefId {
+                        module: m,
+                        index: i as u32,
+                    }),
+                    None => self.fail(span, format!("the store has no state `{name}`")),
+                }
+            }
+            V::Items(items, _) if name == "length" => {
+                let sum = count(&items, |_| a("true"));
+                self.e.counts = true;
+                V::T(sum, Ty::Int)
+            }
+            V::T(x, t) => {
+                let b = self.e.base(&t);
+                if let Ty::Optional(inner) = &b {
+                    let inner = (**inner).clone();
+                    if optional {
+                        let some = self.e.is_some(&t, x.clone());
+                        let val = self.e.val(&t, x);
+                        let Some((sel, fty)) = self.select(&inner, val, name, span) else {
+                            return V::Undef;
+                        };
+                        let fopt = match self.e.base(&fty) {
+                            Ty::Optional(_) => fty.clone(),
+                            _ => Ty::Optional(Box::new(fty.clone())),
+                        };
+                        let sel = self.e.coerce(sel, &fty, &fopt);
+                        let none = self.e.none(&fopt);
+                        return V::T(ite(some, sel, none), fopt);
+                    }
+                    let V::T(val, inner) = self.unwrap(V::T(x, t), span) else {
+                        return V::Undef;
+                    };
+                    return match self.select(&inner, val, name, span) {
+                        Some((s, ft)) => V::T(s, ft),
+                        None => V::Undef,
+                    };
+                }
+                if name == "length" && matches!(b, Ty::String | Ty::Id) {
+                    return self.fail(
+                        span,
+                        "`.length` counts UTF-16 units, and the contract counts code points: use `$.len(s)`",
+                    );
+                }
+                match self.select(&t, x, name, span) {
+                    Some((s, ft)) => V::T(s, ft),
+                    None => V::Undef,
+                }
+            }
+            _ => self.fail(
+                span,
+                format!("`.{name}` isn't something the verifier reads here"),
+            ),
+        }
+    }
+
+    fn select(&mut self, ty: &Ty, x: Sx, name: &str, span: Span) -> Option<(Sx, Ty)> {
+        let fty = field_ty(self.v.p, &self.e.base(ty), name);
+        let Some(fty) = fty else {
+            self.fail(span, format!("no field `{name}` here"));
+            return None;
+        };
+        let s = self.e.field_of(ty, x, name)?;
+        Some((s, fty))
+    }
+
+    fn binary(
+        &mut self,
+        op: BinOp,
+        lhs: &ir::Expr,
+        rhs: &ir::Expr,
+        want: Option<&Ty>,
+        effects: bool,
+        span: Span,
+    ) -> V {
+        let _ = effects;
+        match op {
+            BinOp::And | BinOp::Or => {
+                let l = self.eval(lhs, Some(&Ty::Bool), false);
+                let r = self.eval(rhs, Some(&Ty::Bool), false);
+                match (l, r) {
+                    (V::T(l, lt), V::T(r, rt))
+                        if matches!(self.e.base(&lt), Ty::Bool)
+                            && matches!(self.e.base(&rt), Ty::Bool) =>
+                    {
+                        let x = if op == BinOp::And {
+                            and(vec![l, r])
+                        } else {
+                            or(vec![l, r])
+                        };
+                        V::T(x, Ty::Bool)
+                    }
+                    _ => self.fail(span, "`&&` and `||` work on booleans here"),
+                }
+            }
+            BinOp::Coalesce => {
+                let l = self.eval(lhs, None, false);
+                match l {
+                    V::Null => self.eval(rhs, want, false),
+                    V::T(x, t) if matches!(self.e.base(&t), Ty::Optional(_)) => {
+                        let inner = match self.e.base(&t) {
+                            Ty::Optional(i) => *i,
+                            _ => unreachable!(),
+                        };
+                        let inner = match t.non_null() {
+                            Ty::Optional(_) => inner,
+                            other => other.clone(),
+                        };
+                        let r = self.eval(rhs, Some(&inner), false);
+                        let some = self.e.is_some(&t, x.clone());
+                        let val = self.e.val(&t, x);
+                        let (rx, rt) = match r {
+                            V::T(rx, rt) => (rx, rt),
+                            V::Null => {
+                                let n = self.e.none(&t);
+                                return V::T(ite(some, self.e.some(&t, val), n), t);
+                            }
+                            _ => return self.fail(span, "`??` needs a value on the right"),
+                        };
+                        if matches!(self.e.base(&rt), Ty::Optional(_)) {
+                            let s = self.e.some(&t, val);
+                            let rx = self.e.coerce(rx, &rt, &t);
+                            V::T(ite(some, s, rx), t)
+                        } else {
+                            let rx = self.e.coerce(rx, &rt, &inner);
+                            V::T(ite(some, val, rx), inner)
+                        }
+                    }
+                    other => other,
+                }
+            }
+            BinOp::Eq | BinOp::Ne => {
+                let l = self.eval(lhs, None, false);
+                let r = self.eval(rhs, None, false);
+                let x = match (l, r) {
+                    (V::Null, V::T(x, t)) | (V::T(x, t), V::Null) => {
+                        if matches!(self.e.base(&t), Ty::Optional(_)) {
+                            not(self.e.is_some(&t, x))
+                        } else {
+                            a("false")
+                        }
+                    }
+                    (V::T(l, lt), V::T(r, rt)) => {
+                        for t in [&lt, &rt] {
+                            if !primitive(&self.e.base(t.non_null())) {
+                                return self.fail(
+                                    span,
+                                    "`===` compares objects by identity: compare fields, or use `$.equal`",
+                                );
+                            }
+                        }
+                        let lo = matches!(self.e.base(&lt), Ty::Optional(_));
+                        let ro = matches!(self.e.base(&rt), Ty::Optional(_));
+                        if lo || ro {
+                            let target = if lo { lt.clone() } else { rt.clone() };
+                            let l = self.e.coerce(l, &lt, &target);
+                            let r = self.e.coerce(r, &rt, &target);
+                            eq(l, r)
+                        } else {
+                            eq(l, r)
+                        }
+                    }
+                    _ => return self.fail(span, "`===` needs two values"),
+                };
+                V::T(if op == BinOp::Eq { x } else { not(x) }, Ty::Bool)
+            }
+            BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul => {
+                let l = self.eval(lhs, None, false);
+                let lt = match &l {
+                    V::T(_, t) => Some(t.clone()),
+                    _ => None,
+                };
+                let r = self.eval(rhs, lt.as_ref(), false);
+                let (V::T(l, lt), V::T(r, rt)) = (l, r) else {
+                    return self.fail(span, "this operator needs two values");
+                };
+                let (lb, rb) = (self.e.base(&lt), self.e.base(&rt));
+                if op == BinOp::Add && matches!(lb, Ty::String) && matches!(rb, Ty::String) {
+                    return V::T(app("str.++", vec![l, r]), Ty::String);
+                }
+                if !is_num(&lb) || !is_num(&rb) {
+                    return self.fail(
+                        span,
+                        "this operator works on whole numbers here (compare text with `$.cmpStr`)",
+                    );
+                }
+                let o = match op {
+                    BinOp::Lt => "<",
+                    BinOp::Le => "<=",
+                    BinOp::Gt => ">",
+                    BinOp::Ge => ">=",
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    _ => "*",
+                };
+                let x = app(o, vec![l, r]);
+                match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                        // Time + Duration is a Time, and so on: keep the
+                        // left side's type only when it is a plain number
+                        V::T(x, Ty::Int)
+                    }
+                    _ => V::T(x, Ty::Bool),
+                }
+            }
+            BinOp::Div => self.fail(
+                span,
+                "division (its rounding differs between number and bigint)",
+            ),
+        }
+    }
+
+    fn object(&mut self, props: &[Prop], want: Option<&Ty>, span: Span) -> V {
+        let Some(want) = want.cloned() else {
+            return self.fail(
+                span,
+                "an object literal needs its type: write `const x: Mod.Type = { ... }`",
+            );
+        };
+        let Ty::Named { def, args } = self.e.base(&want) else {
+            return self.fail(span, "an object literal must build a contract record");
+        };
+        let fields: Vec<(String, Ty)> = match &self.v.p.def(def).kind {
+            DefKind::Type(t) => match &t.body {
+                TypeBody::Record { fields, .. } => fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.ty.subst(&args)))
+                    .collect(),
+                _ => return self.fail(span, "an object literal must build a contract record"),
+            },
+            _ => return self.fail(span, "an object literal must build a contract record"),
+        };
+        let mut vals: HashMap<String, Sx> = HashMap::new();
+        for p in props {
+            match p {
+                Prop::Spread(x) => {
+                    let v = self.eval(x, Some(&want), false);
+                    let v = self.unwrap(v, x.span);
+                    let V::T(term, t) = v else {
+                        self.fail(x.span, "a spread needs a record");
+                        continue;
+                    };
+                    for (f, ft) in &fields {
+                        if let Some((s, st)) = self.select(&t, term.clone(), f, x.span) {
+                            let s = self.e.coerce(s, &st, ft);
+                            vals.insert(f.clone(), s);
+                        }
+                    }
+                }
+                Prop::Field { name, value } => {
+                    let Some((_, ft)) = fields.iter().find(|(f, _)| f == name).cloned() else {
+                        self.fail(
+                            value.span,
+                            format!("`{}` has no field `{name}`", type_name(self.v.p, &want)),
+                        );
+                        continue;
+                    };
+                    let v = self.eval(value, Some(&ft), false);
+                    let x = self.term_of(v, &ft, value.span, &format!("field `{name}`"));
+                    vals.insert(name.clone(), x);
+                }
+            }
+        }
+        let mut args_e = Vec::new();
+        for (f, ft) in &fields {
+            let Some(x) = vals.get(f).cloned() else {
+                return self.fail(span, format!("field `{f}` is missing"));
+            };
+            args_e.push(self.bind(x, ft));
+        }
+        let ty = Ty::Named {
+            def,
+            args: args.clone(),
+        };
+        let c = hir::Expr {
+            kind: hir::ExprKind::Construct {
+                def,
+                variant: None,
+                args: args_e,
+            },
+            ty: ty.clone(),
+            span: Span::at(0),
+        };
+        let env = self.env.clone();
+        let x = self.e.ex(&c, &env);
+        // an interface doesn't check the record's rules: the code must
+        let inv = self.e.inv(&ty, x.clone(), &env);
+        let line = self.line(span);
+        self.goal(
+            format!(
+                "the `{}` built at line {line} meets its type's facts and rules",
+                type_name(self.v.p, &ty)
+            ),
+            inv,
+        );
+        V::T(x, ty)
+    }
+
+    fn call(
+        &mut self,
+        callee: &ir::Expr,
+        args: &[ir::Expr],
+        want: Option<&Ty>,
+        effects: bool,
+        span: Span,
+    ) -> V {
+        let ExprKind::Field { expr, name, .. } = &callee.kind else {
+            return self.fail(
+                span,
+                "calls other than `ctx.X.f(..)`, `$.f(..)` and `Module.f(..)`",
+            );
+        };
+        let recv = self.eval(expr, None, effects);
+        match recv {
+            V::Store(s) => self.store_op(s, name, args, effects, span),
+            V::CtxMod(m) => self.contract_fn(m, name, args, span, true),
+            V::Ns(Alias::Module(m)) => self.contract_fn(m, name, args, span, false),
+            V::Ns(Alias::Runtime) => self.runtime(name, args, want, span),
+            V::Items(items, kind) => self.items_method(items, kind, name, args, span),
+            _ => self.fail(
+                span,
+                format!("the verifier doesn't read the call `.{name}(..)` here"),
+            ),
+        }
+    }
+
+    fn store_op(&mut self, s: DefId, op: &str, args: &[ir::Expr], effects: bool, span: Span) -> V {
+        let ty = match &self.v.p.def(s).kind {
+            DefKind::State(d) => d.ty.clone(),
+            _ => Ty::Error,
+        };
+        let sname = self.v.p.def(s).name.clone();
+        let cur = self.stores[&s].clone();
+        let Ty::Map(kt, vt) = self.e.base(&ty) else {
+            return self.fail(span, "only map states are read in this version");
+        };
+        let opt = Ty::Optional(vt.clone());
+        let key = |r: &mut Self| -> Option<Sx> {
+            let a0 = args.first()?;
+            let v = r.eval(a0, Some(&kt), false);
+            Some(r.term_of(v, &kt, a0.span, "the key"))
+        };
+        match op {
+            "get" => {
+                let Some(k) = key(self) else {
+                    return self.fail(span, "`get` takes a key");
+                };
+                V::T(app("select", vec![cur, k]), opt)
+            }
+            "entries" => {
+                let es = self.e.entries_of(&cur).unwrap_or_default();
+                let items = es
+                    .into_iter()
+                    .map(|(present, key, val)| Item {
+                        guard: present,
+                        key: Some(key),
+                        elem: val.unwrap_or(a("true")),
+                    })
+                    .collect();
+                V::Items(items, ItemsKind::Entries(*kt, *vt))
+            }
+            "put" | "remove" => {
+                if !effects {
+                    return self.fail(
+                        span,
+                        "a write must be its own statement: `await store.put(..)`",
+                    );
+                }
+                let Some(k) = key(self) else {
+                    return self.fail(span, format!("`{op}` takes a key"));
+                };
+                let new = if op == "put" {
+                    let Some(a1) = args.get(1) else {
+                        return self.fail(span, "`put` takes a key and a value");
+                    };
+                    let v = self.eval(a1, Some(&vt), false);
+                    let x = self.term_of(v, &vt, a1.span, "the value");
+                    self.e.some(&opt, x)
+                } else {
+                    self.e.none(&opt)
+                };
+                let after = app("store", vec![cur.clone(), k.clone(), new.clone()]);
+                // a named map, so its entries can be listed
+                let sort = self.e.sort(&ty);
+                let named = self
+                    .e
+                    .fresh_const(&format!("{sname}@line{}", self.line(span)), sort);
+                self.e.assume(None, eq(named.clone(), after));
+                let old = self.e.entries_of(&cur).unwrap_or_default();
+                let mut entries: Vec<(Sx, Sx, Option<Sx>)> = old
+                    .into_iter()
+                    .map(|(present, key, val)| {
+                        (
+                            and(vec![present, not(eq(key.clone(), k.clone()))]),
+                            key,
+                            val,
+                        )
+                    })
+                    .collect();
+                if op == "put" {
+                    let v = self.e.val(&opt, new);
+                    entries.push((a("true"), k.clone(), Some(v)));
+                }
+                self.e.register_entries(named.clone(), entries);
+                self.stores.insert(s, named.clone());
+                let text = if op == "put" {
+                    format!("`{sname}` gets an entry")
+                } else {
+                    format!("`{sname}` loses the entry")
+                };
+                self.show(span, text, Some(k));
+                V::Undef
+            }
+            _ => self.fail(
+                span,
+                format!("a map store has get, put, remove and entries, not `{op}`"),
+            ),
+        }
+    }
+
+    /// A contract function, through `ctx` (one that reads state) or the
+    /// module's file (a pure one), or an error's constructor.
+    fn contract_fn(
+        &mut self,
+        m: ModuleId,
+        name: &str,
+        args: &[ir::Expr],
+        span: Span,
+        via_ctx: bool,
+    ) -> V {
+        let p = self.v.p;
+        let Some(i) = p.module(m).defs.iter().position(|d| d.name == name) else {
+            return self.fail(span, format!("`{}` has no `{name}`", p.module(m).name));
+        };
+        let def = DefId {
+            module: m,
+            index: i as u32,
+        };
+        match &p.def(def).kind {
+            DefKind::Error(e) if !via_ctx => {
+                let fields: Vec<Ty> = e.fields.iter().map(|f| f.ty.clone()).collect();
+                if fields.len() != args.len() {
+                    return self.fail(span, format!("`{name}` takes {} argument(s)", fields.len()));
+                }
+                let mut xs = Vec::new();
+                for (a0, t) in args.iter().zip(&fields) {
+                    let v = self.eval(a0, Some(t), false);
+                    let x = self.term_of(v, t, a0.span, "an argument");
+                    xs.push(self.bind(x, t));
+                }
+                let ty = Ty::Named {
+                    def,
+                    args: Vec::new(),
+                };
+                let c = hir::Expr {
+                    kind: hir::ExprKind::Construct {
+                        def,
+                        variant: None,
+                        args: xs,
+                    },
+                    ty: ty.clone(),
+                    span: Span::at(0),
+                };
+                let env = self.env.clone();
+                V::T(self.e.ex(&c, &env), ty)
+            }
+            DefKind::Fn(f) => {
+                if f.reads_state != via_ctx && !(via_ctx && f.body.is_none()) {
+                    return self.fail(
+                        span,
+                        if f.reads_state {
+                            format!("`{name}` reads state: call it through `ctx`")
+                        } else {
+                            format!("`{name}` is pure: call it from the module's file")
+                        },
+                    );
+                }
+                if !f.type_params.is_empty() {
+                    return self.fail(span, "generic functions are checked in a later version");
+                }
+                if f.params.len() != args.len() {
+                    return self.fail(
+                        span,
+                        format!("`{name}` takes {} argument(s)", f.params.len()),
+                    );
+                }
+                let params: Vec<Ty> = f.params.iter().map(|p| p.ty.clone()).collect();
+                let mut xs = Vec::new();
+                for (a0, t) in args.iter().zip(&params) {
+                    let v = self.eval(a0, Some(t), false);
+                    let x = self.term_of(v, t, a0.span, "an argument");
+                    xs.push(self.bind(x, t));
+                }
+                let c = hir::Expr {
+                    kind: hir::ExprKind::Call {
+                        def,
+                        view: StateView::Before,
+                        type_args: Vec::new(),
+                        args: xs,
+                    },
+                    ty: f.ret.clone(),
+                    span: Span::at(0),
+                };
+                let env = self.env.clone();
+                let x = self.e.ex(&c, &env);
+                if via_ctx {
+                    let line = self.line(span);
+                    self.shows.push(Show {
+                        line,
+                        text: format!("`{}.{name}()` gives", p.module(m).name),
+                        term: Some(x.clone()),
+                        entries: Vec::new(),
+                    });
+                }
+                V::T(x, f.ret.clone())
+            }
+            DefKind::Action(_) => self.fail(
+                span,
+                "calling another module's action is checked in a later version",
+            ),
+            _ => self.fail(span, format!("`{name}` isn't a function or an error")),
+        }
+    }
+
+    fn runtime(&mut self, name: &str, args: &[ir::Expr], want: Option<&Ty>, span: Span) -> V {
+        match name {
+            "ok" | "err" => {
+                let v = match args.first() {
+                    Some(a0) => self.eval(a0, want, false),
+                    None => V::Undef,
+                };
+                if name == "ok" {
+                    V::Ok(Box::new(v))
+                } else {
+                    V::Err(Box::new(v))
+                }
+            }
+            "newId" => {
+                let x = self.e.fresh_value("newId", &Ty::Id);
+                // trusted: a new id is no key of any state yet
+                let inv = self.e.inv(&Ty::Id, x.clone(), &self.env.clone());
+                self.e.assume(None, inv);
+                let ids: Vec<(DefId, Sx)> =
+                    self.stores.iter().map(|(d, t)| (*d, t.clone())).collect();
+                for (d, t) in ids {
+                    if let DefKind::State(s) = &self.v.p.def(d).kind
+                        && let Ty::Map(k, v) = self.e.base(&s.ty)
+                        && matches!(self.e.base(&k), Ty::Id)
+                    {
+                        let opt = Ty::Optional(v);
+                        let sel = app("select", vec![t, x.clone()]);
+                        let some = self.e.is_some(&opt, sel);
+                        self.e.assume(None, not(some));
+                    }
+                }
+                self.show(span, "`$.newId()` gives".into(), Some(x.clone()));
+                V::T(x, Ty::Id)
+            }
+            "count" | "any" | "all" => {
+                let (Some(c), Some(f)) = (args.first(), args.get(1)) else {
+                    return self.fail(
+                        span,
+                        format!("`$.{name}` takes a collection and a function"),
+                    );
+                };
+                let c = self.eval(c, None, false);
+                let f = self.eval(f, None, false);
+                let V::Items(items, kind) = c else {
+                    return self.fail(
+                        span,
+                        format!("`$.{name}` reads a collection the verifier knows here"),
+                    );
+                };
+                let preds = match self.apply_each(&items, &kind, &f, span) {
+                    Some(x) => x,
+                    None => return V::Undef,
+                };
+                match name {
+                    "count" => {
+                        self.e.counts = true;
+                        let terms: Vec<Sx> = items
+                            .iter()
+                            .zip(&preds)
+                            .map(|(it, p)| {
+                                ite(and(vec![it.guard.clone(), p.clone()]), a("1"), a("0"))
+                            })
+                            .collect();
+                        V::T(sum(terms), Ty::Int)
+                    }
+                    "any" => V::T(
+                        or(items
+                            .iter()
+                            .zip(&preds)
+                            .map(|(it, p)| and(vec![it.guard.clone(), p.clone()]))
+                            .collect()),
+                        Ty::Bool,
+                    ),
+                    _ => V::T(
+                        and(items
+                            .iter()
+                            .zip(&preds)
+                            .map(|(it, p)| sx::implies(it.guard.clone(), p.clone()))
+                            .collect()),
+                        Ty::Bool,
+                    ),
+                }
+            }
+            _ => self.fail(span, format!("the verifier doesn't read `$.{name}` yet")),
+        }
+    }
+
+    fn items_method(
+        &mut self,
+        items: Vec<Item>,
+        kind: ItemsKind,
+        name: &str,
+        args: &[ir::Expr],
+        span: Span,
+    ) -> V {
+        let Some(f) = args.first() else {
+            return self.fail(span, format!("`.{name}` takes a function"));
+        };
+        let f = self.eval(f, None, false);
+        match name {
+            "filter" | "some" | "every" => {
+                let Some(preds) = self.apply_each(&items, &kind, &f, span) else {
+                    return V::Undef;
+                };
+                match name {
+                    "filter" => V::Items(
+                        items
+                            .into_iter()
+                            .zip(preds)
+                            .map(|(it, p)| Item {
+                                guard: and(vec![it.guard, p]),
+                                key: it.key,
+                                elem: it.elem,
+                            })
+                            .collect(),
+                        kind,
+                    ),
+                    "some" => V::T(
+                        or(items
+                            .iter()
+                            .zip(&preds)
+                            .map(|(it, p)| and(vec![it.guard.clone(), p.clone()]))
+                            .collect()),
+                        Ty::Bool,
+                    ),
+                    _ => V::T(
+                        and(items
+                            .iter()
+                            .zip(&preds)
+                            .map(|(it, p)| sx::implies(it.guard.clone(), p.clone()))
+                            .collect()),
+                        Ty::Bool,
+                    ),
+                }
+            }
+            "map" => {
+                let Some(vals) = self.apply_values(&items, &kind, &f, span) else {
+                    return V::Undef;
+                };
+                let ty = vals.first().map(|(_, t)| t.clone()).unwrap_or(Ty::Error);
+                let items = items
+                    .into_iter()
+                    .zip(vals)
+                    .map(|(it, (x, _))| Item {
+                        guard: it.guard,
+                        key: None,
+                        elem: x,
+                    })
+                    .collect();
+                V::Items(items, ItemsKind::Of(ty))
+            }
+            _ => self.fail(
+                span,
+                format!("the verifier doesn't read `.{name}` on a collection yet"),
+            ),
+        }
+    }
+
+    /// A one-parameter function applied to each item, as values.
+    fn apply_values(
+        &mut self,
+        items: &[Item],
+        kind: &ItemsKind,
+        f: &V,
+        span: Span,
+    ) -> Option<Vec<(Sx, Ty)>> {
+        let V::Lambda(params, body) = f else {
+            self.fail(span, "pass an arrow function here");
+            return None;
+        };
+        let [param] = params.as_slice() else {
+            self.fail(span, "the function takes one parameter");
+            return None;
+        };
+        let mut out = Vec::new();
+        for it in items {
+            let mark = self.vars.len();
+            if !self.bind_param(param, kind, it, span) {
+                return None;
+            }
+            let v = self.eval(body, None, false);
+            self.vars.truncate(mark);
+            match v {
+                V::T(x, t) => out.push((x, t)),
+                _ => {
+                    self.fail(span, "the function must give a contract value");
+                    return None;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn bind_param(&mut self, param: &Pattern, kind: &ItemsKind, it: &Item, span: Span) -> bool {
+        match (param, kind) {
+            (Pattern::Tuple(names), ItemsKind::Entries(kt, vt)) => {
+                let vals = [
+                    V::T(it.key.clone().unwrap_or(a("true")), kt.clone()),
+                    V::T(it.elem.clone(), vt.clone()),
+                ];
+                for (n, v) in names.iter().zip(vals) {
+                    if let Some(n) = n {
+                        self.vars.push(Var {
+                            name: n.clone(),
+                            val: v,
+                            mutable: false,
+                        });
+                    }
+                }
+                true
+            }
+            (Pattern::Name(n), ItemsKind::Of(t)) => {
+                self.vars.push(Var {
+                    name: n.clone(),
+                    val: V::T(it.elem.clone(), t.clone()),
+                    mutable: false,
+                });
+                true
+            }
+            _ => {
+                self.fail(
+                    span,
+                    "entries come as `[key, value]`: write `([k, v]) => ..`",
+                );
+                false
+            }
+        }
+    }
+
+    /// A one-parameter function applied to each item, as booleans.
+    fn apply_each(
+        &mut self,
+        items: &[Item],
+        kind: &ItemsKind,
+        f: &V,
+        span: Span,
+    ) -> Option<Vec<Sx>> {
+        let V::Lambda(params, body) = f else {
+            self.fail(span, "pass an arrow function here");
+            return None;
+        };
+        let [param] = params.as_slice() else {
+            self.fail(span, "the function takes one parameter");
+            return None;
+        };
+        let mut out = Vec::new();
+        for it in items {
+            let mark = self.vars.len();
+            if !self.bind_param(param, kind, it, span) {
+                return None;
+            }
+            let v = self.eval(body, Some(&Ty::Bool), false);
+            self.vars.truncate(mark);
+            match v {
+                V::T(x, t) if matches!(self.e.base(&t), Ty::Bool) => out.push(x),
+                _ => {
+                    self.fail(span, "the function must give a boolean");
+                    return None;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Whether `now` changed `s` only where `changes` allows, as a fact;
+    /// `None` when `changes` names all of it.
+    fn frame(&mut self, act: &hir::ActionDef, s: DefId, now: &Sx, env: &Env) -> Option<Sx> {
+        let ty = match &self.v.p.def(s).kind {
+            DefKind::State(d) => d.ty.clone(),
+            _ => return None,
+        };
+        let before = self.e.state(s, StateView::Before);
+        let mut keyed: Vec<(Sx, Option<Vec<String>>)> = Vec::new();
+        for c in act.changes.iter().flatten() {
+            let (root, steps) = location(c)?;
+            if root != s {
+                continue;
+            }
+            match steps.as_slice() {
+                [] => return None,
+                [Step::Key(k)] | [Step::Key(k), Step::Field(_)] => {
+                    let Ty::Map(kt, _) = self.e.base(&ty) else {
+                        return None;
+                    };
+                    let k = self.e.ex_as(k, &kt, env);
+                    let field = match steps.as_slice() {
+                        [_, Step::Field(f)] => Some(f.to_string()),
+                        _ => None,
+                    };
+                    match keyed.iter_mut().find(|(x, _)| *x == k) {
+                        Some((_, fs)) => match (fs.as_mut(), field) {
+                            (Some(fs), Some(f)) => fs.push(f),
+                            _ => *fs = None,
+                        },
+                        None => keyed.push((k, field.map(|f| vec![f]))),
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let Ty::Map(_, vt) = self.e.base(&ty) else {
+            return Some(eq(now.clone(), before));
+        };
+        let opt = Ty::Optional(vt.clone());
+        let mut expected = before.clone();
+        for (k, fields) in keyed {
+            let old = app("select", vec![before.clone(), k.clone()]);
+            let cur = app("select", vec![now.clone(), k.clone()]);
+            let v = match fields {
+                None => cur,
+                Some(fs) => {
+                    // the entry keeps its presence and its other fields
+                    let Ty::Named { def, args } = self.e.base(&vt) else {
+                        return None;
+                    };
+                    let all: Vec<(String, Ty)> = match &self.v.p.def(def).kind {
+                        DefKind::Type(t) => match &t.body {
+                            TypeBody::Record { fields, .. } => fields
+                                .iter()
+                                .map(|f| (f.name.clone(), f.ty.subst(&args)))
+                                .collect(),
+                            _ => return None,
+                        },
+                        _ => return None,
+                    };
+                    let oldv = self.e.val(&opt, old.clone());
+                    let curv = self.e.val(&opt, cur.clone());
+                    let mut xs = Vec::new();
+                    for (f, ft) in &all {
+                        let from = if fs.contains(f) {
+                            curv.clone()
+                        } else {
+                            oldv.clone()
+                        };
+                        let x = self.e.field_of(&vt, from, f)?;
+                        xs.push(self.bind(x, ft));
+                    }
+                    let c = hir::Expr {
+                        kind: hir::ExprKind::Construct {
+                            def,
+                            variant: None,
+                            args: xs,
+                        },
+                        ty: (*vt).clone(),
+                        span: Span::at(0),
+                    };
+                    let env2 = self.env.clone();
+                    let rebuilt = self.e.ex(&c, &env2);
+                    let has = self.e.is_some(&opt, old.clone());
+                    let some = self.e.some(&opt, rebuilt);
+                    ite(has, some, old)
+                }
+            };
+            expected = app("store", vec![expected, k, v]);
+        }
+        Some(eq(now.clone(), expected))
+    }
+}
+
+/// A place `changes` names, as steps from a state.
+enum Step<'h> {
+    Key(&'h hir::Expr),
+    Field(&'h str),
+}
+
+fn location(e: &hir::Expr) -> Option<(DefId, Vec<Step<'_>>)> {
+    match &e.kind {
+        hir::ExprKind::State { def, .. } => Some((*def, Vec::new())),
+        hir::ExprKind::Index { expr, key } => {
+            let (d, mut s) = location(expr)?;
+            s.push(Step::Key(key));
+            Some((d, s))
+        }
+        hir::ExprKind::Field { expr, name, .. } => {
+            let (d, mut s) = location(expr)?;
+            s.push(Step::Field(name));
+            Some((d, s))
+        }
+        _ => None,
+    }
+}
+
+fn field_ty(p: &Program, ty: &Ty, name: &str) -> Option<Ty> {
+    match ty {
+        Ty::Named { def, args } => match &p.def(*def).kind {
+            DefKind::Type(t) => match &t.body {
+                TypeBody::Record { fields, .. } => fields
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.ty.subst(args)),
+                _ => None,
+            },
+            DefKind::Error(e) => e
+                .fields
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| f.ty.clone()),
+            _ => None,
+        },
+        Ty::Record(fs) => fs.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone()),
+        _ => None,
+    }
+}
+
+fn mentions_eventually(e: &hir::Expr) -> bool {
+    let mut found = false;
+    visit(e, &mut |x| {
+        if matches!(x.kind, hir::ExprKind::Eventually { .. }) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn visit(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr)) {
+    use hir::ExprKind as K;
+    f(e);
+    match &e.kind {
+        K::Unary { expr, .. } | K::Field { expr, .. } => visit(expr, f),
+        K::Binary { lhs, rhs, .. } => {
+            visit(lhs, f);
+            visit(rhs, f);
+        }
+        K::Is { expr, .. } => visit(expr, f),
+        K::If { cond, then, els } => {
+            visit(cond, f);
+            visit(then, f);
+            visit(els, f);
+        }
+        K::When { error, cond } => {
+            visit(error, f);
+            visit(cond, f);
+        }
+        K::Index { expr, key } => {
+            visit(expr, f);
+            visit(key, f);
+        }
+        K::Call { args, .. } | K::Construct { args, .. } => args.iter().for_each(|a| visit(a, f)),
+        K::Builtin { receiver, args, .. } => {
+            if let Some(r) = receiver {
+                visit(r, f);
+            }
+            args.iter().for_each(|a| visit(a, f));
+        }
+        K::Lambda { body, .. } => visit(body, f),
+        _ => {}
+    }
+}
+
+fn is_num(t: &Ty) -> bool {
+    matches!(t, Ty::Int | Ty::Time | Ty::Duration)
+}
+
+/// Types `===` compares by value in JavaScript.
+fn primitive(t: &Ty) -> bool {
+    matches!(
+        t,
+        Ty::Int | Ty::Time | Ty::Duration | Ty::String | Ty::Id | Ty::Bool
+    )
+}
+
+fn sum(terms: Vec<Sx>) -> Sx {
+    match terms.len() {
+        0 => a("0"),
+        1 => terms.into_iter().next().unwrap(),
+        _ => app("+", terms),
+    }
+}
+
+fn count(items: &[Item], pred: impl Fn(&Item) -> Sx) -> Sx {
+    sum(items
+        .iter()
+        .map(|it| ite(and(vec![it.guard.clone(), pred(it)]), a("1"), a("0")))
+        .collect())
+}
+
+// ---- asking the solver
+
+enum Answer {
+    Holds,
+    /// No state within the bound takes this path.
+    Unreachable,
+    Breaks {
+        broken: Vec<String>,
+        trace: Vec<String>,
+    },
+    Unknown(String),
+}
+
+fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solver::NotFound> {
+    use vow_solver::Answer as A;
+    // a path no state reaches keeps everything; say so when the bound
+    // may be why
+    let t0 = std::time::Instant::now();
+    let quick = solver.with_timeout(solver.timeout().min(std::time::Duration::from_secs(5)));
+    let reach = match quick.check(&r.reach_script.0)? {
+        A::Sat => A::Sat,
+        _ => quick.check(&r.reach_script.1)?,
+    };
+    if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
+        eprintln!("{}: reach {:?} in {:?}", r.what, reach, t0.elapsed());
+    }
+    if let A::Unsat { .. } = reach {
+        return Ok(if r.counts {
+            Answer::Unreachable
+        } else {
+            Answer::Holds
+        });
+    }
+    let mut extra = String::new();
+    if !r.lazy.is_empty() {
+        let ids: Vec<String> = r
+            .lazy
+            .iter()
+            .flat_map(|(ok, x)| [ok.to_string(), x.to_string()])
+            .collect();
+        extra.push_str(&format!(
+            "(echo \"--ids--\")\n(get-value ({}))\n",
+            ids.join(" ")
+        ));
+    }
+    extra.push_str("(echo \"--values--\")\n");
+    let mut terms = Vec::new();
+    for (g, _) in &r.goals {
+        terms.push(g.clone());
+    }
+    for s in &r.shows {
+        if let Some(t) = &s.term {
+            terms.push(t.to_string());
+        }
+        for (p, k, v) in &s.entries {
+            terms.extend([p.to_string(), k.to_string(), v.to_string()]);
+        }
+    }
+    extra.push_str(&format!("(get-value ({}))\n", terms.join(" ")));
+    // Plain names first, which give readable counterexamples (only a
+    // counterexample counts there: the names restrict the search); then
+    // the relaxation, whose "holds" is final; then everything in full.
+    #[derive(PartialEq)]
+    enum Try {
+        Pooled,
+        Relaxed,
+        Full,
+    }
+    let attempts: Vec<(Try, &String)> = if r.lazy.is_empty() {
+        vec![(Try::Full, &r.script_full)]
+    } else {
+        vec![
+            (Try::Pooled, &r.script_pooled),
+            (Try::Relaxed, &r.script_relaxed),
+            (Try::Full, &r.script_full),
+        ]
+    };
+    let mut last = String::from("the solver couldn't decide");
+    for (i, (kind, script)) in attempts.iter().enumerate() {
+        let s = if *kind == Try::Pooled { &quick } else { solver };
+        let text = s.run(&format!("{script}{extra}"))?;
+        if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
+            let _ = std::fs::write(
+                std::env::temp_dir()
+                    .join(format!("vow-verify-{}-{i}.smt2", r.what.replace(' ', "_"))),
+                format!("{script}{extra}"),
+            );
+            eprintln!(
+                "{}: attempt {i}: {} ({:?})",
+                r.what,
+                text.lines().next().unwrap_or(""),
+                t0.elapsed()
+            );
+        }
+        match vow_solver::parse_answer(&text) {
+            A::Unsat { .. } if *kind == Try::Pooled => {}
+            A::Unsat { .. } => return Ok(Answer::Holds),
+            A::Sat => {
+                if !r.lazy.is_empty() && !ids_ok(&text, r.lazy.len()) {
+                    continue;
+                }
+                if !r.approx.is_empty() {
+                    return Ok(Answer::Unknown(format!(
+                        "a counterexample may exist, but it leans on parts encoded loosely: {}",
+                        r.approx.join("; ")
+                    )));
+                }
+                return Ok(breaks(r, &values_after(&text)));
+            }
+            A::Unknown { reason } => last = reason,
+        }
+    }
+    Ok(Answer::Unknown(last))
+}
+
+/// The `(get-value ..)` pairs printed after the marker.
+fn values_after(text: &str) -> Vec<(Sx, Sx)> {
+    let Some(at) = text.find("--values--") else {
+        return Vec::new();
+    };
+    let rest = &text[at + "--values--".len()..];
+    let Some(Sx::L(pairs)) = sx::parse(rest.trim()) else {
+        return Vec::new();
+    };
+    pairs
+        .into_iter()
+        .filter_map(|p| match p {
+            Sx::L(mut kv) if kv.len() == 2 => {
+                let v = kv.pop()?;
+                let k = kv.pop()?;
+                Some((k, v))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether each lazy Id flag in a relaxed model matches its string.
+fn ids_ok(text: &str, lazy: usize) -> bool {
+    let values: String = text
+        .lines()
+        .skip_while(|l| !l.contains("--ids--"))
+        .skip(1)
+        .take_while(|l| !l.contains("--values--"))
+        .filter(|l| !l.trim_start().starts_with("(error"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let Some(Sx::L(pairs)) = sx::parse(&values) else {
+        return false;
+    };
+    if pairs.len() != lazy * 2 {
+        return false;
+    }
+    pairs.chunks(2).all(|pair| {
+        let value = |x: &Sx| match x {
+            Sx::L(p) if p.len() == 2 => match &p[1] {
+                Sx::A(v) => Some(v.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (Some(flag), Some(lit)) = (value(&pair[0]), value(&pair[1])) else {
+            return false;
+        };
+        let Some(text) = sx::unquote(&lit) else {
+            return false;
+        };
+        (flag == "true") == vow_logic::enc::is_id_chars(&text)
+    })
+}
+
+fn breaks(r: &PathResult, values: &[(Sx, Sx)]) -> Answer {
+    let lookup = |t: &str| -> Option<String> {
+        values
+            .iter()
+            .find(|(k, _)| k.to_string() == t)
+            .map(|(_, v)| pretty(v))
+    };
+    let broken = r
+        .goals
+        .iter()
+        .filter(|(g, _)| lookup(g).as_deref() == Some("false"))
+        .map(|(_, text)| text.clone())
+        .collect();
+    let mut trace = Vec::new();
+    for s in &r.shows {
+        let at = if s.line == 0 {
+            String::new()
+        } else {
+            format!("line {}: ", s.line)
+        };
+        if !s.entries.is_empty() {
+            let shown: Vec<String> = s
+                .entries
+                .iter()
+                .filter(|(p, _, _)| lookup(&p.to_string()).as_deref() == Some("true"))
+                .map(|(_, k, v)| {
+                    let k = lookup(&k.to_string()).unwrap_or_else(|| "?".into());
+                    match lookup(&v.to_string()) {
+                        Some(v) if v != "true" => format!("{k}: {v}"),
+                        _ => k,
+                    }
+                })
+                .collect();
+            trace.push(format!("{at}{} {{{}}}", s.text, shown.join(", ")));
+            continue;
+        }
+        match &s.term {
+            Some(t) => {
+                let v = lookup(&t.to_string()).unwrap_or_else(|| "?".into());
+                trace.push(format!("{at}{} {v}", s.text));
+            }
+            None => trace.push(format!("{at}{}", s.text)),
+        }
+    }
+    Answer::Breaks { broken, trace }
+}
+
+/// A model value, made readable: `|some Int|` wrappers dropped, `none`
+/// as null, constructors by their type's name.
+fn pretty(v: &Sx) -> String {
+    match v {
+        Sx::A(s) => {
+            let s = s.trim_matches('|');
+            if s.starts_with("none ") {
+                "null".into()
+            } else if let Some(name) = ctor_name(s) {
+                name
+            } else {
+                s.to_string()
+            }
+        }
+        Sx::L(xs) => {
+            let Some(Sx::A(head)) = xs.first() else {
+                return v.to_string();
+            };
+            let h = head.trim_matches('|');
+            if h == "-" && xs.len() == 2 {
+                return format!("-{}", pretty(&xs[1]));
+            }
+            if h.starts_with("some ") && xs.len() == 2 {
+                return pretty(&xs[1]);
+            }
+            if let Some(name) = ctor_name(h) {
+                let args: Vec<String> = xs[1..].iter().map(pretty).collect();
+                return format!("{name}({})", args.join(", "));
+            }
+            if h == "store" || h == "as" || matches!(&xs[0], Sx::L(_)) {
+                return map_pretty(v).unwrap_or_else(|| v.to_string());
+            }
+            v.to_string()
+        }
+    }
+}
+
+fn ctor_name(s: &str) -> Option<String> {
+    // `Mod.Type.mk` or `Mod.Type.Variant`
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() == 3 && parts[0].chars().next()?.is_ascii_uppercase() {
+        if parts[2] == "mk" {
+            return Some(parts[1].to_string());
+        }
+        return Some(parts[2].to_string());
+    }
+    None
+}
+
+/// An array model as `{k: v, ..}`: `(store (store base k v) ..)`.
+fn map_pretty(v: &Sx) -> Option<String> {
+    let mut entries = Vec::new();
+    let mut cur = v;
+    loop {
+        match cur {
+            Sx::L(xs) if matches!(xs.first(), Some(Sx::A(h)) if h == "store") && xs.len() == 4 => {
+                entries.push((pretty(&xs[2]), pretty(&xs[3])));
+                cur = &xs[1];
+            }
+            _ => break,
+        }
+    }
+    entries.reverse();
+    let shown: Vec<String> = entries
+        .into_iter()
+        .filter(|(_, v)| v != "null" && v != "false")
+        .map(|(k, v)| if v == "true" { k } else { format!("{k}: {v}") })
+        .collect();
+    Some(format!("{{{}}}", shown.join(", ")))
+}

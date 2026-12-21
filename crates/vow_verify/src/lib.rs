@@ -6,3 +6,6 @@
 //! to it.
 
 pub mod ir;
+pub mod prove;
+
+pub use prove::{CANT_VERIFY, Options, Report, Verdict, verify};

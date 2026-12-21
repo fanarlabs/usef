@@ -17,3 +17,8 @@ oxc_parser = "0.96.0"
 oxc_allocator = "0.96.0"
 oxc_ast = "0.96.0"
 oxc_span = "0.96.0"
+
+[dev-dependencies]
+vow_project.workspace = true
+vow_check.workspace = true
+vow_solver.workspace = true

@@ -25,3 +25,5 @@ vow_logic.workspace = true
 vow_solver.workspace = true
 vow_codegen.workspace = true
 vow_codegen_ts.workspace = true
+vow_verify.workspace = true
+vow_verify_ts.workspace = true
