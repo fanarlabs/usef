@@ -102,7 +102,8 @@ trust "ASCII without lower-case letters is kept"
 lemma upperAsciiKeeps(a: Ascii) =
   !a.matches(".*[a-z].*") => upper(a) == a
 
-// Unicode full case folding, no locale
+// Unicode full case folding (CaseFolding.txt statuses C and F), no locale;
+// the table is pinned to one Unicode version (15.1)
 trust "opaque: Std's version-pinned Unicode case-folding tables"
 pub fn fold(s: String): String
 
