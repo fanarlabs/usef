@@ -56,6 +56,6 @@ Rejected on purpose, because their JavaScript meaning differs from the contract'
 
 - A replay builds its big state from copies of one value, so a counterexample that needs many different entries at once is not found; the answer then stays a bounded proof, named as such. Replays go up to 300 entries.
 - Without a bound, sums, `.find`, `.sortedBy` and counting a set built by `map` aren't stated yet; a path that needs them falls back to the bounded pass.
-- Queries are skipped; only actions are verified.
+- Reads (`pub fn`) are not verified yet. Each one is reported as "not verified" and makes `vow verify` fail, so a read that leaks data can never come back clean.
 - Calls to other modules' actions, loops and helper functions are not read yet.
 - Number overflow is not modelled.

@@ -930,6 +930,10 @@ impl<'a> Enc<'a> {
             }
             if skip {
                 self.in_quant = false;
+                // the parameters' types may have left side facts about
+                // the bound variables (a list's length), which can't
+                // stand outside the quantifier
+                self.asserts.truncate(mark);
                 self.approx
                     .insert(format!("trusted lemma `{}` (about collections)", d.name));
                 continue;

@@ -2,9 +2,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as $ from "./shop/ts/runtime.js";
 import * as Shop from "./shop/ts/shop.js";
 import * as Money from "./shop/ts/std/money.js";
+import * as Text from "./shop/ts/std/text.js";
 
 test("decimals are exact", () => {
   assert.equal($.dec("0.1").add($.dec("0.2")).toString(), "0.3");
@@ -62,4 +64,27 @@ test("Nfc rejects text that is not normalised, without changing it", () => {
   assert.ok(Shop.parseLabel("caf\u00e9", "l").ok);
   assert.ok(!Shop.parseLabel("cafe\u0301", "l").ok);
   assert.ok(!Shop.parseLabel("two\nlines", "l").ok);
+});
+
+// `matches` must mean what the proofs mean: the same rows are checked
+// against the solver in crates/vow_logic/src/tests.rs.
+function decode(s: string): string {
+  return s.replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, h: string) => String.fromCodePoint(parseInt(h, 16)));
+}
+
+test("patterns match as the proofs read them", () => {
+  const rows = readFileSync(new URL("../patterns.tsv", import.meta.url), "utf8")
+    .split("\n")
+    .filter((l) => l !== "" && !l.startsWith("#"));
+  assert.ok(rows.length > 10);
+  for (const row of rows) {
+    const [want, pattern, text] = row.split("\t") as [string, string, string];
+    assert.equal($.matches(decode(text), pattern), want === "true", `${pattern} on ${text}`);
+  }
+});
+
+test("a line with breaks in it is not one line", () => {
+  assert.equal(Text.isOneLine("a\nb\nc"), false);
+  assert.equal(Text.isOneLine("a\u2028b"), false);
+  assert.equal(Text.isOneLine("one line"), true);
 });

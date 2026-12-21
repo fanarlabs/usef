@@ -419,7 +419,7 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
     }
     let opts = RenderOptions { color: color() };
     let mut sources = vow_span::SourceMap::new();
-    let (mut proven, mut broken, mut other) = (0, 0, 0);
+    let (mut proven, mut broken, mut other, mut unverified) = (0, 0, 0, 0);
     for f in &files {
         let text = match std::fs::read_to_string(f) {
             Ok(t) => t,
@@ -500,12 +500,18 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
                     other += 1;
                     println!("unknown: {}: {reason}", r.name);
                 }
-                Verdict::Skipped { reason } => println!("skipped: {}: {reason}", r.name),
+                Verdict::NotVerified { reason } => {
+                    unverified += 1;
+                    println!("not verified: {}: {reason}", r.name);
+                }
             }
         }
     }
-    println!("{proven} proven, {broken} with a counterexample, {other} unknown or not verified");
-    if broken > 0 || other > 0 {
+    println!(
+        "{proven} proven, {broken} with a counterexample, {other} unknown or unreadable, {unverified} not verified"
+    );
+    // anything short of a proof is not a pass
+    if broken > 0 || other > 0 || unverified > 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

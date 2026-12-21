@@ -179,11 +179,35 @@ export function cmpStr(a: string, b: string): number {
 
 const patterns = new Map<string, RegExp>();
 
-/** Whether all of `s` matches the pattern. */
+/** `WHITE_SPACE` (below) as a class body: `\s` as the spec means it
+ * (JavaScript's own `\s` adds U+FEFF and leaves out U+0085). */
+const SPACE_CLASS = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+
+/** A Vow pattern as a JavaScript one: `\s` spelled out. */
+function jsPattern(p: string): string {
+  let out = "";
+  let inClass = false;
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i]!;
+    if (c === "\\" && i + 1 < p.length) {
+      const n = p[i + 1]!;
+      i++;
+      out += n === "s" ? (inClass ? SPACE_CLASS : `[${SPACE_CLASS}]`) : c + n;
+      continue;
+    }
+    if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    out += c;
+  }
+  return out;
+}
+
+/** Whether all of `s` matches the pattern, as the proofs read it: `.` is
+ * any character, line breaks included ("s"), by code point ("u"). */
 export function matches(s: string, pattern: string): boolean {
   let re = patterns.get(pattern);
   if (re === undefined) {
-    re = new RegExp(`^(?:${pattern})$`, "u");
+    re = new RegExp(`^(?:${jsPattern(pattern)})$`, "su");
     patterns.set(pattern, re);
   }
   return re.test(s);

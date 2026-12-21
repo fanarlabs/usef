@@ -1,0 +1,19 @@
+# Each row: whether the text matches the whole pattern, the pattern as
+# a contract writes it, and the text, where \u{H} stands for one code
+# point. The TypeScript runtime and the solver must both agree with it.
+true	.*[\n\r\x85\u2028\u2029].*	a\u{a}b\u{a}c
+false	.*[\n\r\x85\u2028\u2029].*	abc
+true	.*[\n\r\x85\u2028\u2029].*	a\u{85}b
+true	.*[\n\r\x85\u2028\u2029].*	a\u{2029}
+true	a.c	a\u{a}c
+true	a.c	a\u{1f600}c
+false	a.c	ac
+true	\s	\u{85}
+false	\s	\u{feff}
+true	[\s]+	\u{20}\u{a0}\u{3000}
+true	.*\s	x\u{2028}
+true	[^\s]+	ab
+false	[^\s]+	a\u{85}
+false	[a-z]+	abC
+true	[a-z_][a-z0-9_]{0,62}	todos_2
+false	[0-9]+	
