@@ -40,6 +40,18 @@ So nothing needs a quantifier: an operation over a collection is a formula over 
 | `List.of`, `Set.of`, `.empty()` | items with guard `true`, or none |
 | `==` on collections | array or sequence equality (extensional, exact) |
 
+## Without a bound
+
+The verifier (`vow verify`) first tries to prove each path for collections of every size, with `Enc::new_unbounded` (`src/enc/unbounded.rs`). Only "no example" is used there; everything else falls back to the bounded encoding above.
+
+- A map, set or list is its array or sequence, with no entries made up. An operation over its elements has one bound variable (a key, a set element or a list index): `.all` is `forall`, `.any` and `in` on a built collection are `exists`, `.filter` and `.map` change the item's guard and element as before, and a built set or map is a `lambda`.
+- `.count` and `.size` are functions. The condition is kept with the bound variable as a hole, and every other part becomes an argument, so `m.values.count { it.owner == u }` is `count!3(m, u)`, and two counts of the same shape are one function. Its facts: never negative; an element that counts makes it at least 1; and for each write `x = store(y, k, v)` the verifier made, `count(x, ..) = count(y, ..) - [k counted in y] + [k counts in x]`, which holds because the condition reads the map only at the bound key.
+- A value made up inside a quantifier (a part encoded loosely) is a function of the bound variables, never one value for all of them.
+- `Id` is a free predicate plus its length, which is weaker than the regular expression and keeps it out of quantifiers.
+- `.sum`, `.find`, `.sortedBy`, `.isDistinct` on a list and counting a set built by `map` are loose for now.
+
+`Enc::new_pinned(p, n)` is the verifier's replay: the same encoding, but each map state before is exactly `n` copies of one value under plain keys, listed as its entries, so operations over it are exact sums and conjunctions; the `Id` check is spelled out; and a count over any other collection is marked loose. An example there is a real one.
+
 ## Types
 
 | Vow | SMT |

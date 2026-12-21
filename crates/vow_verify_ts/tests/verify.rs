@@ -24,6 +24,10 @@ fn solver() -> Option<vow_solver::Solver> {
 
 /// Each operation's name and verdict.
 fn verify(code: &str) -> Option<Vec<(String, Verdict)>> {
+    verify_with(code, Options::default())
+}
+
+fn verify_with(code: &str, opts: Options) -> Option<Vec<(String, Verdict)>> {
     let solver = solver()?;
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/todo");
     let (project, diags) = vow_project::Project::load(&dir);
@@ -39,7 +43,7 @@ fn verify(code: &str) -> Option<Vec<(String, Verdict)>> {
         code,
         &contract,
         &solver,
-        Options::default(),
+        opts,
     )
     .unwrap();
     assert!(diags.is_empty(), "{diags:?}");
@@ -78,22 +82,87 @@ fn breaks(code: &str, op: &str, what: &str) {
     }
 }
 
+fn proven_for_every_state(v: &Verdict) -> bool {
+    matches!(v, Verdict::Proven { bounded, unexamined, .. } if bounded.is_empty() && unexamined.is_empty())
+}
+
 #[test]
-fn the_todo_implementation_is_proven() {
+fn the_todo_implementation_is_proven_for_every_state() {
     let Some(all) = verify(IMPL) else { return };
+    // `TooMany` included: it needs 100 todos, which only the proof for
+    // every size reaches
     for op in ["add", "complete", "remove", "purge", "restore"] {
         let v = verdict(&all, &format!("Todos.{op}"));
-        assert!(matches!(v, Verdict::Proven { bound: 3, .. }), "{op}: {v:?}");
+        assert!(proven_for_every_state(v), "{op}: {v:?}");
     }
-    // `TooMany` needs 100 todos, which 3 entries can't reach
-    let Verdict::Proven { unexamined, .. } = verdict(&all, "Todos.add") else {
-        unreachable!()
-    };
-    assert_eq!(unexamined.len(), 1, "{unexamined:?}");
     assert!(matches!(
         verdict(&all, "Todos.mine"),
         Verdict::Skipped { .. }
     ));
+}
+
+#[test]
+fn the_bounded_check_alone_cant_reach_too_many() {
+    let opts = Options {
+        unbounded: false,
+        ..Options::default()
+    };
+    let Some(all) = verify_with(IMPL, opts) else {
+        return;
+    };
+    for op in ["add", "complete", "remove", "purge", "restore"] {
+        let v = verdict(&all, &format!("Todos.{op}"));
+        assert!(
+            matches!(v, Verdict::Proven { bound: 3, unexamined, .. } if op == "add" || unexamined.is_empty()),
+            "{op}: {v:?}"
+        );
+    }
+    let Verdict::Proven { unexamined, .. } = verdict(&all, "Todos.add") else {
+        unreachable!()
+    };
+    assert_eq!(unexamined.len(), 1, "{unexamined:?}");
+}
+
+#[test]
+fn an_off_by_one_limit_is_caught_with_100_todos() {
+    // the 101st todo gets through: no state with 3 entries shows it; the
+    // check without a bound finds it, and a replay on 100 real todos
+    // confirms it before it is reported
+    let code = plant("t.owner === user) >= 100", "t.owner === user) > 100");
+    let Some(all) = verify(&code) else { return };
+    match verdict(&all, "Todos.add") {
+        Verdict::Counterexample { broken, trace } => {
+            assert!(
+                broken.iter().any(|b| b.contains("TooMany(100)")),
+                "{broken:?}"
+            );
+            assert!(
+                trace.iter().any(|t| t.contains("(100 entries)")),
+                "{trace:?}"
+            );
+            assert!(
+                trace.iter().any(|t| t.contains("`$.count(..)` gives 100")),
+                "{trace:?}"
+            );
+        }
+        other => panic!("expected a counterexample, got {other:?}"),
+    }
+}
+
+#[test]
+fn counting_the_wrong_todos_is_caught_with_100_todos() {
+    // 100 finished todos: the code counts none of them
+    let code = plant("t.owner === user) >= 100", "t.done === false) >= 100");
+    let Some(all) = verify(&code) else { return };
+    match verdict(&all, "Todos.add") {
+        Verdict::Counterexample { trace, .. } => {
+            assert!(
+                trace.iter().any(|t| t.contains("(100 entries)")),
+                "{trace:?}"
+            );
+        }
+        other => panic!("expected a counterexample, got {other:?}"),
+    }
 }
 
 #[test]

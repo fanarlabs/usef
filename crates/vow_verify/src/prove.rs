@@ -15,8 +15,10 @@
 //!   `changes` says, every `then` line holds with the result `v`, and the
 //!   state after has its types and meets its module's rules.
 //!
-//! Collections are bounded as in the logic core, so a proof holds for
-//! every state with up to that many entries in each collection.
+//! Each path is asked twice: first with collections of every size (a
+//! proof there holds for every state), then with collections bounded as
+//! in the logic core, which gives real counterexamples and proofs up to
+//! the bound. `VERIFY.md` explains both.
 
 use std::collections::HashMap;
 
@@ -33,13 +35,18 @@ pub const CANT_VERIFY: Code = Code("I0001");
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    /// The most entries in each collection.
+    /// The most entries in each collection, for the bounded check.
     pub bound: usize,
+    /// Try to prove each path for collections of every size first.
+    pub unbounded: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { bound: 3 }
+        Options {
+            bound: 3,
+            unbounded: true,
+        }
     }
 }
 
@@ -55,11 +62,14 @@ pub struct Report {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// Every path keeps the contract, for every state with up to `bound`
-    /// entries in each collection. `unexamined` lists branches no such
-    /// state reaches (a bigger one might).
+    /// Every path keeps the contract. When `bounded` and `unexamined`
+    /// are empty, for every state; otherwise `bounded` lists the paths
+    /// proven only for states with up to `bound` entries in each
+    /// collection, and `unexamined` the paths no such state reaches (a
+    /// bigger one might).
     Proven {
         bound: usize,
+        bounded: Vec<String>,
         unexamined: Vec<String>,
     },
     /// A path breaks the contract: what breaks, and the steps there.
@@ -197,6 +207,20 @@ fn kebab(s: &str) -> String {
     out
 }
 
+/// How a path is encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// Collections of up to the bound: exact, with real examples.
+    Bounded,
+    /// Collections of every size: only proofs count.
+    Unbounded,
+    /// Map states of exactly this size, exact: a replay.
+    Pinned(usize),
+}
+
+/// The biggest state a replay builds.
+const MAX_REPLAY: usize = 300;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Alias {
     Runtime,
@@ -233,6 +257,9 @@ struct PathResult {
     reach_script: (String, String),
     counts: bool,
     approx: Vec<String>,
+    /// Counts made outside quantifiers (without a bound), whose values
+    /// say how big a state an example needs.
+    ground_counts: Vec<Sx>,
     what: String,
 }
 
@@ -255,7 +282,7 @@ impl Verifier<'_> {
         let mut todo: Vec<Vec<bool>> = vec![Vec::new()];
         let mut paths = Vec::new();
         while let Some(prefix) = todo.pop() {
-            let r = match self.path(&prefix) {
+            let r = match self.path(&prefix, Pass::Bounded) {
                 Ok(r) => r,
                 Err(d) => return Ok(Err(d)),
             };
@@ -273,9 +300,34 @@ impl Verifier<'_> {
         }
         paths.sort_by(|a, b| a.taken.cmp(&b.taken));
         let mut unexamined = Vec::new();
+        let mut bounded = Vec::new();
         for r in &paths {
-            match solve(solver, r)? {
-                Answer::Holds => {}
+            // for every size first; the bounded check then looks for a
+            // counterexample, or a proof up to the bound
+            let mut size = None;
+            if self.opts.unbounded
+                && let Ok(u) = self.path(&r.taken, Pass::Unbounded)
+            {
+                match prove_unbounded(solver, &u)? {
+                    None => continue,
+                    Some(n) => size = n,
+                }
+            }
+            let answer = solve(solver, r)?;
+            // the example without a bound may need a bigger state than
+            // the bounded check has: replay the path, exactly, on one
+            // that big; only a confirmed example is reported
+            if matches!(answer, Answer::Holds | Answer::Unreachable)
+                && let Some(n) = size
+                && n > self.opts.bound
+                && n <= MAX_REPLAY
+                && let Ok(big) = self.path(&r.taken, Pass::Pinned(n))
+                && let Some(Answer::Breaks { broken, trace }) = replay(solver, &big)?
+            {
+                return Ok(Ok(Verdict::Counterexample { broken, trace }));
+            }
+            match answer {
+                Answer::Holds => bounded.push(r.what.clone()),
                 Answer::Unreachable => unexamined.push(r.what.clone()),
                 Answer::Breaks { broken, trace } => {
                     return Ok(Ok(Verdict::Counterexample { broken, trace }));
@@ -289,18 +341,23 @@ impl Verifier<'_> {
         }
         Ok(Ok(Verdict::Proven {
             bound: self.opts.bound,
+            bounded,
             unexamined,
         }))
     }
 
     /// Run the body along the decisions given (and `true` past them).
-    fn path(&self, decisions: &[bool]) -> Result<PathResult, Vec<Diagnostic>> {
+    fn path(&self, decisions: &[bool], pass: Pass) -> Result<PathResult, Vec<Diagnostic>> {
         let p = self.p;
         let DefKind::Action(act) = &p.def(self.def).kind else {
             unreachable!()
         };
         let m = self.def.module;
-        let mut e = Enc::new(p, self.opts.bound);
+        let mut e = match pass {
+            Pass::Bounded => Enc::new(p, self.opts.bound),
+            Pass::Unbounded => Enc::new_unbounded(p),
+            Pass::Pinned(n) => Enc::new_pinned(p, n),
+        };
         e.acting = Some(m);
         let mut env = Env::new(m, StateView::Before);
         let name = p.qualified_name(self.def);
@@ -594,6 +651,7 @@ impl Verifier<'_> {
             reach_script: reach,
             counts: run.e.counts,
             approx,
+            ground_counts: run.e.ground_counts().to_vec(),
             what,
         })
     }
@@ -630,8 +688,10 @@ enum V {
     CtxMod(ModuleId),
     Store(DefId),
     Ns(Alias),
-    /// A collection as items: guard, key (for entries), element.
-    Items(Vec<Item>, ItemsKind),
+    /// A collection as items: guard, key (for entries), element. With no
+    /// bound, one item over a bound variable (and its sort) stands for
+    /// every element.
+    Items(Vec<Item>, ItemsKind, Option<(Sx, Sx)>),
     Lambda(Vec<Pattern>, Box<ir::Expr>),
     Ok(Box<V>),
     Err(Box<V>),
@@ -710,6 +770,21 @@ impl<'a> Run<'_, 'a> {
             term,
             entries: Vec::new(),
         });
+    }
+
+    /// A variable known not to be null: its value without the option.
+    fn narrow(&mut self, name: &str) {
+        let Some(i) = self.vars.iter().rposition(|v| v.name == name) else {
+            return;
+        };
+        if let V::T(x, t) = &self.vars[i].val
+            && let Ty::Optional(inner) = self.e.base(t)
+        {
+            let t = t.clone();
+            let x = x.clone();
+            let v = self.e.val(&t, x);
+            self.vars[i].val = V::T(v, *inner);
+        }
     }
 
     fn lookup(&self, name: &str) -> Option<&V> {
@@ -809,6 +884,13 @@ impl<'a> Run<'_, 'a> {
                 let text = self.v.source[cond.span.range()].to_string();
                 self.show(s.span, format!("`{text}` is {go}"), None);
                 self.path.push(if go { c } else { not(c) });
+                // `x === null` false (or `x !== null` true): from here on
+                // this path knows `x` holds a value, as TypeScript does
+                if let Some((name, null_if_true)) = null_test(cond)
+                    && go != null_if_true
+                {
+                    self.narrow(&name);
+                }
                 if go {
                     self.block(then)
                 } else {
@@ -1084,9 +1166,13 @@ impl<'a> Run<'_, 'a> {
                     None => self.fail(span, format!("the store has no state `{name}`")),
                 }
             }
-            V::Items(items, _) if name == "length" => {
-                let sum = count(&items, |_| a("true"));
+            V::Items(items, _, binder) if name == "length" => {
                 self.e.counts = true;
+                if let Some((var, sort)) = binder {
+                    let g = items[0].guard.clone();
+                    return V::T(self.e.count_where(&var, &sort, g), Ty::Int);
+                }
+                let sum = count(&items, |_| a("true"));
                 V::T(sum, Ty::Int)
             }
             V::T(x, t) => {
@@ -1401,7 +1487,9 @@ impl<'a> Run<'_, 'a> {
             V::CtxMod(m) => self.contract_fn(m, name, args, span, true),
             V::Ns(Alias::Module(m)) => self.contract_fn(m, name, args, span, false),
             V::Ns(Alias::Runtime) => self.runtime(name, args, want, span),
-            V::Items(items, kind) => self.items_method(items, kind, name, args, span),
+            V::Items(items, kind, binder) => {
+                self.items_method(items, kind, binder, name, args, span)
+            }
             _ => self.fail(
                 span,
                 format!("the verifier doesn't read the call `.{name}(..)` here"),
@@ -1432,6 +1520,22 @@ impl<'a> Run<'_, 'a> {
                 };
                 V::T(app("select", vec![cur, k]), opt)
             }
+            "entries" if self.e.unbounded && self.e.entries_of(&cur).is_none() => {
+                let ks = self.e.sort(&kt);
+                let k = self.e.bound_var("k");
+                let sel = app("select", vec![cur, k.clone()]);
+                let guard = self.e.is_some(&opt, sel.clone());
+                let elem = self.e.val(&opt, sel);
+                V::Items(
+                    vec![Item {
+                        guard,
+                        key: Some(k.clone()),
+                        elem,
+                    }],
+                    ItemsKind::Entries(*kt, *vt),
+                    Some((k, ks)),
+                )
+            }
             "entries" => {
                 let es = self.e.entries_of(&cur).unwrap_or_default();
                 let items = es
@@ -1442,7 +1546,7 @@ impl<'a> Run<'_, 'a> {
                         elem: val.unwrap_or(a("true")),
                     })
                     .collect();
-                V::Items(items, ItemsKind::Entries(*kt, *vt))
+                V::Items(items, ItemsKind::Entries(*kt, *vt), None)
             }
             "put" | "remove" => {
                 if !effects {
@@ -1469,8 +1573,12 @@ impl<'a> Run<'_, 'a> {
                 let sort = self.e.sort(&ty);
                 let named = self
                     .e
-                    .fresh_const(&format!("{sname}@line{}", self.line(span)), sort);
+                    .fresh_const(&format!("{sname}@line{}", self.line(span)), sort.clone());
                 self.e.assume(None, eq(named.clone(), after));
+                if self.e.unbounded {
+                    self.e
+                        .register_store(named.clone(), cur.clone(), k.clone(), sort.clone());
+                }
                 let old = self.e.entries_of(&cur).unwrap_or_default();
                 let mut entries: Vec<(Sx, Sx, Option<Sx>)> = old
                     .into_iter()
@@ -1621,7 +1729,13 @@ impl<'a> Run<'_, 'a> {
                 }
             }
             "newId" => {
-                let x = self.e.fresh_value("newId", &Ty::Id);
+                let x = if self.e.pinned.is_some() {
+                    // a replay: one plain new id, which keeps it small
+                    self.fresh += 1;
+                    sx::string(&format!("new{}", self.fresh))
+                } else {
+                    self.e.fresh_value("newId", &Ty::Id)
+                };
                 // trusted: a new id is no key of any state yet
                 let inv = self.e.inv(&Ty::Id, x.clone(), &self.env.clone());
                 self.e.assume(None, inv);
@@ -1650,16 +1764,28 @@ impl<'a> Run<'_, 'a> {
                 };
                 let c = self.eval(c, None, false);
                 let f = self.eval(f, None, false);
-                let V::Items(items, kind) = c else {
+                let V::Items(items, kind, binder) = c else {
                     return self.fail(
                         span,
                         format!("`$.{name}` reads a collection the verifier knows here"),
                     );
                 };
-                let preds = match self.apply_each(&items, &kind, &f, span) {
+                let preds = match self.apply_each(&items, &kind, binder.as_ref(), &f, span) {
                     Some(x) => x,
                     None => return V::Undef,
                 };
+                if let Some((var, sort)) = &binder {
+                    let g = items[0].guard.clone();
+                    let p0 = preds[0].clone();
+                    return match name {
+                        "count" => {
+                            let c = and(vec![g, p0]);
+                            V::T(self.e.count_where(var, sort, c), Ty::Int)
+                        }
+                        "any" => V::T(self.e.exists(var, sort, and(vec![g, p0])), Ty::Bool),
+                        _ => V::T(self.e.forall(var, sort, sx::implies(g, p0)), Ty::Bool),
+                    };
+                }
                 match name {
                     "count" => {
                         self.e.counts = true;
@@ -1670,7 +1796,11 @@ impl<'a> Run<'_, 'a> {
                                 ite(and(vec![it.guard.clone(), p.clone()]), a("1"), a("0"))
                             })
                             .collect();
-                        V::T(sum(terms), Ty::Int)
+                        let n = sum(terms);
+                        if !self.e.in_scope() {
+                            self.show(span, "`$.count(..)` gives".into(), Some(n.clone()));
+                        }
+                        V::T(n, Ty::Int)
                     }
                     "any" => V::T(
                         or(items
@@ -1698,6 +1828,7 @@ impl<'a> Run<'_, 'a> {
         &mut self,
         items: Vec<Item>,
         kind: ItemsKind,
+        binder: Option<(Sx, Sx)>,
         name: &str,
         args: &[ir::Expr],
         span: Span,
@@ -1708,9 +1839,18 @@ impl<'a> Run<'_, 'a> {
         let f = self.eval(f, None, false);
         match name {
             "filter" | "some" | "every" => {
-                let Some(preds) = self.apply_each(&items, &kind, &f, span) else {
+                let Some(preds) = self.apply_each(&items, &kind, binder.as_ref(), &f, span) else {
                     return V::Undef;
                 };
+                if let (Some((var, sort)), "some" | "every") = (&binder, name) {
+                    let g = items[0].guard.clone();
+                    let p0 = preds[0].clone();
+                    return if name == "some" {
+                        V::T(self.e.exists(var, sort, and(vec![g, p0])), Ty::Bool)
+                    } else {
+                        V::T(self.e.forall(var, sort, sx::implies(g, p0)), Ty::Bool)
+                    };
+                }
                 match name {
                     "filter" => V::Items(
                         items
@@ -1723,6 +1863,7 @@ impl<'a> Run<'_, 'a> {
                             })
                             .collect(),
                         kind,
+                        binder,
                     ),
                     "some" => V::T(
                         or(items
@@ -1743,7 +1884,7 @@ impl<'a> Run<'_, 'a> {
                 }
             }
             "map" => {
-                let Some(vals) = self.apply_values(&items, &kind, &f, span) else {
+                let Some(vals) = self.apply_values(&items, &kind, binder.as_ref(), &f, span) else {
                     return V::Undef;
                 };
                 let ty = vals.first().map(|(_, t)| t.clone()).unwrap_or(Ty::Error);
@@ -1756,7 +1897,7 @@ impl<'a> Run<'_, 'a> {
                         elem: x,
                     })
                     .collect();
-                V::Items(items, ItemsKind::Of(ty))
+                V::Items(items, ItemsKind::Of(ty), binder)
             }
             _ => self.fail(
                 span,
@@ -1770,6 +1911,7 @@ impl<'a> Run<'_, 'a> {
         &mut self,
         items: &[Item],
         kind: &ItemsKind,
+        binder: Option<&(Sx, Sx)>,
         f: &V,
         span: Span,
     ) -> Option<Vec<(Sx, Ty)>> {
@@ -1787,7 +1929,11 @@ impl<'a> Run<'_, 'a> {
             if !self.bind_param(param, kind, it, span) {
                 return None;
             }
+            let scope = binder.map(|(v, s)| self.e.enter(v.clone(), s.clone()));
             let v = self.eval(body, None, false);
+            if let Some(m) = scope {
+                self.e.leave(m);
+            }
             self.vars.truncate(mark);
             match v {
                 V::T(x, t) => out.push((x, t)),
@@ -1841,6 +1987,7 @@ impl<'a> Run<'_, 'a> {
         &mut self,
         items: &[Item],
         kind: &ItemsKind,
+        binder: Option<&(Sx, Sx)>,
         f: &V,
         span: Span,
     ) -> Option<Vec<Sx>> {
@@ -1858,7 +2005,11 @@ impl<'a> Run<'_, 'a> {
             if !self.bind_param(param, kind, it, span) {
                 return None;
             }
+            let scope = binder.map(|(v, s)| self.e.enter(v.clone(), s.clone()));
             let v = self.eval(body, Some(&Ty::Bool), false);
+            if let Some(m) = scope {
+                self.e.leave(m);
+            }
             self.vars.truncate(mark);
             match v {
                 V::T(x, t) if matches!(self.e.base(&t), Ty::Bool) => out.push(x),
@@ -2056,6 +2207,25 @@ fn visit(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr)) {
     }
 }
 
+/// `x === null` or `x == null` (true: null when the test holds), and
+/// `!==`/`!=` (false), on a plain variable.
+fn null_test(e: &ir::Expr) -> Option<(String, bool)> {
+    let ExprKind::Binary { op, lhs, rhs } = &e.kind else {
+        return None;
+    };
+    let is_null = |x: &ir::Expr| matches!(x.kind, ExprKind::Null | ExprKind::Undefined);
+    let name = match (&lhs.kind, &rhs.kind) {
+        (ExprKind::Var(n), _) if is_null(rhs) => n.clone(),
+        (_, ExprKind::Var(n)) if is_null(lhs) => n.clone(),
+        _ => return None,
+    };
+    match op {
+        BinOp::Eq => Some((name, true)),
+        BinOp::Ne => Some((name, false)),
+        _ => None,
+    }
+}
+
 fn is_num(t: &Ty) -> bool {
     matches!(t, Ty::Int | Ty::Time | Ty::Duration)
 }
@@ -2128,20 +2298,7 @@ fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solv
             ids.join(" ")
         ));
     }
-    extra.push_str("(echo \"--values--\")\n");
-    let mut terms = Vec::new();
-    for (g, _) in &r.goals {
-        terms.push(g.clone());
-    }
-    for s in &r.shows {
-        if let Some(t) = &s.term {
-            terms.push(t.to_string());
-        }
-        for (p, k, v) in &s.entries {
-            terms.extend([p.to_string(), k.to_string(), v.to_string()]);
-        }
-    }
-    extra.push_str(&format!("(get-value ({}))\n", terms.join(" ")));
+    extra.push_str(&value_queries(r));
     // Plain names first, which give readable counterexamples (only a
     // counterexample counts there: the names restrict the search); then
     // the relaxation, whose "holds" is final; then everything in full.
@@ -2196,6 +2353,103 @@ fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solv
         }
     }
     Ok(Answer::Unknown(last))
+}
+
+/// Whether a path holds for collections of every size. Only "no
+/// example" counts: examples from quantified facts may be partial.
+///
+/// `None` when it holds; otherwise the size of state its example needs,
+/// when there is one: the biggest count in it.
+fn prove_unbounded(
+    solver: &vow_solver::Solver,
+    r: &PathResult,
+) -> Result<Option<Option<usize>>, vow_solver::NotFound> {
+    let t0 = std::time::Instant::now();
+    let s = solver.with_timeout(solver.timeout().min(std::time::Duration::from_secs(10)));
+    let mut script = r.script_relaxed.clone();
+    if !r.ground_counts.is_empty() {
+        let ts: Vec<String> = r.ground_counts.iter().map(|t| t.to_string()).collect();
+        script.push_str(&format!(
+            "(echo \"--values--\")\n(get-value ({}))\n",
+            ts.join(" ")
+        ));
+    }
+    let text = s.run(&script)?;
+    if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
+        let _ = std::fs::write(
+            std::env::temp_dir().join(format!(
+                "vow-verify-{}-unbounded.smt2",
+                r.what.replace(' ', "_")
+            )),
+            &r.script_relaxed,
+        );
+        eprintln!(
+            "{}: unbounded: {} ({:?})",
+            r.what,
+            text.lines().next().unwrap_or(""),
+            t0.elapsed()
+        );
+    }
+    if let vow_solver::Answer::Unsat { .. } = vow_solver::parse_answer(&text) {
+        return Ok(None);
+    }
+    let size = values_after(&text)
+        .iter()
+        .filter_map(|(_, v)| v.to_string().parse::<usize>().ok())
+        .max();
+    Ok(Some(size))
+}
+
+/// Replay a path on a pinned state: everything is exact there, so an
+/// example is a real counterexample.
+fn replay(
+    solver: &vow_solver::Solver,
+    r: &PathResult,
+) -> Result<Option<Answer>, vow_solver::NotFound> {
+    if !r.approx.is_empty() || !r.lazy.is_empty() {
+        return Ok(None);
+    }
+    let t0 = std::time::Instant::now();
+    let script = format!("{}{}", r.script_relaxed, value_queries(r));
+    let text = solver.run(&script)?;
+    if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
+        let _ = std::fs::write(
+            std::env::temp_dir().join(format!(
+                "vow-verify-{}-replay.smt2",
+                r.what.replace(' ', "_")
+            )),
+            &script,
+        );
+        eprintln!(
+            "{}: replay: {} ({:?})",
+            r.what,
+            text.lines().next().unwrap_or(""),
+            t0.elapsed()
+        );
+    }
+    Ok(match vow_solver::parse_answer(&text) {
+        vow_solver::Answer::Sat => Some(breaks(r, &values_after(&text))),
+        _ => None,
+    })
+}
+
+/// What to print after a check to show a counterexample.
+fn value_queries(r: &PathResult) -> String {
+    let mut extra = String::from("(echo \"--values--\")\n");
+    let mut terms = Vec::new();
+    for (g, _) in &r.goals {
+        terms.push(g.clone());
+    }
+    for s in &r.shows {
+        if let Some(t) = &s.term {
+            terms.push(t.to_string());
+        }
+        for (p, k, v) in &s.entries {
+            terms.extend([p.to_string(), k.to_string(), v.to_string()]);
+        }
+    }
+    extra.push_str(&format!("(get-value ({}))\n", terms.join(" ")));
+    extra
 }
 
 /// The `(get-value ..)` pairs printed after the marker.
@@ -2275,18 +2529,33 @@ fn breaks(r: &PathResult, values: &[(Sx, Sx)]) -> Answer {
             format!("line {}: ", s.line)
         };
         if !s.entries.is_empty() {
-            let shown: Vec<String> = s
+            let mut shown: Vec<String> = s
                 .entries
                 .iter()
-                .filter(|(p, _, _)| lookup(&p.to_string()).as_deref() == Some("true"))
+                .filter(|(p, _, _)| {
+                    p.to_string() == "true" || lookup(&p.to_string()).as_deref() == Some("true")
+                })
                 .map(|(_, k, v)| {
-                    let k = lookup(&k.to_string()).unwrap_or_else(|| "?".into());
+                    let k = lookup(&k.to_string()).unwrap_or_else(|| pretty(k));
                     match lookup(&v.to_string()) {
                         Some(v) if v != "true" => format!("{k}: {v}"),
                         _ => k,
                     }
                 })
                 .collect();
+            // a big state: the first few entries, and how many more
+            if shown.len() > 4 {
+                let more = shown.len() - 3;
+                shown.truncate(3);
+                shown.push(format!("… and {more} more"));
+                trace.push(format!(
+                    "{at}{} ({} entries) {{{}}}",
+                    s.text,
+                    more + 3,
+                    shown.join(", ")
+                ));
+                continue;
+            }
             trace.push(format!("{at}{} {{{}}}", s.text, shown.join(", ")));
             continue;
         }
