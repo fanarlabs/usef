@@ -1,0 +1,22 @@
+// Std/Money: a sketch the spec relies on until the module is designed.
+module Money
+
+use Std/Number
+
+pub type Amount   = Decimal { it.scale <= 2 && it >= 0 && it <= 1_000_000_000 }
+pub type Rounding { HalfEven  HalfUp  Down  Up }
+
+trust "opaque: implemented in TypeScript; only its facts are known"
+pub fn round(x: Decimal, scale: Number.Nat, mode: Rounding): Decimal
+
+trust "rounding gives at most scale places"
+lemma roundScale(x: Decimal, scale: Number.Nat, mode: Rounding) =
+  round(x, scale, mode).scale <= scale
+
+trust "values that already fit are kept"
+lemma roundKeeps(x: Decimal, scale: Number.Nat, mode: Rounding) =
+  x.scale <= scale => round(x, scale, mode) == x
+
+trust "rounding keeps order"
+lemma roundMonotone(x: Decimal, y: Decimal, scale: Number.Nat, mode: Rounding) =
+  x <= y => round(x, scale, mode) <= round(y, scale, mode)

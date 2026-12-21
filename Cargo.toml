@@ -14,6 +14,9 @@ vow_span = { path = "crates/vow_span" }
 vow_diagnostics = { path = "crates/vow_diagnostics" }
 vow_syntax = { path = "crates/vow_syntax" }
 vow_parser = { path = "crates/vow_parser" }
+vow_hir = { path = "crates/vow_hir" }
+vow_project = { path = "crates/vow_project" }
+vow_check = { path = "crates/vow_check" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

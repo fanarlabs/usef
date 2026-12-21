@@ -1,0 +1,125 @@
+module Todos
+
+use Session
+use Clock
+use Postgres
+use Std/Number
+
+pub type TodoId = Id
+pub type Title  = String { it.length > 0 && it.length <= 200 }
+pub type Limit  = Int { it > 0 && it <= 1_000 }
+
+pub type Todo {
+  id          : TodoId
+  owner       : Session.UserId
+  title       : Title
+  done        : Bool
+  createdAt   : Time
+  completedAt : Time?
+  rule doneMeansCompleted = done == (completedAt != null)
+}
+
+pub error NotSignedIn {}
+pub error NotFound    { id: TodoId }
+pub error NotYours    { id: TodoId }
+pub error TooMany     { limit: Limit }
+
+state todos : Map<TodoId, Todo>
+
+store todos in Postgres.table("todos") {
+  key         = id("id")
+  id          = key
+  owner       = id("owner_id")
+  title       = text("title")
+  done        = bool("done")
+  createdAt   = timestamp("created_at")
+  completedAt = nullable(timestamp("completed_at"))
+}
+
+rule keyIsId = todos.all { (k, t) -> k == t.id }
+
+rule limitPerUser = todos.values.all { t -> countFor(t.owner) <= 100 }
+
+rule completedGetPurged = todos.values.all {
+  it.done => eventually(it.id !in todos, 31.days)
+}
+
+fn countFor(user: Session.UserId): Number.Nat =
+  todos.values.count { it.owner == user }
+
+pub fn mine(): List<Todo> =
+  todos.values.filter { it.owner == Session.user() }
+
+pub action add(title: Title)
+  -> todo: Todo
+  errors NotSignedIn | TooMany
+{
+  user : Session.UserId? = Session.user()
+
+  fails {
+    NotSignedIn() when user == null
+    TooMany(100)  when before.countFor(user) >= 100
+  }
+  changes { todos[todo.id] }
+  then {
+    todo.id !in before.todos
+    todo.owner       == user
+    todo.title       == title
+    todo.done        == false
+    todo.createdAt   == Clock.now()
+    todo.completedAt == null
+    after.todos[todo.id] == todo
+  }
+}
+
+pub action complete(id: TodoId)
+  errors NotSignedIn | NotFound | NotYours
+{
+  todo : Todo? = before.todos[id]
+
+  fails {
+    NotSignedIn() when Session.user() == null
+    NotFound(id)  when todo == null
+    NotYours(id)  when todo.owner != Session.user()
+  }
+  changes { todos[id].done, todos[id].completedAt }
+  then {
+    after.todos[id].done == true
+    after.todos[id].completedAt == (todo.completedAt ?: Clock.now())
+  }
+}
+
+pub action remove(id: TodoId)
+  errors NotSignedIn | NotFound | NotYours
+{
+  todo : Todo? = before.todos[id]
+
+  fails {
+    NotSignedIn() when Session.user() == null
+    NotFound(id)  when todo == null
+    NotYours(id)  when todo.owner != Session.user()
+  }
+  changes { todos[id] }
+  then    { id !in after.todos }
+}
+
+auto action purge(id: TodoId)
+  on {
+    before.todos[id]?.done == true
+    Clock.now() - before.todos[id].completedAt >= 30.days
+  }
+  within 1.day
+{
+  changes { todos[id] }
+  then    { id !in after.todos }
+}
+
+// internal only: callers promise the id is free and the owner is under the limit
+pub action restore(todo: Todo) {
+  needs {
+    todo.id !in before.todos
+    before.countFor(todo.owner) < 100
+  }
+  changes { todos[todo.id] }
+  then    { after.todos[todo.id] == todo }
+}

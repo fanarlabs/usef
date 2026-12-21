@@ -18,3 +18,6 @@ vow_span.workspace = true
 vow_diagnostics.workspace = true
 vow_syntax.workspace = true
 vow_parser.workspace = true
+vow_project.workspace = true
+vow_check.workspace = true
+vow_hir.workspace = true

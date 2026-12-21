@@ -1,0 +1,5 @@
+// Std/Number: ready-made refined number types.
+module Number
+
+// whole numbers, 0 or more
+pub type Nat = Int { it >= 0 }

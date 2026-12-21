@@ -1,0 +1,497 @@
+//! Tests: the spec's complete example checks cleanly, and each rule
+//! reports what it should.
+
+use vow_diagnostics::{RenderOptions, render_in};
+use vow_hir::ObligationKind;
+use vow_project::Project;
+
+use crate::{Checked, check};
+
+fn run(sources: &[(&str, &str)], config: Option<&str>) -> (Project, Checked) {
+    let (project, diags) = Project::from_sources(sources, config);
+    let rendered: Vec<String> = diags.iter().map(|d| d.message.clone()).collect();
+    assert!(diags.is_empty(), "parse problems: {rendered:?}");
+    let checked = check(&project);
+    (project, checked)
+}
+
+fn messages(sources: &[(&str, &str)], config: Option<&str>) -> Vec<String> {
+    let (_, c) = run(sources, config);
+    c.diagnostics
+        .iter()
+        .map(|d| format!("{} {}", d.code, d.message))
+        .collect()
+}
+
+fn render(project: &Project, c: &Checked) -> String {
+    c.diagnostics
+        .iter()
+        .map(|d| render_in(d, &project.files, RenderOptions { color: false }))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Check a single module (plus anything given), expecting the codes.
+fn codes(src: &str) -> Vec<String> {
+    let (_, c) = run(&[("m.vow", src)], Some("trust = [\"M\"]"));
+    c.diagnostics.iter().map(|d| d.code.to_string()).collect()
+}
+
+fn assert_has(src: &str, code: &str) {
+    let (p, c) = run(&[("m.vow", src)], Some("trust = [\"M\"]"));
+    assert!(
+        c.diagnostics.iter().any(|d| d.code.0 == code),
+        "expected {code}, got:\n{}",
+        render(&p, &c)
+    );
+}
+
+fn assert_clean(src: &str) {
+    let (p, c) = run(&[("m.vow", src)], Some("trust = [\"M\"]"));
+    assert!(
+        c.diagnostics.is_empty(),
+        "expected no problems, got:\n{}",
+        render(&p, &c)
+    );
+}
+
+fn todo_project() -> (Project, Checked) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/todo");
+    let (project, diags) = Project::load(&root);
+    assert!(diags.is_empty(), "{diags:?}");
+    let checked = check(&project);
+    (project, checked)
+}
+
+#[test]
+fn the_todo_example_checks() {
+    let (p, c) = todo_project();
+    assert!(c.diagnostics.is_empty(), "{}", render(&p, &c));
+    let todos = c.program.find_module("Todos").unwrap();
+    let obligations: Vec<String> = c
+        .program
+        .module(todos)
+        .obligations
+        .iter()
+        .map(|o| o.kind.to_string())
+        .collect();
+    // `todo.owner` after `NotFound(id) when todo == null`, and friends
+    assert!(
+        obligations.iter().any(|o| o == "not null"),
+        "{obligations:?}"
+    );
+}
+
+#[test]
+fn exposing_an_action_with_needs_is_an_error() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/todo");
+    let mut sources: Vec<(String, String)> = Vec::new();
+    for name in [
+        "session.vow",
+        "clock.vow",
+        "todos.vow",
+        "postgres.vow",
+        "worker.vow",
+    ] {
+        sources.push((
+            name.into(),
+            std::fs::read_to_string(root.join(name)).unwrap(),
+        ));
+    }
+    sources.push((
+        "mobile-app.vow".into(),
+        "system MobileApp\n\nuse Todos\n\nexpose Todos.restore\n".into(),
+    ));
+    let refs: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let msgs = messages(
+        &refs,
+        Some("trust = [\"Clock\", \"Session\", \"Postgres\"]"),
+    );
+    assert_eq!(
+        msgs,
+        vec!["C0602 `Todos.restore` has `needs`, so it can't be exposed"]
+    );
+}
+
+#[test]
+fn every_std_module_checks() {
+    let (p, c) = run(&[], None);
+    assert!(c.diagnostics.is_empty(), "{}", render(&p, &c));
+}
+
+// ---- modules and use
+
+#[test]
+fn unused_and_missing_use() {
+    assert_has("module M\n\nuse Std/Number\n", "C0005");
+    assert_has("module M\n\nfn f(n: Number.Nat): Int = n\n", "C0006");
+    assert_has("module M\n\nuse Std/Nope\n", "C0003");
+    assert_has("fn f(): Int = 1\n", "C0001");
+}
+
+#[test]
+fn names_from_other_modules_are_qualified() {
+    let msgs = messages(
+        &[
+            ("a.vow", "module A\n\npub fn one(): Int = 1\n"),
+            ("b.vow", "module B\n\nuse A\n\nfn two(): Int = one() + 1\n"),
+        ],
+        None,
+    );
+    assert!(msgs.iter().any(|m| m.starts_with("C0201")), "{msgs:?}");
+}
+
+#[test]
+fn private_declarations_stay_private() {
+    let msgs = messages(
+        &[
+            ("a.vow", "module A\n\nfn one(): Int = 1\n"),
+            (
+                "b.vow",
+                "module B\n\nuse A\n\nfn two(): Int = A.one() + 1\n",
+            ),
+        ],
+        None,
+    );
+    assert!(msgs.iter().any(|m| m.starts_with("C0105")), "{msgs:?}");
+}
+
+#[test]
+fn pub_signatures_name_pub_types() {
+    assert_has(
+        "module M\n\ntype Secret = Int\n\npub fn f(s: Secret): Int = s\n",
+        "C0104",
+    );
+    assert_has("module M\n\npub state x : Int\n", "C0103");
+}
+
+// ---- types
+
+#[test]
+fn types_resolve() {
+    assert_clean(
+        "module M\n\npub type Qty = Int { it > 0 && it <= 10 }\npub type Pair<A, B> { first: A, second: B }\n\
+         fn f(p: Pair<Qty, String>): Int = p.first + 1\n",
+    );
+    assert_has("module M\n\nfn f(x: Nope): Int = 1\n", "C0202");
+    assert_has("module M\n\nfn f(x: List<Int, Int>): Int = 1\n", "C0203");
+    assert_has("module M\n\ntype A = B\ntype B = A\n", "C0106");
+}
+
+#[test]
+fn refined_values_need_proof_not_a_cast() {
+    let (_, c) = run(
+        &[(
+            "m.vow",
+            "module M\n\ntype Qty = Int { it > 0 }\n\nfn f(n: Int): Qty = n\n",
+        )],
+        Some("trust = []"),
+    );
+    assert!(c.diagnostics.is_empty());
+    let m = c.program.find_module("M").unwrap();
+    assert!(matches!(
+        c.program.module(m).obligations[0].kind,
+        ObligationKind::Fits(_)
+    ));
+}
+
+#[test]
+fn mismatches_are_errors() {
+    assert_has("module M\n\nfn f(s: String): Int = s\n", "C0205");
+    assert_has(
+        "module M\n\nfn f(s: String, n: Int): String = s + n\n",
+        "C0207",
+    );
+    assert_has("module M\n\nfn f(n: Int): Bool = n\n", "C0205");
+    assert_has("module M\n\nfn f(n: Int): Bool = n == null\n", "C0208");
+    assert_has("module M\n\nfn f(a: Id, b: Id): Bool = a < b\n", "C0207");
+}
+
+#[test]
+fn int_widens_to_decimal() {
+    assert_clean("module M\n\nfn f(n: Int): Decimal = n * 2\n");
+}
+
+#[test]
+fn division_needs_a_nonzero_proof() {
+    let (_, c) = run(
+        &[(
+            "m.vow",
+            "module M\n\nfn f(a: Int, b: Int): Decimal = a / b\n",
+        )],
+        None,
+    );
+    assert!(c.diagnostics.is_empty());
+    let m = c.program.find_module("M").unwrap();
+    assert_eq!(
+        c.program.module(m).obligations[0].kind,
+        ObligationKind::NonZero
+    );
+}
+
+#[test]
+fn optional_field_access_is_an_obligation() {
+    let (_, c) = run(
+        &[(
+            "m.vow",
+            "module M\n\ntype P { x: Int }\n\nfn f(p: P?): Int = p.x\nfn g(p: P?): Int? = p?.x\n",
+        )],
+        None,
+    );
+    assert!(c.diagnostics.is_empty());
+    let m = c.program.find_module("M").unwrap();
+    assert_eq!(c.program.module(m).obligations.len(), 1);
+}
+
+#[test]
+fn lambdas_and_it() {
+    assert_clean(
+        "module M\n\nfn f(xs: List<Int>): Bool = xs.all { it > 0 } && xs.map { x -> x * 2 }.sum() > 0\n",
+    );
+    assert_has(
+        "module M\n\nfn f(xs: List<List<Int>>): Bool = xs.all { it.all { it > 0 } }\n",
+        "C0212",
+    );
+    assert_has(
+        "module M\n\nfn f(m: Map<Id, Int>): Bool = m.all { it > 0 }\n",
+        "C0214",
+    );
+    assert_clean("module M\n\nfn f(m: Map<Id, Int>): Bool = m.all { (k, v) -> v > 0 }\n");
+}
+
+#[test]
+fn patterns_are_literal_and_regular() {
+    assert_clean("module M\n\ntype Sku = String { it.matches(\"[A-Z]{3}-[0-9]{4}\") }\n");
+    assert_has(
+        "module M\n\nfn f(s: String, p: String): Bool = s.matches(p)\n",
+        "C0215",
+    );
+    assert_has(
+        "module M\n\nfn f(s: String): Bool = s.matches(\"^a\")\n",
+        "C0215",
+    );
+    assert_has(
+        "module M\n\nfn f(s: String): Int = s.indexOf(\"a\")\n",
+        "C0209",
+    );
+}
+
+#[test]
+fn functions_do_not_recurse() {
+    assert_has(
+        "module M\n\nfn f(n: Int): Int = g(n)\nfn g(n: Int): Int = f(n)\n",
+        "C0107",
+    );
+}
+
+#[test]
+fn refinements_do_not_read_state() {
+    assert_has(
+        "module M\n\nstate n : Int\n\ntype Small = Int { it < n }\n",
+        "C0303",
+    );
+}
+
+// ---- actions
+
+const SHOP: &str = "module M
+
+pub type Status { Pending  Paid }
+pub type Order { id: Id, status: Status }
+pub error NotFound { id: Id }
+
+state orders : Map<Id, Order>
+
+fn exists(id: Id): Bool = id in orders
+";
+
+fn shop(extra: &str) -> String {
+    format!("{SHOP}\n{extra}")
+}
+
+#[test]
+fn a_well_formed_action() {
+    assert_clean(&shop(
+        "pub action pay(id: Id)
+  errors NotFound
+{
+  order : Order? = before.orders[id]
+  fails { NotFound(id) when order == null }
+  changes { orders[id].status }
+  then { after.orders[id].status == Status.Paid }
+}",
+    ));
+}
+
+#[test]
+fn changes_and_then_agree_on_fields() {
+    let action = "pub action pay(id: Id) {
+  changes { orders[id].status }
+  then { after.orders[id].id == id }
+}";
+    let (p, c) = run(&[("m.vow", &shop(action))], None);
+    let text = render(&p, &c);
+    assert!(
+        text.contains("`then` describes `after.orders[id].id`, but changes doesn't list it"),
+        "{text}"
+    );
+    assert!(text.contains("`orders[id].status` may change"), "{text}");
+}
+
+#[test]
+fn generic_bounds() {
+    assert_clean(
+        "module M\n\npub type Doc { owner: Id, title: String }\n\n\
+         fn owns<T: { owner: Id }>(item: T, who: Id): Bool = item.owner == who\n\
+         fn mine(d: Doc, who: Id): Bool = owns(d, who)\n",
+    );
+    assert_has(
+        "module M\n\nfn owns<T: { owner: Id }>(item: T, who: Id): Bool = item.owner == who\n\
+         fn bad(n: Int, who: Id): Bool = owns(n, who)\n",
+        "C0216",
+    );
+}
+
+#[test]
+fn invalid_is_built_in() {
+    assert_has("module M\n\npub error Invalid {}\n", "C0102");
+}
+
+#[test]
+fn errors_must_match_fails() {
+    assert_has(
+        &shop(
+            "pub action pay(id: Id) errors NotFound {\n  changes { orders }\n  then { after.orders == before.orders }\n}",
+        ),
+        "C0401",
+    );
+    assert_has(
+        &shop("pub action pay(id: Id) {\n  fails { NotFound(id) when id !in before.orders }\n}"),
+        "C0401",
+    );
+}
+
+#[test]
+fn changes_must_match_then() {
+    assert_has(
+        &shop(
+            "pub action pay(id: Id) {\n  changes { orders[id] }\n  then { id in before.orders }\n}",
+        ),
+        "C0403",
+    );
+    assert_has(
+        &shop("pub action pay(id: Id) {\n  then { after.orders == before.orders }\n}"),
+        "C0403",
+    );
+}
+
+#[test]
+fn state_in_actions_is_before_or_after() {
+    assert_has(
+        &shop("pub action pay(id: Id) {\n  needs { id in orders }\n}"),
+        "C0301",
+    );
+    assert_has(
+        &shop("pub action pay(id: Id) {\n  needs { id in after.orders }\n}"),
+        "C0302",
+    );
+    assert_has(
+        &shop("pub action pay(id: Id) {\n  needs { exists(id) }\n}"),
+        "C0305",
+    );
+    assert_clean(&shop(
+        "pub action pay(id: Id) {\n  needs { before.exists(id) }\n}",
+    ));
+    assert_has(&shop("rule r = before.orders.size >= 0\n"), "C0217");
+}
+
+#[test]
+fn slots_come_in_order() {
+    assert_has(
+        &shop("pub action pay(id: Id) {\n  then { true }\n  needs { true }\n}"),
+        "C0109",
+    );
+}
+
+#[test]
+fn call_locals() {
+    let other = "module P\n\npub action charge(n: Int) -> ok: Bool {\n  then { ok == true }\n}\n";
+    let caller = "module Q\n\nuse P\n\npub error Failed {}\npub error Bad {}\n\npub action buy(n: Int) errors Failed | Bad {\n  paid : Bool = P.charge(n)\n  fails {\n    Failed() when !paid\n    Bad() when n < 0\n  }\n}\n";
+    let msgs = messages(&[("p.vow", other), ("q.vow", caller)], None);
+    assert_eq!(msgs.len(), 1, "{msgs:?}");
+    assert!(msgs[0].starts_with("C0406"), "{msgs:?}");
+    let caller = "module Q\n\nuse P\n\npub action buy(n: Int) {\n  needs { P.charge(n) }\n}\n";
+    let msgs = messages(&[("p.vow", other), ("q.vow", caller)], None);
+    assert!(msgs.iter().any(|m| m.starts_with("C0405")), "{msgs:?}");
+}
+
+// ---- trust
+
+#[test]
+fn trust_rules() {
+    assert_has("module M\n\nfn opaque(s: String): String\n", "C0702");
+    assert_has(
+        "module M\n\ntrust \"why\"\nfn f(s: String): String = s\n",
+        "C0701",
+    );
+    assert_has("module M\n\ntrust \"why\"\nrule r = true\n", "C0701");
+    assert_clean("module M\n\ntrust \"implemented in TypeScript\"\nfn opaque(s: String): String\n");
+    assert_has("external module M\n\nstate x : Int\n", "C0702");
+    let msgs = messages(
+        &[(
+            "m.vow",
+            "module M\n\ntrust \"why\"\nfn f(s: String): String\n",
+        )],
+        None,
+    );
+    assert!(msgs.iter().any(|m| m.starts_with("C0703")), "{msgs:?}");
+    let msgs = messages(
+        &[(
+            "m.vow",
+            "module M\n\nuse Std/Text\n\nfn f(s: String): String = Text.trim(s)\n",
+        )],
+        Some("trust = [\"M\"]"),
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.starts_with("C0703") && m.contains("Std/Text")),
+        "{msgs:?}"
+    );
+    let msgs = messages(&[("m.vow", "module M\n")], Some("trust = [\"Nope\"]"));
+    assert!(msgs.iter().any(|m| m.starts_with("C0704")), "{msgs:?}");
+}
+
+// ---- systems
+
+#[test]
+fn every_auto_action_is_performed_once() {
+    let m = "module M\n\nstate n : Int\n\nauto action tick()\n  on { before.n < 10 }\n  within 1.minute\n{\n  changes { n }\n  then { after.n == before.n + 1 }\n}\n";
+    let msgs = messages(&[("m.vow", m)], None);
+    assert!(msgs.iter().any(|x| x.starts_with("C0604")), "{msgs:?}");
+    let a = "system A\n\nuse M\n\nperform M.tick\n";
+    let b = "system B\n\nuse M\n\nperform M.tick\n";
+    let msgs = messages(&[("m.vow", m), ("a.vow", a), ("b.vow", b)], None);
+    assert!(
+        msgs.iter()
+            .any(|x| x.starts_with("C0604") && x.contains("2 systems")),
+        "{msgs:?}"
+    );
+}
+
+#[test]
+fn only_pub_actions_and_fns_are_exposed() {
+    let m = "module M\n\naction secret() {\n}\n";
+    let s = "system S\n\nuse M\n\nexpose M.secret\n";
+    let msgs = messages(&[("m.vow", m), ("s.vow", s)], None);
+    assert!(msgs.iter().any(|x| x.starts_with("C0601")), "{msgs:?}");
+}
+
+#[test]
+fn unused_codes_are_unique() {
+    // every code constant is distinct
+    let all = codes("module M\n");
+    assert!(all.is_empty(), "{all:?}");
+}

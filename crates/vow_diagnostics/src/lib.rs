@@ -7,7 +7,7 @@
 use std::fmt;
 
 use ariadne::{Config, IndexType, Label as ALabel, Report, ReportKind, Source};
-use vow_span::{SourceFile, Span};
+use vow_span::{FileId, SourceFile, SourceMap, Span};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum Severity {
@@ -43,6 +43,8 @@ pub struct Diagnostic {
     pub labels: Vec<Label>,
     /// Extra lines shown under the source excerpt, such as a hint.
     pub notes: Vec<String>,
+    /// The file the labels point into, when there is more than one file.
+    pub file: Option<FileId>,
 }
 
 impl Diagnostic {
@@ -53,7 +55,22 @@ impl Diagnostic {
             message: message.into(),
             labels: Vec::new(),
             notes: Vec::new(),
+            file: None,
         }
+    }
+
+    /// A warning: reported, but it does not stop the build.
+    pub fn warning(code: Code, message: impl Into<String>) -> Self {
+        Diagnostic {
+            severity: Severity::Warning,
+            ..Diagnostic::error(code, message)
+        }
+    }
+
+    /// Say which file the labels point into.
+    pub fn in_file(mut self, file: FileId) -> Self {
+        self.file = Some(file);
+        self
     }
 
     /// The main place the problem is, with a short message.
@@ -134,6 +151,34 @@ pub fn render(diag: &Diagnostic, file: &SourceFile, opts: RenderOptions) -> Stri
         .write((name, Source::from(file.text())), &mut out)
         .expect("writing to a Vec cannot fail");
     String::from_utf8(out).expect("ariadne writes UTF-8")
+}
+
+/// Render a diagnostic from a project, finding its file in `files`.
+/// A diagnostic with no file is shown without a source excerpt.
+pub fn render_in(diag: &Diagnostic, files: &SourceMap, opts: RenderOptions) -> String {
+    match diag.file {
+        Some(id) => render(diag, files.get(id), opts),
+        None => {
+            let mut s = format!(
+                "[{}] {}: {}\n",
+                diag.code,
+                severity_word(diag.severity),
+                diag.message
+            );
+            for n in &diag.notes {
+                s.push_str(&format!("  Note: {n}\n"));
+            }
+            s
+        }
+    }
+}
+
+fn severity_word(s: Severity) -> &'static str {
+    match s {
+        Severity::Error => "Error",
+        Severity::Warning => "Warning",
+        Severity::Note => "Advice",
+    }
 }
 
 /// Render many diagnostics, one after another.

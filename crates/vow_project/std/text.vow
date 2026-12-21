@@ -1,0 +1,149 @@
+// Std/Text: the fixed, blessed set of string functions.
+module Text
+
+use Std/Number
+
+pub type Ascii = String { isAscii(it) }
+pub type Sep   = String { it.length > 0 }
+
+// text already in Unicode Normalization Form C
+pub type Nfc   = String { normalize(it) == it }
+
+pub fn isEmpty(s: String): Bool =
+  s.length == 0
+
+pub fn isBlank(s: String): Bool =
+  s.matches("\s*")
+
+pub fn isAscii(s: String): Bool =
+  s.matches("[\x00-\x7F]*")
+
+pub fn isDigits(s: String): Bool =
+  s.matches("[0-9]+")
+
+pub fn isAlphaNum(s: String): Bool =
+  s.matches("[A-Za-z0-9]+")
+
+pub fn isOneLine(s: String): Bool =
+  !s.matches(".*[\n\r\x85\u2028\u2029].*")
+
+fn edgeSpace(s: String): Bool =
+  s.matches("\s.*") || s.matches(".*\s")
+
+trust "opaque: implemented in TypeScript; pinned by the fact below"
+pub fn truncate(s: String, n: Number.Nat): String
+
+trust "pinned: prefix of length min(n, len)"
+lemma truncateExact(s: String, n: Number.Nat) =
+  s.startsWith(truncate(s, n)) &&
+  truncate(s, n).length ==
+    (if (s.length <= n) s.length else n)
+
+trust "opaque: implemented in TypeScript; pinned by the fact below"
+pub fn stripPrefix(s: String, p: String): String?
+
+trust "pinned: p + rest == s"
+lemma stripPrefixExact(s: String, p: String) =
+  if (s.startsWith(p))
+    p + stripPrefix(s, p) == s
+  else
+    stripPrefix(s, p) == null
+
+trust "opaque: implemented in TypeScript; pinned by the facts below"
+pub fn trim(s: String): String
+
+trust "pinned: no space at either edge"
+lemma trimEdges(s: String) =
+  !edgeSpace(trim(s))
+
+trust "pinned: clean strings are kept"
+lemma trimKeeps(s: String) =
+  !edgeSpace(s) => trim(s) == s
+
+trust "pinned: outer space is dropped"
+lemma trimDrops(a: String, s: String, b: String) =
+  isBlank(a) && isBlank(b) =>
+    trim(a + s + b) == trim(s)
+
+// Unicode default case mapping, no locale
+trust "opaque: Std's version-pinned Unicode case tables"
+pub fn lower(s: String): String
+
+trust "opaque: Std's version-pinned Unicode case tables"
+pub fn upper(s: String): String
+
+trust "case mapping is idempotent"
+lemma lowerTwice(s: String) =
+  lower(lower(s)) == lower(s)
+
+trust "ASCII lowercasing is per letter"
+lemma lowerAscii(a: Ascii, b: Ascii) =
+  isAscii(lower(a)) &&
+  lower(a).length == a.length &&
+  !lower(a).matches(".*[A-Z].*") &&
+  lower(a + b) == lower(a) + lower(b)
+
+trust "ASCII without capitals is kept"
+lemma lowerAsciiKeeps(a: Ascii) =
+  !a.matches(".*[A-Z].*") => lower(a) == a
+
+trust "case mapping is idempotent"
+lemma upperTwice(s: String) =
+  upper(upper(s)) == upper(s)
+
+trust "ASCII uppercasing is per letter"
+lemma upperAscii(a: Ascii, b: Ascii) =
+  isAscii(upper(a)) &&
+  upper(a).length == a.length &&
+  !upper(a).matches(".*[a-z].*") &&
+  upper(a + b) == upper(a) + upper(b)
+
+trust "ASCII without lower-case letters is kept"
+lemma upperAsciiKeeps(a: Ascii) =
+  !a.matches(".*[a-z].*") => upper(a) == a
+
+// Unicode full case folding, no locale
+trust "opaque: Std's version-pinned Unicode case-folding tables"
+pub fn fold(s: String): String
+
+trust "folding is idempotent"
+lemma foldTwice(s: String) =
+  fold(fold(s)) == fold(s)
+
+trust "ASCII folding is lowercasing"
+lemma foldAscii(a: Ascii) =
+  fold(a) == lower(a)
+
+// Unicode NFC normalisation
+// normalizeTwice makes every result an Nfc
+trust "opaque: Std's version-pinned Unicode normalisation tables"
+pub fn normalize(s: String): String
+
+trust "NFC is idempotent"
+lemma normalizeTwice(s: String) =
+  normalize(normalize(s)) == normalize(s)
+
+trust "ASCII is already NFC"
+lemma normalizeAscii(a: Ascii) =
+  normalize(a) == a
+
+// Leftmost, non-overlapping split
+trust "opaque: implemented in TypeScript; only its facts are known"
+pub fn split(s: String, sep: Sep): List<String>
+
+trust "opaque: implemented in TypeScript; only its facts are known"
+pub fn join(parts: List<String>, sep: String): String
+
+trust "join undoes split"
+lemma joinSplit(s: String, sep: Sep) =
+  join(split(s, sep), sep) == s
+
+trust "split parts never contain sep"
+lemma splitParts(s: String, sep: Sep) =
+  split(s, sep).size >= 1 &&
+  split(s, sep).all { !it.contains(sep) }
+
+trust "join keeps every part"
+lemma joinParts(ps: List<String>, sep: String) =
+  ps.all { join(ps, sep).contains(it) } &&
+  join(ps, sep).length >= ps.sum { it.length }
