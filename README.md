@@ -19,6 +19,8 @@ A Cargo workspace with one crate per compiler stage. A stage depends only on the
 | `vow_solver` | Runs Z3 as a separate process and reads its answers |
 | `vow_codegen` | The target-neutral code IR: what any backend generates, lowered from the checked program |
 | `vow_codegen_ts` | The TypeScript backend: plain TypeScript, with a small runtime and no npm dependencies |
+| `vow_verify` | The verifier: a small body IR for implementations, and the engine that proves each action body against its contract with Z3 |
+| `vow_verify_ts` | Reads TypeScript implementations into the verifier's IR (oxc parser) |
 | `vow_cli` | The `vow` command; wiring only |
 
 Planned, in build-plan order: `vow_verify` (verifier). A Rust backend would be another `vow_codegen_<target>` crate reading the same IR.
@@ -43,11 +45,23 @@ Z3 must be installed (`brew install z3`, or `pip install z3-solver`); set `VOW_Z
 
 Actions return `{ ok: true, value } | { ok: false, error }` and never throw. What an action reaches (other modules, its own state) arrives in a plain `ctx` argument; everything async is a Promise. `crates/vow_codegen_ts/MAPPING.md` has the full mapping.
 
+### Verification
+
+`vow verify <folder> <impl.ts>...` proves that each action's implementation keeps its contract: it fails with the first `fails` line that fires (and changes nothing), it writes only what `changes` allows, and on success every `then` line, every invariant and every rule holds. Each answer is one of three:
+
+- **proven**, for every state with up to 3 entries per collection (`--bound N` to change it);
+- **counterexample**, with the contract line it breaks and a line-by-line trace of the input, the state before, the values along the path and the result;
+- **unknown**, with the reason. Unknown never counts as proven.
+
+    cargo run -p vow_cli -- verify tests/projects/todo tests/codegen/todo/impl/todos.ts
+
+It reads a small subset of plain async TypeScript (single request, no loops yet) and assumes that external reads such as `Clock.now()` are stable within one request and that `$.newId()` returns a fresh id. `crates/vow_verify/VERIFY.md` has the method, the subset and the limits.
+
 ## Tests
 
     cargo test --workspace
 
-The logic core's tests run Z3 and are skipped when it isn't installed (CI sets `VOW_REQUIRE_Z3=1` so they can't be skipped there).
+The logic core's and the verifier's tests run Z3 and are skipped when it isn't installed (CI sets `VOW_REQUIRE_Z3=1` so they can't be skipped there).
 
 `tests/corpus/` holds every example from the spec and the standard library doc (all must parse). `tests/edge/` holds edge cases (see `tests/reference/README.md` for which must be rejected). `tests/reference/` holds the frozen v0.3 grammar and the Python reference parser. For each `.vow` file, the `.tokens` file is the reference token stream and the `.tree` file is the reference syntax tree (or `REJECT`). The Rust lexer and parser must reproduce both exactly. To regenerate them (Python 3, `pip install lark`):
 
@@ -62,7 +76,7 @@ The logic core's tests run Z3 and are skipped when it isn't installed (CI sets `
 
 ## Diagnostic codes
 
-`L` codes come from the lexer (`crates/vow_syntax/src/lexer.rs`), `P` codes from the parser (`crates/vow_parser/src/codes.rs`), `V` codes from project loading (`crates/vow_project/src/lib.rs`), `C` codes from the type checker (`crates/vow_check/src/codes.rs`) `S` codes from the consistency check (`crates/vow_cli/src/main.rs`) and `G` codes from code generation (`crates/vow_codegen/src/lower.rs`). Common mistakes, such as chained comparisons or a lambda on the next line, have their own code and a hint.
+`L` codes come from the lexer (`crates/vow_syntax/src/lexer.rs`), `P` codes from the parser (`crates/vow_parser/src/codes.rs`), `V` codes from project loading (`crates/vow_project/src/lib.rs`), `C` codes from the type checker (`crates/vow_check/src/codes.rs`) `S` codes from the consistency check (`crates/vow_cli/src/main.rs`), `G` codes from code generation (`crates/vow_codegen/src/lower.rs`), `T` codes from reading TypeScript implementations (`crates/vow_verify_ts/src/lib.rs`) and `I` codes from the verifier (`crates/vow_verify/src/prove.rs`). Common mistakes, such as chained comparisons or a lambda on the next line, have their own code and a hint.
 
 ## Try it
 
@@ -71,6 +85,7 @@ The logic core's tests run Z3 and are skipped when it isn't installed (CI sets `
     cargo run -p vow_cli -- consistency tests/projects/todo
     cargo run -p vow_cli -- smt tests/projects/todo Todos.add
     cargo run -p vow_cli -- gen ts tests/projects/todo out/
+    cargo run -p vow_cli -- verify tests/projects/todo tests/codegen/todo/impl/todos.ts
     cargo run -p vow_cli -- check tests/corpus/*.vow
     cargo run -p vow_cli -- parse tests/corpus/spec-13.vow
     cargo run -p vow_cli -- tokens tests/corpus/spec-13.vow

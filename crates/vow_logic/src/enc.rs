@@ -131,6 +131,7 @@ struct Datatype {
     ctors: Vec<(Sx, Vec<(Sx, Sx)>)>,
 }
 
+#[allow(missing_debug_implementations)]
 pub struct Enc<'a> {
     pub p: &'a Program,
     pub bound: usize,
@@ -169,6 +170,9 @@ pub struct Enc<'a> {
     /// Datatypes in the order they can be declared.
     dt_order: Vec<usize>,
     depth: u32,
+    /// The Id flag of each string term, so a string checked once is
+    /// never checked again.
+    id_flags: HashMap<Sx, Sx>,
 }
 
 impl<'a> Enc<'a> {
@@ -200,6 +204,7 @@ impl<'a> Enc<'a> {
             counting: false,
             dt_order: Vec::new(),
             depth: 0,
+            id_flags: HashMap::new(),
         }
     }
 
@@ -581,7 +586,7 @@ impl<'a> Enc<'a> {
         }
     }
 
-    pub(crate) fn field_of(&mut self, ty: &Ty, x: Sx, field: &str) -> Option<Sx> {
+    pub fn field_of(&mut self, ty: &Ty, x: Sx, field: &str) -> Option<Sx> {
         self.select_field(ty, x, field).map(|(s, _)| s)
     }
 
@@ -927,7 +932,11 @@ impl<'a> Enc<'a> {
                 // at first, checked against the example after; see
                 // `Query::solve`.
                 let _ = size;
+                if let Some(ok) = self.id_flags.get(&x) {
+                    return ok.clone();
+                }
                 let ok = self.fresh_const("isid", a("Bool"));
+                self.id_flags.insert(x.clone(), ok.clone());
                 self.lazy.push((ok.clone(), x));
                 ok
             }

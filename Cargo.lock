@@ -807,6 +807,8 @@ dependencies = [
  "vow_solver",
  "vow_span",
  "vow_syntax",
+ "vow_verify",
+ "vow_verify_ts",
 ]
 
 [[package]]
@@ -913,7 +915,10 @@ dependencies = [
  "oxc_ast",
  "oxc_parser",
  "oxc_span",
+ "vow_check",
  "vow_diagnostics",
+ "vow_project",
+ "vow_solver",
  "vow_span",
  "vow_verify",
 ]
