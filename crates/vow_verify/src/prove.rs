@@ -637,10 +637,12 @@ impl Verifier<'_> {
             let at = s.find("(check-sat)").unwrap_or(s.len());
             format!("{}{decl}{negated}{}", &s[..at], &s[at..])
         };
+        // the goals decide which trusted lemmas are needed too
+        run.e.extra_terms = run.goals.iter().map(|(_, x)| x.clone()).collect();
         let (pooled, _) = run.e.script(Mode::Pooled);
         let (relaxed, _) = run.e.script(Mode::Relaxed);
         let (full, _) = run.e.script(Mode::Full);
-        let approx: Vec<String> = run.e.approx.iter().cloned().collect();
+        let approx = run.e.loose();
         Ok(PathResult {
             taken: run.taken.clone(),
             script_pooled: finish(pooled),

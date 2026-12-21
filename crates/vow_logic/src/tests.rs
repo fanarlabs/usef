@@ -251,6 +251,70 @@ fn std_text_lemmas_leave_no_stray_facts() {
     }
 }
 
+/// The Std/Text project's questions, answered with a short time limit.
+fn text_verdicts(then: &str) -> Vec<Verdict> {
+    let src = format!(
+        "module Notes\n\
+        use Std/Text\n\
+        pub action add(line: String) -> short: String {{\n\
+          then {{\n\
+            {then}\n\
+          }}\n\
+        }}\n"
+    );
+    let (project, diags) = Project::from_sources(
+        &[("notes.vow", &src)],
+        Some("trust = [\"Std/Text\", \"Std/Number\"]\n"),
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let checked = check(&project);
+    assert!(
+        checked.diagnostics.iter().all(|d| !d.is_error()),
+        "{:?}",
+        checked.diagnostics
+    );
+    let quick = Solver::z3(Duration::from_secs(2));
+    consistency(&checked.program, Options::default())
+        .into_iter()
+        .map(|q| q.solve(&quick).unwrap())
+        .collect()
+}
+
+/// A lemma about one call is stated for exactly the calls the contract
+/// makes, and lemmas about functions it never uses are left out, so
+/// the answer is a real example rather than "couldn't decide".
+#[test]
+fn std_text_lemmas_decide_consistency() {
+    let Some(_) = solver() else { return };
+    for then in [
+        "short == Text.truncate(line, 10)",
+        "short == Text.truncate(line, 10)\n short.length <= 10",
+        "Text.stripPrefix(line, \"#\") == short",
+    ] {
+        let vs = text_verdicts(then);
+        assert!(
+            vs.iter().all(|v| matches!(v, Verdict::Example)),
+            "{then}: {vs:?}"
+        );
+    }
+}
+
+/// A clash that only the lemmas show is still found.
+#[test]
+fn std_text_lemmas_still_find_clashes() {
+    let Some(_) = solver() else { return };
+    for then in [
+        "short == Text.truncate(line, 10)\n short.length > 10",
+        "short == Text.lower(Text.lower(line))\n short != Text.lower(line)",
+    ] {
+        let vs = text_verdicts(then);
+        assert!(
+            vs.iter().any(|v| matches!(v, Verdict::NoExample { .. })),
+            "{then}: {vs:?}"
+        );
+    }
+}
+
 /// The solver reads patterns as the generated runtime does: the rows of
 /// `tests/codegen/patterns.tsv` are also checked against `matches` in
 /// `tests/codegen/runtime.test.ts`.
