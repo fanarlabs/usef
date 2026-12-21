@@ -2,6 +2,7 @@
 (decl pub (type Ascii (= (ty String (refine (call isAscii it))))))
 (decl pub (type Sep (= (ty String (refine (> (. it length) 0))))))
 (decl pub (type Nfc (= (ty String (refine (== (call normalize it) it))))))
+(decl pub (type Char (= (ty String (refine (== (. it length) 1))))))
 (decl pub (fn isEmpty (params (param s (ty String))) (ty Bool) (== (. s length) 0)))
 (decl pub (fn isBlank (params (param s (ty String))) (ty Bool) (call (. s matches) "\s*")))
 (decl pub (fn isAscii (params (param s (ty String))) (ty Bool) (call (. s matches) "[\x00-\x7F]*")))

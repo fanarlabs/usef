@@ -9,6 +9,9 @@ pub type Sep   = String { it.length > 0 }
 // text already in Unicode Normalization Form C
 pub type Nfc   = String { normalize(it) == it }
 
+// one code point
+pub type Char  = String { it.length == 1 }
+
 pub fn isEmpty(s: String): Bool =
   s.length == 0
 
@@ -87,10 +90,6 @@ trust "ASCII without capitals is kept"
 lemma lowerAsciiKeeps(a: Ascii) =
   !a.matches(".*[A-Z].*") => lower(a) == a
 
-trust "case mapping is idempotent"
-lemma upperTwice(s: String) =
-  upper(upper(s)) == upper(s)
-
 trust "ASCII uppercasing is per letter"
 lemma upperAscii(a: Ascii, b: Ascii) =
   isAscii(upper(a)) &&
@@ -102,12 +101,32 @@ trust "ASCII without lower-case letters is kept"
 lemma upperAsciiKeeps(a: Ascii) =
   !a.matches(".*[a-z].*") => upper(a) == a
 
+trust "uppercasing goes character by character and never looks at the neighbours"
+lemma upperJoins(a: String, b: String) =
+  upper(a + b) == upper(a) + upper(b)
+
+trust "uppercasing an uppercased character changes nothing"
+lemma upperCharTwice(c: Char) =
+  upper(upper(c)) == upper(c)
+
+// no trust line: proven from the two facts above
+lemma upperTwice(s: String) =
+  upper(upper(s)) == upper(s)
+
 // Unicode full case folding (CaseFolding.txt statuses C and F), no locale;
 // the table is pinned to one Unicode version (15.1)
 trust "opaque: Std's version-pinned Unicode case-folding tables"
 pub fn fold(s: String): String
 
-trust "folding is idempotent"
+trust "folding goes character by character and never looks at the neighbours"
+lemma foldJoins(a: String, b: String) =
+  fold(a + b) == fold(a) + fold(b)
+
+trust "folding a folded character changes nothing"
+lemma foldCharTwice(c: Char) =
+  fold(fold(c)) == fold(c)
+
+// no trust line: proven from the two facts above
 lemma foldTwice(s: String) =
   fold(fold(s)) == fold(s)
 

@@ -77,7 +77,8 @@ An `Id` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. Z3 is slow on that check 
 
 ## Functions, lemmas and the rest
 
-- A function with a body is inlined at each call (the checker rules out recursion). A function without one is an uninterpreted function; only the trusted lemmas of its module say anything about it, as `forall` facts. Lemmas that are generic or about collections are left out (listed as loose).
+- A function with a body is inlined at each call (the checker rules out recursion). A function without one is an uninterpreted function; only the trusted lemmas of its module say anything about it, as `forall` facts. Lemmas that are generic or about collections are left out (listed as loose). Std's plain lemmas are stated the same way, once proven: when a lemma is being proven, only the Std lemmas before it (and those of other Std modules) are, so none is used to prove itself.
+- A plain lemma is asked as "can it be false", first for collections of any size, then by induction on its first parameter of type `String` (two queries: the parameter is `""`; the parameter is `c ++ t` with `str.len c = 1`, and the lemma holds for `t` with the other parameters the same). Unsat for both proves it for every string. Induction on a refined string isn't tried: the shorter string may not be of the type.
 - `it.matches("...")` becomes a Z3 regular expression (classes, ranges, `\s`, escapes, quantifiers, `{m,n}`). A pattern it can't read is loose.
 - `.scale` is exact for up to 12 decimal places.
 - `eventually(c, d)` is about later states, so any state now can still meet it: it is a free flag.

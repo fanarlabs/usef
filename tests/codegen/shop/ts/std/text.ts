@@ -40,6 +40,18 @@ export function makeNfc(it: string, at = "value"): $.Result<Nfc, $.Invalid> {
 }
 export const parseNfc: $.Parser<Nfc> = $.refine($.string, makeNfc);
 
+export type Char = $.Brand<string, "Text.Char">;
+function checkChar(it: string): string | null {
+  if (!(($.big($.len(it)) === 1n))) return "it.length == 1";
+  return null;
+}
+/** Check a value: the Char it is, or what it breaks. */
+export function makeChar(it: string, at = "value"): $.Result<Char, $.Invalid> {
+  const bad = checkChar(it);
+  return bad === null ? $.ok(it as Char) : $.invalid(at, bad);
+}
+export const parseChar: $.Parser<Char> = $.refine($.string, makeChar);
+
 export function isEmpty(s: string): boolean {
   return ($.big($.len(s)) === 0n);
 }
@@ -145,13 +157,6 @@ export const facts: ReadonlyArray<$.Fact> = [
     check: ((a: Ascii): boolean => (!!$.matches(a, ".*[A-Z].*") || (lower(a) === a))) as (...args: never[]) => boolean,
   },
   {
-    name: "Text.upperTwice",
-    reason: "case mapping is idempotent",
-    domains: [{ kind: "text" }],
-    reads: [$.string],
-    check: ((s: string): boolean => (upper(upper(s)) === upper(s))) as (...args: never[]) => boolean,
-  },
-  {
     name: "Text.upperAscii",
     reason: "ASCII uppercasing is per letter",
     domains: [{ kind: "text" }, { kind: "text" }],
@@ -166,11 +171,32 @@ export const facts: ReadonlyArray<$.Fact> = [
     check: ((a: Ascii): boolean => (!!$.matches(a, ".*[a-z].*") || (upper(a) === a))) as (...args: never[]) => boolean,
   },
   {
-    name: "Text.foldTwice",
-    reason: "folding is idempotent",
-    domains: [{ kind: "text" }],
-    reads: [$.string],
-    check: ((s: string): boolean => (fold(fold(s)) === fold(s))) as (...args: never[]) => boolean,
+    name: "Text.upperJoins",
+    reason: "uppercasing goes character by character and never looks at the neighbours",
+    domains: [{ kind: "text" }, { kind: "text" }],
+    reads: [$.string, $.string],
+    check: ((a: string, b: string): boolean => (upper((a + b)) === (upper(a) + upper(b)))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.upperCharTwice",
+    reason: "uppercasing an uppercased character changes nothing",
+    domains: [{ kind: "char" }],
+    reads: [parseChar],
+    check: ((c: Char): boolean => (upper(upper(c)) === upper(c))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.foldJoins",
+    reason: "folding goes character by character and never looks at the neighbours",
+    domains: [{ kind: "text" }, { kind: "text" }],
+    reads: [$.string, $.string],
+    check: ((a: string, b: string): boolean => (fold((a + b)) === (fold(a) + fold(b)))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.foldCharTwice",
+    reason: "folding a folded character changes nothing",
+    domains: [{ kind: "char" }],
+    reads: [parseChar],
+    check: ((c: Char): boolean => (fold(fold(c)) === fold(c))) as (...args: never[]) => boolean,
   },
   {
     name: "Text.foldAscii",
