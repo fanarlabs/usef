@@ -693,7 +693,7 @@ fn instantiate(t: &Sx, args: &[Sx], k: &Sx) -> Sx {
     subst(t, &map)
 }
 
-fn subst(x: &Sx, map: &HashMap<String, Sx>) -> Sx {
+pub(crate) fn subst(x: &Sx, map: &HashMap<String, Sx>) -> Sx {
     match x {
         Sx::A(s) => map.get(s).cloned().unwrap_or_else(|| x.clone()),
         Sx::L(xs) => Sx::L(xs.iter().map(|y| subst(y, map)).collect()),

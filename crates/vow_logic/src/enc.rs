@@ -71,6 +71,7 @@ pub struct Label {
     pub counts: bool,
 }
 
+mod lemmas;
 mod unbounded;
 use unbounded::{Binder, CountFn, KnownStore, Q};
 
@@ -191,6 +192,13 @@ pub struct Enc<'a> {
     ground_counts: Vec<Sx>,
     /// Empty maps the count facts know.
     empties: Vec<(Sx, Sx)>,
+    /// Trusted lemmas, stated when the script is written (`lemmas.rs`).
+    lemma_facts: Vec<lemmas::LemmaFact>,
+    /// Trusted lemmas that can't be stated exactly.
+    loose_lemmas: Vec<lemmas::LooseLemma>,
+    /// Terms a caller adds to the script after [`Enc::script`] (the
+    /// verifier's goals), which decide which lemmas are needed too.
+    pub extra_terms: Vec<Sx>,
 }
 
 impl<'a> Enc<'a> {
@@ -231,6 +239,9 @@ impl<'a> Enc<'a> {
             pinned: None,
             ground_counts: Vec::new(),
             empties: Vec::new(),
+            lemma_facts: Vec::new(),
+            loose_lemmas: Vec::new(),
+            extra_terms: Vec::new(),
         }
     }
 
@@ -279,8 +290,18 @@ impl<'a> Enc<'a> {
             out.push_str(&format!("{c}\n"));
         }
         let mut labels = Vec::new();
-        for (label, x) in &self.asserts {
-            match label {
+        for (label, x) in self
+            .asserts
+            .iter()
+            .map(|(l, x)| (l.clone(), x.clone()))
+            .chain(
+                self.stated_lemmas()
+                    .0
+                    .into_iter()
+                    .map(|(l, x)| (Some(l), x)),
+            )
+        {
+            match &label {
                 Some(l) => {
                     out.push_str(&format!("(assert (! {x} :named a{}))\n", labels.len()));
                     labels.push(l.clone());
@@ -328,6 +349,37 @@ impl<'a> Enc<'a> {
             out.push_str(&format!("(get-value ({}))\n", terms.join(" ")));
         }
         (out, labels)
+    }
+
+    /// The trusted lemmas this query states (see `lemmas.rs`), and the
+    /// lemmas it would need that can't be stated exactly.
+    fn stated_lemmas(&self) -> (Vec<(Label, Sx)>, Vec<String>) {
+        let declared: BTreeSet<String> = self
+            .funs
+            .iter()
+            .filter_map(|f| match f {
+                Sx::L(xs) if xs.first() == Some(&a("declare-fun")) => match xs.get(1) {
+                    Some(Sx::A(n)) => Some(n.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let query: Vec<&Sx> = self
+            .asserts
+            .iter()
+            .map(|(_, x)| x)
+            .chain(&self.extra_terms)
+            .collect();
+        lemmas::state(&self.lemma_facts, &self.loose_lemmas, &query, &declared)
+    }
+
+    /// What this query encodes loosely: a "yes" that leans on any of it
+    /// is not a real example. Call it once the query is complete.
+    pub fn loose(&self) -> Vec<String> {
+        let mut all = self.approx.clone();
+        all.extend(self.stated_lemmas().1);
+        all.into_iter().collect()
     }
 
     pub fn assume(&mut self, label: Option<Label>, x: Sx) {
@@ -901,9 +953,15 @@ impl<'a> Enc<'a> {
             if d.trust.is_none() {
                 continue;
             }
+            // what a lemma left out would have said only matters when the
+            // query uses one of the functions it speaks of
+            let mut funs = BTreeSet::new();
+            lemmas::opaque_calls(self.p, &l.body, &mut BTreeSet::new(), &mut funs);
             if !l.type_params.is_empty() {
-                self.approx
-                    .insert(format!("generic trusted lemma `{}`", d.name));
+                self.loose_lemmas.push(lemmas::LooseLemma {
+                    reason: format!("generic trusted lemma `{}`", d.name),
+                    funs,
+                });
                 continue;
             }
             let def = DefId {
@@ -934,8 +992,10 @@ impl<'a> Enc<'a> {
                 // the bound variables (a list's length), which can't
                 // stand outside the quantifier
                 self.asserts.truncate(mark);
-                self.approx
-                    .insert(format!("trusted lemma `{}` (about collections)", d.name));
+                self.loose_lemmas.push(lemmas::LooseLemma {
+                    reason: format!("trusted lemma `{}` (about collections)", d.name),
+                    funs,
+                });
                 continue;
             }
             let body = self.ex(&l.body, &env);
@@ -944,17 +1004,22 @@ impl<'a> Enc<'a> {
                 // it needed side facts about its bound variables, which
                 // can't leave the quantifier
                 self.asserts.truncate(mark);
-                self.approx.insert(format!("trusted lemma `{}`", d.name));
+                self.loose_lemmas.push(lemmas::LooseLemma {
+                    reason: format!("trusted lemma `{}`", d.name),
+                    funs,
+                });
                 continue;
             }
             let fact = implies(and(guards), body);
-            let fact = if binders.is_empty() {
-                fact
-            } else {
-                app("forall", vec![Sx::L(binders), fact])
-            };
-            let label = self.label(def, format!("trusted lemma `{}`", d.name));
-            self.assume(Some(label), fact);
+            let mut label = self.label(def, format!("trusted lemma `{}`", d.name));
+            label.counts = std::mem::take(&mut self.counting);
+            if fact != tru() {
+                self.lemma_facts.push(lemmas::LemmaFact {
+                    label,
+                    binders,
+                    fact,
+                });
+            }
         }
     }
 

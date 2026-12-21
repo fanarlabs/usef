@@ -297,7 +297,7 @@ fn finish(mut e: Enc, question: Question, module: ModuleId, span: Span) -> Query
         counts: e.counts,
         bound: e.bound,
         labels,
-        approx: e.approx.iter().cloned().collect(),
+        approx: e.loose(),
     }
 }
 
