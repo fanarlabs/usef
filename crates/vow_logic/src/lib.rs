@@ -6,6 +6,7 @@
 //! - can every module's rules hold together?
 //! - can every action succeed at all?
 //! - can every `fails` line fire?
+//! - does every lemma without `trust` follow from the contract?
 //!
 //! Each query is a self-contained SMT-LIB script. A satisfying model is a
 //! concrete example (an example state, inputs and outcome); an
@@ -49,6 +50,10 @@ pub enum Question {
     ActionSucceeds(DefId),
     /// Can this `fails` line be the one that fires?
     FailsLineFires(DefId, usize),
+    /// Can this lemma (one without `trust`) be false? A lemma is a fact
+    /// that follows from the contract, so it must not: an example is a
+    /// counterexample, and only [`Verdict::Proven`] proves it.
+    LemmaFalse(DefId),
 }
 
 /// One question as a solver script.
@@ -76,6 +81,9 @@ pub struct Query {
     /// Parts encoded loosely. When a query that used any is satisfiable,
     /// the example may not be real, so the answer is "unknown".
     pub approx: Vec<String>,
+    /// The same question about collections of any size (see
+    /// `enc/unbounded.rs`), asked first; "no" settles it for every state.
+    pub proof_script: Option<String>,
 }
 
 impl Query {
@@ -98,6 +106,8 @@ pub enum Verdict {
     NoExample { core: Vec<Label> },
     /// Neither could be settled.
     Unknown { reason: String },
+    /// No example exists, whatever the size of each collection.
+    Proven,
 }
 
 impl Query {
@@ -108,6 +118,11 @@ impl Query {
     /// "no example" is final, and an example counts if its strings pass
     /// the checks), and last with the checks in full.
     pub fn solve(&self, solver: &vow_solver::Solver) -> Result<Verdict, vow_solver::NotFound> {
+        if let Some(proof) = &self.proof_script
+            && matches!(solver.check(proof)?, vow_solver::Answer::Unsat { .. })
+        {
+            return Ok(Verdict::Proven);
+        }
         use vow_solver::Answer;
         let (answer, script) = self.ask(solver)?;
         Ok(match answer {
@@ -257,6 +272,11 @@ pub fn consistency(p: &Program, opts: Options) -> Vec<Query> {
             out.push(finish(e, Question::RulesHold(mid), mid, span));
         }
         for (id, d) in defs(p, mid) {
+            if let DefKind::Lemma(l) = &d.kind
+                && d.trust.is_none()
+            {
+                out.push(lemma_query(p, opts, id, l));
+            }
             let DefKind::Action(a) = &d.kind else {
                 continue;
             };
@@ -298,7 +318,48 @@ fn finish(mut e: Enc, question: Question, module: ModuleId, span: Span) -> Query
         bound: e.bound,
         labels,
         approx: e.loose(),
+        proof_script: None,
     }
+}
+
+/// Can the lemma be false? Its parameters are any values of their types,
+/// in any state where the rules hold.
+fn lemma_query(p: &Program, opts: Options, id: DefId, l: &hir::LemmaDef) -> Query {
+    let d = p.def(id);
+    if !l.type_params.is_empty() {
+        let mut e = Enc::new(p, opts.bound);
+        e.approx
+            .insert("a lemma with type parameters, which isn't proven yet".into());
+        return finish(e, Question::LemmaFalse(id), id.module, d.span);
+    }
+    let mut proof = Enc::new_unbounded(p);
+    lemma_negated(&mut proof, p, id, l);
+    proof.close();
+    let proof_script = proof.script(Mode::Relaxed).0;
+    let mut e = Enc::new(p, opts.bound);
+    lemma_negated(&mut e, p, id, l);
+    let mut q = finish(e, Question::LemmaFalse(id), id.module, d.span);
+    q.proof_script = Some(proof_script);
+    q
+}
+
+fn lemma_negated(e: &mut Enc, p: &Program, id: DefId, l: &hir::LemmaDef) {
+    let d = p.def(id);
+    let mut env = Env::new(id.module, StateView::Before);
+    for prm in &l.params {
+        let x = e.declare_value(&format!("{}.{}", d.name, prm.name), &prm.ty);
+        let inv = e.inv(&prm.ty, x.clone(), &env);
+        e.assume(
+            label(p, id, prm.span, format!("the type of `{}`", prm.name)),
+            inv,
+        );
+        env.bind(&prm.name, x, prm.ty.clone());
+    }
+    let body = e.ex(&l.body, &env);
+    e.assume(
+        label(p, id, d.span, format!("lemma `{}` is false", d.name)),
+        not(body),
+    );
 }
 
 fn label(p: &Program, def: DefId, span: Span, text: String) -> Option<Label> {
