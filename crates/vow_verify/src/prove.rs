@@ -79,8 +79,9 @@ pub enum Verdict {
     },
     /// Neither could be settled.
     Unknown { reason: String },
-    /// Not checked in this version (queries, for now).
-    Skipped { reason: String },
+    /// Not checked in this version (reads, for now). Never a pass: the
+    /// code may still break its contract.
+    NotVerified { reason: String },
 }
 
 /// Verify every operation of an implementation.
@@ -156,8 +157,8 @@ pub fn verify(
                     }
                 }
             }
-            DefKind::Fn(_) => Verdict::Skipped {
-                reason: "queries are checked in a later version".into(),
+            DefKind::Fn(_) => Verdict::NotVerified {
+                reason: "reads (`pub fn`) are not verified yet, so nothing shows it returns what the contract says".into(),
             },
             _ => {
                 diags.push(

@@ -207,3 +207,95 @@ rule upper = b == \"Abc\"",
         "{v:?}"
     );
 }
+
+/// A contract that uses Std/Text: its trusted lemmas about lists (such as
+/// `joinParts`) are left out, and the side facts their parameters made
+/// must go with them, or the solver rejects the query over a bound
+/// variable used outside its quantifier.
+#[test]
+fn std_text_lemmas_leave_no_stray_facts() {
+    let Some(_) = solver() else { return };
+    let src = "module Notes\n\
+        use Std/Text\n\
+        pub type Line = String { Text.isOneLine(it) }\n\
+        state lines : Map<Id, Line>\n\
+        pub action add(id: Id, line: Line) -> short: String {\n\
+          needs { id !in before.lines }\n\
+          changes { lines[id] }\n\
+          then {\n\
+            after.lines[id] == line\n\
+            short == Text.truncate(line, 10)\n\
+          }\n\
+        }\n";
+    let (project, diags) = Project::from_sources(
+        &[("notes.vow", src)],
+        Some("trust = [\"Std/Text\", \"Std/Number\"]\n"),
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let checked = check(&project);
+    assert!(
+        checked.diagnostics.iter().all(|d| !d.is_error()),
+        "{:?}",
+        checked.diagnostics
+    );
+    let p = &checked.program;
+    let quick = Solver::z3(Duration::from_secs(2));
+    let qs = consistency(p, Options::default());
+    assert!(!qs.is_empty());
+    for q in qs {
+        // every symbol in the script is declared: whatever the answer,
+        // the solver doesn't reject it
+        if let Verdict::Unknown { reason } = q.solve(&quick).unwrap() {
+            assert!(!reason.contains("rejected"), "{reason}");
+        }
+    }
+}
+
+/// The solver reads patterns as the generated runtime does: the rows of
+/// `tests/codegen/patterns.tsv` are also checked against `matches` in
+/// `tests/codegen/runtime.test.ts`.
+#[test]
+fn patterns_mean_what_the_runtime_does() {
+    let Some(solver) = solver() else { return };
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/codegen/patterns.tsv"
+    );
+    let table = std::fs::read_to_string(path).unwrap();
+    let mut n = 0;
+    for row in table
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let cols: Vec<&str> = row.split('\t').collect();
+        let [want, pattern, text] = cols[..] else {
+            panic!("bad row: {row}")
+        };
+        let text = decode(text);
+        let re = crate::regex::translate(pattern).unwrap_or_else(|| panic!("{pattern}"));
+        let script = format!(
+            "(assert (str.in_re {} {re}))\n(check-sat)\n",
+            crate::sx::string(&text)
+        );
+        let out = solver.run(&script).unwrap();
+        let got = out.lines().next() == Some("sat");
+        assert_eq!(got, want == "true", "{pattern} on {text:?}: {out}");
+        n += 1;
+    }
+    assert!(n > 10);
+}
+
+/// `\u{H}` in the table stands for one code point.
+fn decode(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("\\u{") {
+        out.push_str(&rest[..i]);
+        let end = rest[i..].find('}').unwrap() + i;
+        let cp = u32::from_str_radix(&rest[i + 3..end], 16).unwrap();
+        out.push(char::from_u32(cp).unwrap());
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}

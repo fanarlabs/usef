@@ -75,7 +75,7 @@ fn breaks(code: &str, op: &str, what: &str) {
     for (n, v) in &all {
         if n != op {
             assert!(
-                matches!(v, Verdict::Proven { .. } | Verdict::Skipped { .. }),
+                matches!(v, Verdict::Proven { .. } | Verdict::NotVerified { .. }),
                 "{n}: {v:?}"
             );
         }
@@ -97,8 +97,24 @@ fn the_todo_implementation_is_proven_for_every_state() {
     }
     assert!(matches!(
         verdict(&all, "Todos.mine"),
-        Verdict::Skipped { .. }
+        Verdict::NotVerified { .. }
     ));
+}
+
+#[test]
+fn a_leaky_read_is_never_a_pass() {
+    // `mine` hands back every user's todos; reads aren't proven yet, so
+    // the answer must say so rather than look clean
+    let code = plant(
+        "return rows.map(([, t]) => t).filter((t) => t.owner === user);",
+        "return rows.map(([, t]) => t);",
+    );
+    let Some(all) = verify(&code) else { return };
+    assert!(
+        matches!(verdict(&all, "Todos.mine"), Verdict::NotVerified { .. }),
+        "{:?}",
+        verdict(&all, "Todos.mine")
+    );
 }
 
 #[test]
