@@ -48,6 +48,8 @@ Rejected on purpose, because their JavaScript meaning differs from the contract'
 
 ## Assumptions
 
+None of these is proven, so the report lists each one an action relies on under "trusted, not proven", with the actions that take it on trust, the way a `trust` line in a contract is shown:
+
 - External reads (`Clock.now()`, the session) return the same value within one request.
 - `$.newId()` returns an id that is valid and not yet used in any id-keyed state. This is a trust: it holds for random 128-bit ids but is not proven.
 - One request at a time: no interleaving with other requests.

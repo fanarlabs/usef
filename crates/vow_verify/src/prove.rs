@@ -20,7 +20,8 @@
 //! in the logic core, which gives real counterexamples and proofs up to
 //! the bound. `VERIFY.md` explains both.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 
 use vow_diagnostics::{Code, Diagnostic};
 use vow_hir::{self as hir, DefId, DefKind, ModuleId, Program, StateView, Ty, TypeBody};
@@ -58,7 +59,14 @@ pub struct Report {
     pub file: FileId,
     pub span: Span,
     pub verdict: Verdict,
+    /// What the verdict takes on trust beyond the contract's own `trust`
+    /// lines: assumptions about the runtime and the world, one line each.
+    pub assumes: Vec<String>,
 }
+
+/// Every verdict assumes this: the verifier follows one request from
+/// start to end, with nothing else changing the state meanwhile.
+pub const ONE_AT_A_TIME: &str = "requests run one at a time: two requests at once are not modelled";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -137,6 +145,7 @@ pub fn verify(
             );
             continue;
         };
+        let mut assumes: Vec<String> = Vec::new();
         let verdict = match &p.def(def).kind {
             DefKind::Action(_) => {
                 let v = Verifier {
@@ -148,8 +157,11 @@ pub fn verify(
                     def,
                     aliases: &aliases,
                     opts,
+                    assumed: RefCell::new(BTreeSet::new()),
                 };
-                match v.run(solver)? {
+                let verdict = v.run(solver)?;
+                assumes.extend(v.assumed.take());
+                match verdict {
                     Ok(v) => v,
                     Err(mut d) => {
                         diags.append(&mut d);
@@ -177,6 +189,12 @@ pub fn verify(
             file: imp.file,
             span: method.span,
             verdict,
+            assumes: if assumes.is_empty() && matches!(p.def(def).kind, DefKind::Fn(_)) {
+                Vec::new()
+            } else {
+                assumes.push(ONE_AT_A_TIME.to_string());
+                assumes
+            },
         });
     }
     Ok((reports, diags))
@@ -237,6 +255,8 @@ struct Verifier<'a> {
     def: DefId,
     aliases: &'a HashMap<String, Alias>,
     opts: Options,
+    /// What the paths took on trust (see [`Report::assumes`]).
+    assumed: RefCell<BTreeSet<String>>,
 }
 
 /// One path through the body, and what it must keep.
@@ -1700,6 +1720,12 @@ impl<'a> Run<'_, 'a> {
                 let env = self.env.clone();
                 let x = self.e.ex(&c, &env);
                 if via_ctx {
+                    if m != self.v.def.module {
+                        self.v.assumed.borrow_mut().insert(format!(
+                            "`{}.{name}()` gives the same answer throughout one request",
+                            p.module(m).name
+                        ));
+                    }
                     let line = self.line(span);
                     self.shows.push(Show {
                         line,
@@ -1740,6 +1766,10 @@ impl<'a> Run<'_, 'a> {
                     self.e.fresh_value("newId", &Ty::Id)
                 };
                 // trusted: a new id is no key of any state yet
+                self.v
+                    .assumed
+                    .borrow_mut()
+                    .insert("`$.newId()` returns an Id that no stored entry uses yet".to_string());
                 let inv = self.e.inv(&Ty::Id, x.clone(), &self.env.clone());
                 self.e.assume(None, inv);
                 let ids: Vec<(DefId, Sx)> =

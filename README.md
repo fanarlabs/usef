@@ -56,7 +56,7 @@ Actions return `{ ok: true, value } | { ok: false, error }` and never throw. Wha
 
     cargo run -p vow_cli -- verify tests/projects/todo tests/codegen/todo/impl/todos.ts
 
-All five todo actions are proven for every state, including `TooMany`, which needs 100 todos. The run still fails, because the read `Todos.mine` is not verified yet. When an example needs a big state (letting the 101st todo through), the path is replayed exactly on one that big, and only a confirmed example is reported. It reads a small subset of plain async TypeScript (single request, no loops yet) and assumes that external reads such as `Clock.now()` are stable within one request and that `$.newId()` returns a fresh id. `crates/vow_verify/VERIFY.md` has the method, the subset and the limits.
+All five todo actions are proven for every state, including `TooMany`, which needs 100 todos. The run still fails, because the read `Todos.mine` is not verified yet. When an example needs a big state (letting the 101st todo through), the path is replayed exactly on one that big, and only a confirmed example is reported. It reads a small subset of plain async TypeScript (single request, no loops yet) and assumes that external reads such as `Clock.now()` are stable within one request, that `$.newId()` returns a fresh id and that requests run one at a time. The report lists each of these under "trusted, not proven" with the actions that rely on it. `crates/vow_verify/VERIFY.md` has the method, the subset and the limits.
 
 ## Tests
 

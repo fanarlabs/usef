@@ -28,6 +28,15 @@ fn verify(code: &str) -> Option<Vec<(String, Verdict)>> {
 }
 
 fn verify_with(code: &str, opts: Options) -> Option<Vec<(String, Verdict)>> {
+    Some(
+        reports_with(code, opts)?
+            .into_iter()
+            .map(|r| (r.name, r.verdict))
+            .collect(),
+    )
+}
+
+fn reports_with(code: &str, opts: Options) -> Option<Vec<vow_verify::Report>> {
     let solver = solver()?;
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/todo");
     let (project, diags) = vow_project::Project::load(&dir);
@@ -47,7 +56,7 @@ fn verify_with(code: &str, opts: Options) -> Option<Vec<(String, Verdict)>> {
     )
     .unwrap();
     assert!(diags.is_empty(), "{diags:?}");
-    Some(reports.into_iter().map(|r| (r.name, r.verdict)).collect())
+    Some(reports)
 }
 
 fn verdict<'a>(all: &'a [(String, Verdict)], name: &str) -> &'a Verdict {
@@ -114,6 +123,37 @@ fn a_leaky_read_is_never_a_pass() {
         matches!(verdict(&all, "Todos.mine"), Verdict::NotVerified { .. }),
         "{:?}",
         verdict(&all, "Todos.mine")
+    );
+}
+
+#[test]
+fn what_is_taken_on_trust_is_reported() {
+    let Some(reports) = reports_with(IMPL, Options::default()) else {
+        return;
+    };
+    let of = |name: &str| &reports.iter().find(|r| r.name == name).unwrap().assumes;
+    let add = of("Todos.add");
+    assert!(add.iter().any(|a| a.contains("`$.newId()`")), "{add:?}");
+    assert!(add.iter().any(|a| a.contains("`Clock.now()`")), "{add:?}");
+    assert!(
+        add.iter().any(|a| a.contains("`Session.user()`")),
+        "{add:?}"
+    );
+    assert!(
+        add.iter().any(|a| a == vow_verify::ONE_AT_A_TIME),
+        "{add:?}"
+    );
+    // purge reads no clock and makes no id
+    let purge = of("Todos.purge");
+    assert!(
+        !purge
+            .iter()
+            .any(|a| a.contains("newId") || a.contains("Clock")),
+        "{purge:?}"
+    );
+    assert!(
+        purge.iter().any(|a| a == vow_verify::ONE_AT_A_TIME),
+        "{purge:?}"
     );
 }
 
