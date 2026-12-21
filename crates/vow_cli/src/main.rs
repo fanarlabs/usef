@@ -208,6 +208,7 @@ fn describe(p: &vow_hir::Program, q: &vow_logic::Question) -> String {
         Q::FailsLineFires(a, i) => {
             format!("fails line {} of {} can fire", i + 1, p.qualified_name(*a))
         }
+        Q::LemmaFalse(l) => format!("lemma {} holds", p.qualified_name(*l)),
     }
 }
 
@@ -237,13 +238,45 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
+        if let Q::LemmaFalse(l) = &q.question {
+            // the question is whether the lemma can be false
+            match verdict {
+                Verdict::Proven => ok += 1,
+                Verdict::NoExample { .. } => {
+                    unknown += 1;
+                    println!(
+                        "unknown: {what}: no counterexample with up to {bound} entries in each collection, but not proven for every state"
+                    );
+                }
+                Verdict::Unknown { reason } => {
+                    unknown += 1;
+                    println!("unknown: {what}: {reason}");
+                }
+                Verdict::Example => {
+                    problems += 1;
+                    let d = Diagnostic::error(
+                        Code("S0004"),
+                        format!("lemma `{}` doesn't follow from the contract", p.def(*l).name),
+                    )
+                    .in_file(p.module(q.module).file)
+                    .primary(q.span, "a counterexample exists")
+                    .note("a lemma without `trust` is proven, never assumed; fix it, or the contract it should follow from");
+                    eprint!("{}", render_in(&d, &project.files, opts));
+                }
+            }
+            continue;
+        }
         match verdict {
             Verdict::Example => ok += 1,
             Verdict::Unknown { reason } => {
                 unknown += 1;
                 println!("unknown: {what}: {reason}");
             }
-            Verdict::NoExample { core } => {
+            Verdict::NoExample { .. } | Verdict::Proven => {
+                let core = match verdict {
+                    Verdict::NoExample { core } => core,
+                    _ => Vec::new(),
+                };
                 problems += 1;
                 let file = p.module(q.module).file;
                 let (code, message) = match &q.question {
@@ -259,6 +292,7 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
                         Code("S0003"),
                         "this `fails` line can never fire".to_string(),
                     ),
+                    Q::LemmaFalse(_) => continue,
                 };
                 let mut d = match q.question {
                     Q::FailsLineFires(..) => Diagnostic::warning(code, message),
@@ -311,7 +345,9 @@ fn smt(path: &str, name: &str, mode: &str) -> ExitCode {
     for q in vow_logic::consistency(p, vow_logic::Options::default()) {
         let subject = match &q.question {
             Q::RulesHold(m) => p.module(*m).name.clone(),
-            Q::ActionSucceeds(a) | Q::FailsLineFires(a, _) => p.qualified_name(*a),
+            Q::ActionSucceeds(a) | Q::FailsLineFires(a, _) | Q::LemmaFalse(a) => {
+                p.qualified_name(*a)
+            }
         };
         if subject != name {
             continue;

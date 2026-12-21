@@ -33,7 +33,7 @@ Narrowing is by proof, as the spec says: where a value fits only if the verifier
 
 ### The logic core
 
-`vow_logic` turns the checked program into SMT-LIB queries, and `vow consistency <folder>` asks Z3 three kinds of question about the contracts alone: can each module's rules hold together, can each action succeed, and can each `fails` line fire. A clash is reported with the contract lines that cause it.
+`vow_logic` turns the checked program into SMT-LIB queries, and `vow consistency <folder>` asks Z3 four kinds of question about the contracts alone: can each module's rules hold together, can each action succeed, can each `fails` line fire, and does each lemma without `trust` follow from the contract. A clash is reported with the contract lines that cause it. A lemma is proven for every state where the rules hold (collections of any size) and is never assumed, so a false one is an error (`S0004`); one that holds only up to the collection bound is reported as unknown.
 
 Collections are bounded: each map, set and list holds at most 3 entries (`--bound N` to change it). That keeps every query free of quantifiers, so every collection operation is encoded exactly. An answer of "ok" rests on a real example; "no example" means none exists with up to that many entries; anything else is "unknown", never "ok". `crates/vow_logic/ENCODING.md` has the details.
 

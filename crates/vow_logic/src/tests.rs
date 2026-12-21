@@ -45,6 +45,7 @@ fn verdicts(src: &str) -> Option<Vec<String>> {
             Question::RulesHold(m) => format!("rules {}", p.module(*m).name),
             Question::ActionSucceeds(a) => format!("{} succeeds", p.def(*a).name),
             Question::FailsLineFires(a, i) => format!("{} line {}", p.def(*a).name, i + 1),
+            Question::LemmaFalse(l) => format!("lemma {} false", p.def(*l).name),
         };
         let v = match q.solve(&solver).unwrap() {
             Verdict::Example => "example".to_string(),
@@ -54,6 +55,7 @@ fn verdicts(src: &str) -> Option<Vec<String>> {
                 format!("none [{}]", parts.join(", "))
             }
             Verdict::Unknown { reason } => format!("unknown ({reason})"),
+            Verdict::Proven => "proven".to_string(),
         };
         out.push(format!("{subject}: {v}"));
     }
@@ -362,4 +364,26 @@ fn decode(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// A lemma without `trust` follows from the contract or fails: it is
+/// proven for every state where the rules hold, never assumed.
+#[test]
+fn plain_lemmas_are_proven_not_assumed() {
+    let Some(v) = verdicts(
+        "module Shop
+state totals : Map<Id, Int>
+rule nonNegative = totals.values.all { t -> t >= 0 }
+lemma totalsNonNegative = totals.values.all { t -> t >= 0 }
+lemma totalsSmall = totals.values.all { t -> t < 100 }
+lemma addCommutes(a: Int, b: Int) = a + b == b + a
+lemma addWrong(a: Int, b: Int) = a + b > a
+",
+    ) else {
+        return;
+    };
+    assert!(has(&v, "lemma totalsNonNegative false: proven"), "{v:?}");
+    assert!(has(&v, "lemma addCommutes false: proven"), "{v:?}");
+    assert!(has(&v, "lemma totalsSmall false: example"), "{v:?}");
+    assert!(has(&v, "lemma addWrong false: example"), "{v:?}");
 }
