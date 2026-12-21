@@ -88,3 +88,18 @@ test("a line with breaks in it is not one line", () => {
   assert.equal(Text.isOneLine("a\u2028b"), false);
   assert.equal(Text.isOneLine("one line"), true);
 });
+
+test("folding follows Unicode's table and is idempotent", () => {
+  assert.equal(Text.fold("\u1E9E"), "ss");
+  assert.equal(Text.fold("ß"), "ss");
+  assert.equal(Text.fold("ΣΑΣ"), "σασ");
+  assert.equal(Text.fold("ǅ"), "ǆ");
+  assert.equal(Text.fold("ﬃ"), "ffi");
+  for (let cp = 0; cp <= 0x10ffff; cp++) {
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    const c = String.fromCodePoint(cp);
+    const once = Text.fold(c);
+    assert.equal(Text.fold(once), once, `U+${cp.toString(16)}`);
+    if (cp < 0x80) assert.equal(once, c.toLowerCase());
+  }
+});
