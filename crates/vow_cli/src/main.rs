@@ -514,14 +514,22 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
                     bounded,
                     unexamined,
                 } => {
-                    proven += 1;
-                    if bounded.is_empty() && unexamined.is_empty() {
-                        println!("proven: {} (every state)", r.name);
+                    let states = if bounded.is_empty() && unexamined.is_empty() {
+                        "every state".to_string()
                     } else {
+                        format!("every state with up to {bound} entries per collection")
+                    };
+                    // a proof that takes requests one at a time says
+                    // nothing about two at once, so it isn't a pass
+                    if r.assumes.iter().any(|a| a == vow_verify::ONE_AT_A_TIME) {
+                        unverified += 1;
                         println!(
-                            "proven: {} (every state with up to {bound} entries per collection)",
+                            "not verified: {}: proven for one request at a time ({states})",
                             r.name
                         );
+                    } else {
+                        proven += 1;
+                        println!("proven: {} ({states})", r.name);
                     }
                     for u in bounded {
                         println!("  only up to {bound} entries: {u}");
