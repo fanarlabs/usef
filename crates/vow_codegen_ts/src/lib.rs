@@ -57,7 +57,64 @@ pub fn generate(pkg: &Package) -> Result<Vec<File>, Vec<String>> {
     }
 }
 
+/// A fact's input domain, as the runtime's `$.Domain`.
+fn domain(d: &Domain) -> String {
+    match d {
+        Domain::Bool => "{ kind: \"bool\" }".into(),
+        Domain::Tags(t) => {
+            let t: Vec<String> = t.iter().map(|x| lit(x)).collect();
+            format!("{{ kind: \"tags\", tags: [{}] }}", t.join(", "))
+        }
+        Domain::IntRange(lo, hi) => format!("{{ kind: \"range\", lo: {lo}, hi: {hi} }}"),
+        Domain::Char => "{ kind: \"char\" }".into(),
+        Domain::Int => "{ kind: \"int\" }".into(),
+        Domain::Text => "{ kind: \"text\" }".into(),
+        Domain::Decimal => "{ kind: \"decimal\" }".into(),
+        Domain::List(d) => format!("{{ kind: \"list\", of: {} }}", domain(d)),
+    }
+}
+
 /// `Todos` → `todos.ts`, `Std/Number` → `std/number.ts`.
+/// A program that runs every module's facts and prints one line per
+/// fact: its name, `every` or `samples`, the inputs it ran on, and the
+/// input it failed at (empty when it held), separated by tabs. `None` when no module has a fact to run.
+pub fn facts_main(pkg: &Package) -> Option<File> {
+    let file = "facts-main.ts";
+    let mut out = String::from(HEADER);
+    let _ = writeln!(
+        out,
+        "import * as $ from {};",
+        lit(&import_path(file, "runtime.ts"))
+    );
+    let mut names = Vec::new();
+    for (i, m) in pkg.modules.iter().enumerate() {
+        if m.facts.iter().any(|f| f.body.is_ok()) {
+            let _ = writeln!(
+                out,
+                "import {{ facts as f{i} }} from {};",
+                lit(&import_path(file, &module_file(&m.path)))
+            );
+            names.push(format!("f{i}"));
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    let _ = writeln!(
+        out,
+        "\nfor (const f of [{}]) {{\n  const r = $.runFact(f);\n  const failed = (r.failed ?? \"\").replace(/[\\t\\r\\n]/g, \" \");\n  process.stdout.write(`${{r.name}}\\t${{r.mode}}\\t${{r.ran}}\\t${{failed}}\\n`);\n}}",
+        names
+            .iter()
+            .map(|n| format!("...{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Some(File {
+        path: file.into(),
+        text: out,
+    })
+}
+
 pub fn module_file(path: &str) -> String {
     let parts: Vec<String> = path.split('/').map(kebab).collect();
     format!("{}.ts", parts.join("/"))
@@ -493,6 +550,43 @@ impl<'a> Emit<'a> {
             self.line("}");
         }
         self.api();
+        self.facts();
+    }
+
+    /// The module's trusted lemmas that can run, for `vow facts`.
+    fn facts(&mut self) {
+        let m = self.m;
+        let runnable: Vec<&Fact> = m.facts.iter().filter(|f| f.body.is_ok()).collect();
+        if runnable.is_empty() {
+            return;
+        }
+        self.out.push('\n');
+        self.line("/** The module's trusted facts that a build can run (`vow facts`). */");
+        self.line("export const facts: ReadonlyArray<$.Fact> = [");
+        for f in runnable {
+            let Ok(body) = &f.body else { continue };
+            let mut sc = Scope::new();
+            let mut params = Vec::new();
+            let mut domains = Vec::new();
+            let mut reads = Vec::new();
+            for (p, d) in &f.params {
+                sc.vars.insert(p.name.clone(), ident(&p.name));
+                params.push(format!("{}: {}", ident(&p.name), self.ty(&p.ty)));
+                domains.push(domain(d));
+                reads.push(self.parser(&p.ty));
+            }
+            let x = self.ex(body, &sc);
+            let _ = writeln!(
+                self.out,
+                "  {{\n    name: {},\n    reason: {},\n    domains: [{}],\n    reads: [{}],\n    check: (({}): boolean => {x}) as (...args: never[]) => boolean,\n  }},",
+                lit(&format!("{}.{}", m.name, f.name)),
+                lit(&f.reason),
+                domains.join(", "),
+                reads.join(", "),
+                params.join(", "),
+            );
+        }
+        self.line("];");
     }
 
     fn store_ty(&mut self, t: &Type) -> String {
@@ -1572,6 +1666,7 @@ fn system(g: &Index, s: &System) -> String {
         functions: Vec::new(),
         states: Vec::new(),
         operations: Vec::new(),
+        facts: Vec::new(),
     };
     let mut e = Emit {
         g,

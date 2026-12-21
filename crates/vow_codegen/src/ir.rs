@@ -33,7 +33,62 @@ pub struct Module {
     /// What an implementation provides: actions, and public functions
     /// that read state.
     pub operations: Vec<Operation>,
+    /// The module's trusted lemmas, which a build can run (see [`Fact`]).
+    pub facts: Vec<Fact>,
 }
+
+/// A trusted lemma, as something a build can run: its parameters mean
+/// "for every", so it is checked on every possible input when they can be
+/// listed and are few enough, and on samples otherwise.
+#[derive(Clone, Debug)]
+pub struct Fact {
+    /// `foldTwice`.
+    pub name: String,
+    /// The reason on its `trust` line.
+    pub reason: String,
+    pub params: Vec<(Field, Domain)>,
+    /// The lemma's body, a Bool. `None` when it can't run, with why.
+    pub body: Result<Expr, String>,
+}
+
+/// The inputs a fact's parameter can take, as far as a build can list
+/// them. Every value is also checked against the parameter's type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Domain {
+    Bool,
+    /// The variants of a union without fields.
+    Tags(Vec<String>),
+    /// Whole numbers from `lo` to `hi`.
+    IntRange(i128, i128),
+    /// One code point: every one of them.
+    Char,
+    /// Any whole number: samples.
+    Int,
+    /// Any text: every single code point, known troublemakers, and a
+    /// fixed set of mixed strings.
+    Text,
+    /// Any decimal: samples.
+    Decimal,
+    /// Lists of the inner values: samples.
+    List(Box<Domain>),
+}
+
+impl Domain {
+    /// How many values it has, when it can be listed.
+    pub fn size(&self) -> Option<u128> {
+        match self {
+            Domain::Bool => Some(2),
+            Domain::Tags(t) => Some(t.len() as u128),
+            Domain::IntRange(lo, hi) => Some((hi - lo + 1).max(0) as u128),
+            // U+0001 to U+10FFFF without the surrogates
+            Domain::Char => Some(0x10FFFF - 2048),
+            Domain::Int | Domain::Text | Domain::Decimal | Domain::List(_) => None,
+        }
+    }
+}
+
+/// The most input combinations a fact runs on before it uses samples.
+pub const EVERY_CASE_LIMIT: u128 = 2_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleKind {

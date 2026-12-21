@@ -24,3 +24,28 @@ export type Rounding =
 export const parseRounding: $.Parser<Rounding> = $.union<Rounding>({ HalfEven: null, HalfUp: null, Down: null, Up: null });
 
 export const round = $.Std.Money.round as (x: $.Decimal, scale: Number.Nat, mode: Rounding) => $.Decimal;
+
+/** The module's trusted facts that a build can run (`vow facts`). */
+export const facts: ReadonlyArray<$.Fact> = [
+  {
+    name: "Money.roundScale",
+    reason: "rounding gives at most scale places",
+    domains: [{ kind: "decimal" }, { kind: "int" }, { kind: "tags", tags: ["HalfEven", "HalfUp", "Down", "Up"] }],
+    reads: [$.decimal, Number.parseNat, parseRounding],
+    check: ((x: $.Decimal, scale: Number.Nat, mode: Rounding): boolean => ($.big($.D(round(x, (scale as Number.Nat), mode)).scale()) <= scale)) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Money.roundKeeps",
+    reason: "values that already fit are kept",
+    domains: [{ kind: "decimal" }, { kind: "int" }, { kind: "tags", tags: ["HalfEven", "HalfUp", "Down", "Up"] }],
+    reads: [$.decimal, Number.parseNat, parseRounding],
+    check: ((x: $.Decimal, scale: Number.Nat, mode: Rounding): boolean => (!($.big($.D(x).scale()) <= scale) || $.D(round(x, (scale as Number.Nat), mode)).equals($.D(x)))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Money.roundMonotone",
+    reason: "rounding keeps order",
+    domains: [{ kind: "decimal" }, { kind: "decimal" }, { kind: "int" }, { kind: "tags", tags: ["HalfEven", "HalfUp", "Down", "Up"] }],
+    reads: [$.decimal, $.decimal, Number.parseNat, parseRounding],
+    check: ((x: $.Decimal, y: $.Decimal, scale: Number.Nat, mode: Rounding): boolean => (!($.D(x).cmp($.D(y)) <= 0) || ($.D(round(x, (scale as Number.Nat), mode)).cmp($.D(round(y, (scale as Number.Nat), mode))) <= 0))) as (...args: never[]) => boolean,
+  },
+];

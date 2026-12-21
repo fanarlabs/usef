@@ -18,7 +18,7 @@ pub const CANT_GENERATE: Code = Code("G0001");
 const SAFE: i128 = (1 << 53) - 1;
 
 pub struct Lower<'a> {
-    p: &'a Program,
+    pub(crate) p: &'a Program,
     /// The type of `it` in the refinement being lowered, when it differs
     /// from what the checker gave it (a small Int).
     it_ty: Option<Type>,
@@ -139,6 +139,7 @@ impl<'a> Lower<'a> {
             functions: Vec::new(),
             states: Vec::new(),
             operations: Vec::new(),
+            facts: Vec::new(),
         };
         for (i, r) in hm.refinements.iter().enumerate() {
             let checks = r
@@ -295,6 +296,10 @@ impl<'a> Lower<'a> {
                         errors: a.errors.iter().map(|e| self.path(*e)).collect(),
                         needs,
                     });
+                }
+                DefKind::Lemma(l) if d.trust.is_some() => {
+                    let f = self.fact(m, d, l);
+                    out.facts.push(f);
                 }
                 _ => {}
             }
@@ -473,7 +478,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn expr(&mut self, m: ModuleId, e: &hir::Expr) -> Expr {
+    pub(crate) fn expr(&mut self, m: ModuleId, e: &hir::Expr) -> Expr {
         let ty = self.value_ty(&e.ty);
         let mk = |kind| Expr {
             kind,
@@ -625,6 +630,14 @@ impl<'a> Lower<'a> {
 }
 
 /// Bounds one fact gives `it`: `it >= 0`, `it < 100`, `0 <= it`.
+/// The bounds a list of refinement facts puts on a whole number.
+pub(crate) fn fact_bounds_of(facts: &[&hir::Expr]) -> (Option<i128>, Option<i128>) {
+    let b = facts
+        .iter()
+        .fold(Bounds::none(), |b, f| b.and(fact_bounds(f)));
+    (b.lo, b.hi)
+}
+
 fn fact_bounds(f: &hir::Expr) -> Bounds {
     use hir::BinaryOp as B;
     let H::Binary { op, lhs, rhs } = &f.kind else {

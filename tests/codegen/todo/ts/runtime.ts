@@ -739,3 +739,247 @@ export function emptySet<T>(): ReadonlySet<T> {
 export function emptyMap<K, V>(): ReadonlyMap<K, V> {
   return new Map<K, V>();
 }
+
+// ---- running a module's trusted facts (`vow facts`)
+
+/** The values a fact's parameter ranges over. */
+export type Domain =
+  | { readonly kind: "bool" }
+  | { readonly kind: "tags"; readonly tags: ReadonlyArray<string> }
+  | { readonly kind: "range"; readonly lo: number; readonly hi: number }
+  | { readonly kind: "char" }
+  | { readonly kind: "int" }
+  | { readonly kind: "text" }
+  | { readonly kind: "decimal" }
+  | { readonly kind: "list"; readonly of: Domain };
+
+/** A trusted fact the build runs: `check` must hold for every input. */
+export interface Fact {
+  readonly name: string;
+  readonly reason: string;
+  readonly domains: ReadonlyArray<Domain>;
+  readonly reads: ReadonlyArray<Parser<unknown>>;
+  readonly check: (...args: never[]) => boolean;
+}
+
+/** What running one fact found. */
+export interface FactRun {
+  readonly name: string;
+  readonly reason: string;
+  /** `every` when the fact ran on every input its parameters admit. */
+  readonly mode: "every" | "samples";
+  readonly ran: number;
+  readonly failed: string | null;
+}
+
+/** Facts run on every case up to this many inputs, and on samples beyond. */
+export const EVERY_CASE_LIMIT = 2_000_000;
+/** How many mixed strings the samples hold, always the same ones. */
+export const MIXED = 100_000;
+
+/** Strings known to break text functions: case, accents, odd letters. */
+export const TROUBLEMAKERS: ReadonlyArray<string> = [
+  "", " ", "a", "A", "z", "Z", "0", "abc", "ABC", "aBc", "a b", " a ", "\t", "\n", "\r\n", "\u00a0", "\ufeff",
+  "ß", "ẞ", "SS", "ss", "Straße", "STRASSE", "İ", "ı", "i̇", "I", "ς", "σ", "Σ", "ΌΣΟΣ", "όσος", "ΐ", "ΰ",
+  "e\u0301", "é", "E\u0301", "É", "\u0301", "a\u0308\u0301", "ǅ", "ǆ", "Ǆ", "ﬃ", "ﬅ", "ŉ", "ǰ", "Å", "K", "Ω",
+  "ᾳ", "ᾼ", "\u0345", "ﬁ", "Ϊ́", "x\u200d", "\u200b", "😀", "👍🏽", "𐐀", "𐐨", "ꭰ", "Ꭰ", "ꮰ", "Ⓐ", "ⓐ",
+  "Ⅻ", "ⅻ", "ǈ", "ﺏ", "가", "\u1100\u1161", "ㄱ", "Ĳ", "ĳ", "ꝩ", "ʼn", "ȿ", "Ȿ", "ɐ", "Ɐ", "ꞵ",
+];
+
+function chars(): number {
+  return 0x10ffff + 1 - 2048 - 1;
+}
+
+/** The n-th code point, skipping U+0000 and the surrogates. */
+function charAt(n: number): string {
+  const c = n + 1;
+  return String.fromCodePoint(c < 0xd800 ? c : c + 2048);
+}
+
+const ASCII_POOL = "abcxyzABCXYZ019 -_.,!";
+
+const POOL: ReadonlyArray<string> = [
+  ..."abcxyzABCXYZ019 -_.,!\t",
+  ..."ßẞİıςσΣΐéÉǅǆﬃŉǰÅKΩᾳ\u0345\u0301\u0308\u200d😀𐐀𐐨ꭰᎠ가ĲÀàÇçÑñØøÆæŒœ",
+];
+
+/** The n-th mixed string: the same every run, from a fixed seed. */
+function mixed(n: number): string {
+  let x = (n * 2654435761 + 0x9e3779b9) >>> 0;
+  const next = (): number => {
+    x ^= x << 13;
+    x >>>= 0;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    x >>>= 0;
+    return x;
+  };
+  const length = 1 + (next() % 12);
+  const ascii = n % 2 === 0;
+  let s = "";
+  for (let i = 0; i < length; i++) {
+    const r = next();
+    if (ascii) s += String.fromCharCode(r % 4 === 0 ? 1 + (next() % 0x7e) : ASCII_POOL.charCodeAt(r % ASCII_POOL.length));
+    else if (r % 4 === 0) s += String.fromCodePoint(1 + (next() % 0x2fffe)).replace(/[\ud800-\udfff]/u, "x");
+    else s += POOL[r % POOL.length];
+  }
+  return s.isWellFormed() ? s : s.toWellFormed();
+}
+
+const INTS: ReadonlyArray<number | string> = (() => {
+  const out: Array<number | string> = [];
+  for (let i = 0; i <= 1000; i++) out.push(...(i === 0 ? [0] : [i, -i]));
+  for (let p = 10n; p <= 128n; p++) {
+    for (const d of [-1n, 0n, 1n]) {
+      for (const v of [2n ** p + d, -(2n ** p) - d]) {
+        out.push(v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : v.toString());
+      }
+    }
+  }
+  return out;
+})();
+
+const DECIMALS: ReadonlyArray<string> = (() => {
+  const out = ["0", "1", "-1", "0.5", "-0.5", "0.05", "0.005", "0.0005", "1.5", "2.5", "-2.5", "0.15", "0.25", "0.35"];
+  out.push("12.50", "99.99", "100", "-100.001", "0.1", "0.01", "1.005", "2.675", "-1.995", "123456789.123456789");
+  for (let i = 0; out.length < 20_000; i++) {
+    let x = (i * 2654435761 + 12345) >>> 0;
+    x ^= x << 13;
+    x >>>= 0;
+    x ^= x >>> 17;
+    const units = (x % 2000001) - 1000000;
+    const scale = (x >>> 8) % 7;
+    const s = Math.abs(units).toString().padStart(scale + 1, "0");
+    const body = scale === 0 ? s : `${s.slice(0, s.length - scale)}.${s.slice(s.length - scale)}`;
+    out.push(units < 0 ? "-" + body : body);
+  }
+  return out;
+})();
+
+/** A parameter's raw inputs, by index; `finite` when they are all of them. */
+interface Values {
+  readonly size: number;
+  readonly finite: boolean;
+  /** how many of the first values are the ones to try together */
+  readonly head: number;
+  at(i: number): unknown;
+}
+
+function inputs(d: Domain): Values {
+  switch (d.kind) {
+    case "bool":
+      return { size: 2, finite: true, head: 2, at: (i) => i === 1 };
+    case "tags":
+      return { size: d.tags.length, finite: true, head: d.tags.length, at: (i) => ({ _tag: d.tags[i] }) };
+    case "range":
+      return { size: d.hi - d.lo + 1, finite: true, head: Math.min(d.hi - d.lo + 1, 20), at: (i) => d.lo + i };
+    case "char":
+      return { size: chars(), finite: true, head: 0, at: charAt };
+    case "int":
+      return { size: INTS.length, finite: false, head: 21, at: (i) => INTS[i] };
+    case "text": {
+      const t = TROUBLEMAKERS.length;
+      const c = chars();
+      return {
+        size: t + c + MIXED,
+        finite: false,
+        head: Math.min(t, 40),
+        at: (i) => (i < t ? TROUBLEMAKERS[i] : i < t + c ? charAt(i - t) : mixed(i - t - c)),
+      };
+    }
+    case "decimal":
+      return { size: DECIMALS.length, finite: false, head: 24, at: (i) => DECIMALS[i] };
+    case "list": {
+      const inner = inputs(d.of);
+      return {
+        size: 100_000,
+        finite: false,
+        head: 16,
+        at: (i) => {
+          const out: unknown[] = [];
+          const n = i % 5;
+          for (let k = 0; k < n; k++) {
+            const h = Math.max(1, inner.head);
+            out.push(inner.at(i < 1000 ? (i * 7 + k * 3) % h : (i * (2 * k + 7919) + k * 104729) % inner.size));
+          }
+          return out;
+        },
+      };
+    }
+  }
+}
+
+/** One input, written so a person can type it back in. */
+function show(raw: unknown): string {
+  if (typeof raw !== "string") return JSON.stringify(raw);
+  const s = JSON.stringify(raw);
+  const cps = [...raw];
+  if (cps.length > 4 || cps.every((c) => c.codePointAt(0)! < 0x7f)) return s;
+  const u = cps.map((c) => "U+" + c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0"));
+  return `${s} (${u.join(" ")})`;
+}
+
+/**
+ * Runs a fact: on every input when its parameters admit at most
+ * `EVERY_CASE_LIMIT` of them, otherwise on the same samples every time
+ * (every single character, the troublemakers, then mixed strings, with
+ * the first few of each parameter tried in every combination). Inputs
+ * the door would reject are skipped, as no request can hold them.
+ */
+export function runFact(f: Fact): FactRun {
+  const vs = f.domains.map(inputs);
+  const every = vs.every((v) => v.finite) && vs.reduce((n, v) => n * v.size, 1) <= EVERY_CASE_LIMIT;
+  // each parameter's inputs that the door lets in, read as the fact's values
+  const kept = vs.map((v, k) => {
+    const raws: unknown[] = [];
+    const args: unknown[] = [];
+    for (let i = 0; i < v.size; i++) {
+      const raw = v.at(i);
+      const r = f.reads[k]!(raw, "$");
+      if (r.ok) {
+        raws.push(raw);
+        args.push(r.value);
+      }
+    }
+    return { raws, args, head: Math.min(Math.max(1, v.head), raws.length) };
+  });
+  const mode = every ? "every" : "samples";
+  let ran = 0;
+  const run = (failed: string | null): FactRun => ({ name: f.name, reason: f.reason, mode, ran, failed });
+  if (kept.some((p) => p.raws.length === 0)) return run(null);
+  const check = f.check as (...args: unknown[]) => boolean;
+  const attempt = (idx: number[]): string | null => {
+    ran++;
+    let holds: boolean;
+    let why = "";
+    try {
+      holds = check(...idx.map((i, k) => kept[k]!.args[i]));
+    } catch (e) {
+      holds = false;
+      why = `: it threw ${e instanceof Error ? e.message : String(e)}`;
+    }
+    return holds ? null : idx.map((i, k) => show(kept[k]!.raws[i])).join(", ") + why;
+  };
+  // every combination of the first `upto[k]` inputs of each parameter
+  const combinations = (upto: number[]): string | null => {
+    const idx = upto.map(() => 0);
+    for (;;) {
+      const failed = attempt(idx);
+      if (failed !== null) return failed;
+      let k = idx.length - 1;
+      while (k >= 0 && ++idx[k]! === upto[k]!) idx[k--] = 0;
+      if (k < 0) return null;
+    }
+  };
+  if (every) return run(combinations(kept.map((p) => p.raws.length)));
+  const failed = combinations(kept.map((p) => p.head));
+  if (failed !== null) return run(failed);
+  // then every input of the widest parameter once, the others moving too
+  const widest = kept.reduce((j, p, k) => (p.raws.length > kept[j]!.raws.length ? k : j), 0);
+  for (let i = 0; i < kept[widest]!.raws.length; i++) {
+    const idx = kept.map((p, k) => (k === widest ? i : (i * (2 * k + 7919) + k * 104729) % p.raws.length));
+    const failed = attempt(idx);
+    if (failed !== null) return run(failed);
+  }
+  return run(null);
+}

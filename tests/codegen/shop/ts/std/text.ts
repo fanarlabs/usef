@@ -85,3 +85,133 @@ export const normalize = $.Std.Text.normalize as (s: string) => string;
 export const split = $.Std.Text.split as (s: string, sep: Sep) => ReadonlyArray<string>;
 
 export const join = $.Std.Text.join as (parts: ReadonlyArray<string>, sep: string) => string;
+
+/** The module's trusted facts that a build can run (`vow facts`). */
+export const facts: ReadonlyArray<$.Fact> = [
+  {
+    name: "Text.truncateExact",
+    reason: "pinned: prefix of length min(n, len)",
+    domains: [{ kind: "text" }, { kind: "int" }],
+    reads: [$.string, Number.parseNat],
+    check: ((s: string, n: Number.Nat): boolean => (s.startsWith(truncate(s, (n as Number.Nat))) && ($.big($.len(truncate(s, (n as Number.Nat)))) === (($.big($.len(s)) <= n) ? $.big($.len(s)) : n)))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.stripPrefixExact",
+    reason: "pinned: p + rest == s",
+    domains: [{ kind: "text" }, { kind: "text" }],
+    reads: [$.string, $.string],
+    check: ((s: string, p: string): boolean => (s.startsWith(p) ? ((p + stripPrefix(s, p)) === s) : (stripPrefix(s, p) === null))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.trimEdges",
+    reason: "pinned: no space at either edge",
+    domains: [{ kind: "text" }],
+    reads: [$.string],
+    check: ((s: string): boolean => !edgeSpace(trim(s))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.trimKeeps",
+    reason: "pinned: clean strings are kept",
+    domains: [{ kind: "text" }],
+    reads: [$.string],
+    check: ((s: string): boolean => (!!edgeSpace(s) || (trim(s) === s))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.trimDrops",
+    reason: "pinned: outer space is dropped",
+    domains: [{ kind: "text" }, { kind: "text" }, { kind: "text" }],
+    reads: [$.string, $.string, $.string],
+    check: ((a: string, s: string, b: string): boolean => (!(isBlank(a) && isBlank(b)) || (trim(((a + s) + b)) === trim(s)))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.lowerTwice",
+    reason: "case mapping is idempotent",
+    domains: [{ kind: "text" }],
+    reads: [$.string],
+    check: ((s: string): boolean => (lower(lower(s)) === lower(s))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.lowerAscii",
+    reason: "ASCII lowercasing is per letter",
+    domains: [{ kind: "text" }, { kind: "text" }],
+    reads: [parseAscii, parseAscii],
+    check: ((a: Ascii, b: Ascii): boolean => (((isAscii(lower(a)) && ($.big($.len(lower(a))) === $.big($.len(a)))) && !$.matches(lower(a), ".*[A-Z].*")) && (lower((a + b)) === (lower(a) + lower(b))))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.lowerAsciiKeeps",
+    reason: "ASCII without capitals is kept",
+    domains: [{ kind: "text" }],
+    reads: [parseAscii],
+    check: ((a: Ascii): boolean => (!!$.matches(a, ".*[A-Z].*") || (lower(a) === a))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.upperTwice",
+    reason: "case mapping is idempotent",
+    domains: [{ kind: "text" }],
+    reads: [$.string],
+    check: ((s: string): boolean => (upper(upper(s)) === upper(s))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.upperAscii",
+    reason: "ASCII uppercasing is per letter",
+    domains: [{ kind: "text" }, { kind: "text" }],
+    reads: [parseAscii, parseAscii],
+    check: ((a: Ascii, b: Ascii): boolean => (((isAscii(upper(a)) && ($.big($.len(upper(a))) === $.big($.len(a)))) && !$.matches(upper(a), ".*[a-z].*")) && (upper((a + b)) === (upper(a) + upper(b))))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.upperAsciiKeeps",
+    reason: "ASCII without lower-case letters is kept",
+    domains: [{ kind: "text" }],
+    reads: [parseAscii],
+    check: ((a: Ascii): boolean => (!!$.matches(a, ".*[a-z].*") || (upper(a) === a))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.foldTwice",
+    reason: "folding is idempotent",
+    domains: [{ kind: "text" }],
+    reads: [$.string],
+    check: ((s: string): boolean => (fold(fold(s)) === fold(s))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.foldAscii",
+    reason: "ASCII folding is lowercasing",
+    domains: [{ kind: "text" }],
+    reads: [parseAscii],
+    check: ((a: Ascii): boolean => (fold(a) === lower(a))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.normalizeTwice",
+    reason: "NFC is idempotent",
+    domains: [{ kind: "text" }],
+    reads: [$.string],
+    check: ((s: string): boolean => (normalize(normalize(s)) === normalize(s))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.normalizeAscii",
+    reason: "ASCII is already NFC",
+    domains: [{ kind: "text" }],
+    reads: [parseAscii],
+    check: ((a: Ascii): boolean => (normalize(a) === a)) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.joinSplit",
+    reason: "join undoes split",
+    domains: [{ kind: "text" }, { kind: "text" }],
+    reads: [$.string, parseSep],
+    check: ((s: string, sep: Sep): boolean => (join(split(s, (sep as Sep)), sep) === s)) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.splitParts",
+    reason: "split parts never contain sep",
+    domains: [{ kind: "text" }, { kind: "text" }],
+    reads: [$.string, parseSep],
+    check: ((s: string, sep: Sep): boolean => (($.big($.size(split(s, (sep as Sep)))) >= 1n) && $.all(split(s, (sep as Sep)), ((it: string) => !it.includes(sep))))) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Text.joinParts",
+    reason: "join keeps every part",
+    domains: [{ kind: "list", of: { kind: "text" } }, { kind: "text" }],
+    reads: [$.list($.string), $.string],
+    check: ((ps: ReadonlyArray<string>, sep: string): boolean => ($.all(ps, ((it: string) => join(ps, sep).includes(it))) && ($.big($.len(join(ps, sep))) >= $.sum($.map(ps, ((it: string) => $.big($.len(it)))))))) as (...args: never[]) => boolean,
+  },
+];
