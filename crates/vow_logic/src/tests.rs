@@ -436,3 +436,97 @@ lemma keeps(s: String) = Text.fold(s) == s",
     assert!(has(&v, "lemma twice false: proven"), "{v:?}");
     assert!(!has(&v, "lemma keeps false: proven"), "{v:?}");
 }
+
+/// The questions of a contract that uses Std/Text, with the given real
+/// results: which can only be answered with them, and whether they are.
+fn real_answers(src: &str, table: &[real::Call]) -> Option<Vec<(String, bool)>> {
+    let solver = solver()?;
+    let (project, diags) = Project::from_sources(&[("m.vow", src)], Some(TRUST_TEXT));
+    assert!(diags.is_empty(), "{diags:?}");
+    let checked = check(&project);
+    assert!(
+        checked.diagnostics.iter().all(|d| !d.is_error()),
+        "{:?}",
+        checked.diagnostics
+    );
+    let p = &checked.program;
+    let mut out = Vec::new();
+    for q in consistency(p, Options::default()) {
+        if q.witness.is_none() || p.module(q.module).is_std {
+            continue;
+        }
+        let name = match &q.question {
+            Question::RulesHold(_) => "rules".to_string(),
+            Question::ActionSucceeds(a) => format!("{} succeeds", p.def(*a).name),
+            Question::FailsLineFires(a, i) => format!("{} line {}", p.def(*a).name, i + 1),
+            Question::LemmaFalse(l) => format!("lemma {} false", p.def(*l).name),
+        };
+        out.push((name, q.solve_real(&solver, table).unwrap()));
+    }
+    Some(out)
+}
+
+fn call(fun: &str, arg: &str, result: &str) -> real::Call {
+    real::Call {
+        fun: fun.into(),
+        args: vec![real::Value::Text(arg.into())],
+        result: real::Value::Text(result.into()),
+    }
+}
+
+const TAGS: &str = "module M
+use Std/Text
+pub type Tag = String { it.length >= 1 && it.length <= 20 }
+pub error Taken { tag: Tag }
+state tags : Set<Tag>
+rule distinct = tags.all { a -> tags.all { b -> a == b || Text.fold(a) != Text.fold(b) } }
+pub action add(t: Tag)
+  errors Taken
+{
+  fails { Taken(t) when before.tags.any { Text.fold(it) == Text.fold(t) } }
+  changes { tags }
+  then { t in after.tags }
+}";
+
+#[test]
+fn real_results_give_real_examples() {
+    let table = [
+        call("Text.fold", "a", "a"),
+        call("Text.fold", "A", "a"),
+        call("Text.fold", "b", "b"),
+    ];
+    let Some(v) = real_answers(TAGS, &table) else {
+        return;
+    };
+    assert!(!v.is_empty());
+    for (q, real) in &v {
+        assert!(real, "{q}: {v:?}");
+    }
+}
+
+#[test]
+fn real_results_never_invent_an_example() {
+    // false only for two tags that fold the same
+    let src = "module M
+use Std/Text
+pub type Tag = String { it.length >= 1 && it.length <= 20 }
+lemma foldDiffers(a: Tag, b: Tag) = a == b || Text.fold(a) != Text.fold(b)";
+    // with these results there are no two such tags: no example, which
+    // proves nothing
+    let table = [call("Text.fold", "a", "a"), call("Text.fold", "b", "b")];
+    let Some(v) = real_answers(src, &table) else {
+        return;
+    };
+    assert_eq!(v, vec![("lemma foldDiffers false".to_string(), false)]);
+    // with "A" folding to "a" too, a real counterexample
+    let table = [call("Text.fold", "a", "a"), call("Text.fold", "A", "a")];
+    let Some(v) = real_answers(src, &table) else {
+        return;
+    };
+    assert_eq!(v, vec![("lemma foldDiffers false".to_string(), true)]);
+    // and a call with no row at all has no example
+    let Some(v) = real_answers(TAGS, &[]) else {
+        return;
+    };
+    assert!(v.iter().all(|(_, real)| !real), "{v:?}");
+}

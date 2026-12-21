@@ -138,6 +138,8 @@ struct Datatype {
     ctors: Vec<(Sx, Vec<(Sx, Sx)>)>,
 }
 
+const SCALE_LOOSE: &str = "`.scale` beyond 12 decimal places";
+
 #[allow(missing_debug_implementations)]
 pub struct Enc<'a> {
     pub p: &'a Program,
@@ -169,6 +171,11 @@ pub struct Enc<'a> {
     pub lazy: Vec<(Sx, Sx)>,
     /// String literals of the contract that are valid Ids.
     literals: BTreeSet<String>,
+    /// The numbers whose `.scale` is asked outside a quantifier, and
+    /// whether it is asked inside one.
+    scales: (Vec<Sx>, bool),
+    /// Every string and whole-number literal the query uses.
+    texts: (BTreeSet<String>, BTreeSet<i64>),
     in_quant: bool,
     /// Whether a count, sum or size of a bounded collection was used,
     /// so that "no example" may only mean "no small example".
@@ -229,6 +236,8 @@ impl<'a> Enc<'a> {
             approx: BTreeSet::new(),
             lazy: Vec::new(),
             literals: BTreeSet::new(),
+            texts: Default::default(),
+            scales: Default::default(),
             in_quant: false,
             counts: false,
             counting: false,
@@ -262,6 +271,152 @@ impl<'a> Enc<'a> {
         } else {
             String::from("(set-option :produce-unsat-cores true)\n")
         };
+        out.push_str(&self.declarations());
+        let mut labels = Vec::new();
+        for (label, x) in self
+            .asserts
+            .iter()
+            .map(|(l, x)| (l.clone(), x.clone()))
+            .chain(
+                self.stated_lemmas()
+                    .0
+                    .into_iter()
+                    .map(|(l, x)| (Some(l), x)),
+            )
+        {
+            match &label {
+                Some(l) => {
+                    out.push_str(&format!("(assert (! {x} :named a{}))\n", labels.len()));
+                    labels.push(l.clone());
+                }
+                None => out.push_str(&format!("(assert {x})\n")),
+            }
+        }
+        match mode {
+            Mode::Relaxed => {}
+            Mode::Pooled => out.push_str(&self.pool()),
+            Mode::Full => {
+                for (ok, x) in &self.lazy {
+                    let len = app("str.len", vec![x.clone()]);
+                    let full = and(vec![
+                        app(">=", vec![len.clone(), int(1)]),
+                        app("<=", vec![len, int(128)]),
+                        app("str.in_re", vec![x.clone(), id_chars()]),
+                    ]);
+                    out.push_str(&format!("(assert (= {ok} {full}))\n"));
+                }
+            }
+        }
+        out.push_str(if self.pinned.is_some() {
+            "(check-sat)\n"
+        } else {
+            "(check-sat)\n(get-unsat-core)\n"
+        });
+        if mode == Mode::Relaxed && !self.lazy.is_empty() {
+            let terms: Vec<String> = self
+                .lazy
+                .iter()
+                .flat_map(|(ok, x)| [ok.to_string(), x.to_string()])
+                .collect();
+            out.push_str(&format!("(get-value ({}))\n", terms.join(" ")));
+        }
+        (out, labels)
+    }
+
+    /// Every Id is one of a few plain names, or a literal the contract
+    /// itself writes, so an example's Ids are real.
+    fn pool(&self) -> String {
+        let mut out = String::new();
+        let mut pool: Vec<Sx> = (0..self.lazy.len())
+            .map(|i| string(&format!("id{i}")))
+            .collect();
+        pool.extend(self.literals.iter().map(|l| string(l)));
+        for (ok, x) in &self.lazy {
+            let one: Vec<Sx> = pool.iter().map(|p| eq(x.clone(), p.clone())).collect();
+            out.push_str(&format!("(assert (= {ok} {}))\n", or(one)));
+        }
+        out
+    }
+
+    /// The question with the functions in `real` left to a table of their
+    /// real results (see `crate::real`): their trusted lemmas aren't
+    /// stated, and each call of one is listed so it can be held to the
+    /// table. `None` when a call is under a quantifier, where it can't be.
+    pub(crate) fn witness(&self, real: &BTreeSet<String>) -> Option<crate::real::Witness> {
+        let (stated, missing) = self.stated_lemmas();
+        let mut body: Vec<Sx> = Vec::new();
+        let mut calls: Vec<(Sx, bool)> = Vec::new();
+        let mentions_real = |x: &Sx| {
+            let mut found = Vec::new();
+            lemmas::applications(x, real, &mut Vec::new(), &mut found);
+            !found.is_empty()
+        };
+        for x in self.asserts.iter().map(|(_, x)| x) {
+            lemmas::applications(x, real, &mut Vec::new(), &mut calls);
+            body.push(x.clone());
+        }
+        for x in &self.extra_terms {
+            lemmas::applications(x, real, &mut Vec::new(), &mut calls);
+        }
+        let mut any = !calls.is_empty();
+        for (_, x) in stated {
+            if mentions_real(&x) {
+                any = true;
+                continue;
+            }
+            body.push(x);
+        }
+        if !any || calls.iter().any(|(_, open)| *open) {
+            return None;
+        }
+        let mut seen: Vec<Sx> = Vec::new();
+        for (c, _) in calls {
+            if !seen.contains(&c) {
+                seen.push(c);
+            }
+        }
+        let calls = seen
+            .into_iter()
+            .filter_map(|c| match c {
+                Sx::L(xs) => match xs.split_first() {
+                    Some((Sx::A(f), args)) => Some((lemmas::plain(f), args.to_vec())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let plain: BTreeSet<String> = real.iter().map(|f| lemmas::plain(f)).collect();
+        // a lemma about the tabled functions isn't needed any more
+        let mut approx = self.approx.clone();
+        // and `.scale` is exact for an example whose numbers have at most
+        // 12 decimal places
+        if !self.scales.1 {
+            approx.remove(SCALE_LOOSE);
+            for x in &self.scales.0 {
+                let scaled = app("*", vec![x.clone(), a(format!("{}.0", 10_i64.pow(12)))]);
+                body.push(app("is_int", vec![scaled]));
+            }
+        }
+        approx.extend(missing.into_iter().filter(|r| {
+            !self
+                .loose_lemmas
+                .iter()
+                .any(|l| &l.reason == r && !l.funs.is_disjoint(&plain))
+        }));
+        Some(crate::real::Witness {
+            declarations: self.declarations(),
+            asserts: body,
+            pool: self.pool(),
+            calls,
+            approx: approx.into_iter().collect(),
+            texts: self.texts.0.iter().cloned().collect(),
+            ints: self.texts.1.iter().copied().collect(),
+        })
+    }
+
+    /// The sorts, datatypes, functions and constants.
+    fn declarations(&self) -> String {
+        let mut out = String::new();
         for s in &self.sorts {
             out.push_str(&format!("{s}\n"));
         }
@@ -294,66 +449,7 @@ impl<'a> Enc<'a> {
         for c in &self.consts {
             out.push_str(&format!("{c}\n"));
         }
-        let mut labels = Vec::new();
-        for (label, x) in self
-            .asserts
-            .iter()
-            .map(|(l, x)| (l.clone(), x.clone()))
-            .chain(
-                self.stated_lemmas()
-                    .0
-                    .into_iter()
-                    .map(|(l, x)| (Some(l), x)),
-            )
-        {
-            match &label {
-                Some(l) => {
-                    out.push_str(&format!("(assert (! {x} :named a{}))\n", labels.len()));
-                    labels.push(l.clone());
-                }
-                None => out.push_str(&format!("(assert {x})\n")),
-            }
-        }
-        match mode {
-            Mode::Relaxed => {}
-            Mode::Pooled => {
-                // every Id is one of a few plain names, or a literal the
-                // contract itself writes
-                let mut pool: Vec<Sx> = (0..self.lazy.len())
-                    .map(|i| string(&format!("id{i}")))
-                    .collect();
-                pool.extend(self.literals.iter().map(|l| string(l)));
-                for (ok, x) in &self.lazy {
-                    let one: Vec<Sx> = pool.iter().map(|p| eq(x.clone(), p.clone())).collect();
-                    out.push_str(&format!("(assert (= {ok} {}))\n", or(one)));
-                }
-            }
-            Mode::Full => {
-                for (ok, x) in &self.lazy {
-                    let len = app("str.len", vec![x.clone()]);
-                    let full = and(vec![
-                        app(">=", vec![len.clone(), int(1)]),
-                        app("<=", vec![len, int(128)]),
-                        app("str.in_re", vec![x.clone(), id_chars()]),
-                    ]);
-                    out.push_str(&format!("(assert (= {ok} {full}))\n"));
-                }
-            }
-        }
-        out.push_str(if self.pinned.is_some() {
-            "(check-sat)\n"
-        } else {
-            "(check-sat)\n(get-unsat-core)\n"
-        });
-        if mode == Mode::Relaxed && !self.lazy.is_empty() {
-            let terms: Vec<String> = self
-                .lazy
-                .iter()
-                .flat_map(|(ok, x)| [ok.to_string(), x.to_string()])
-                .collect();
-            out.push_str(&format!("(get-value ({}))\n", terms.join(" ")));
-        }
-        (out, labels)
+        out
     }
 
     /// The trusted lemmas this query states (see `lemmas.rs`), and the
@@ -1281,13 +1377,19 @@ impl<'a> Enc<'a> {
     pub fn ex(&mut self, e: &hir::Expr, env: &Env) -> Sx {
         let ty = self.ty_of(e, env);
         match &e.kind {
-            ExprKind::Int(s) => a(s.clone()),
+            ExprKind::Int(s) => {
+                if let Ok(n) = s.parse::<i64>() {
+                    self.texts.1.insert(n);
+                }
+                a(s.clone())
+            }
             ExprKind::Decimal(s) => a(if s.starts_with('.') {
                 format!("0{s}")
             } else {
                 s.clone()
             }),
             ExprKind::String(s) => {
+                self.texts.0.insert(s.clone());
                 if is_id_chars(s) && s.chars().count() <= 128 {
                     self.literals.insert(s.clone());
                 }
@@ -2112,8 +2214,12 @@ impl<'a> Enc<'a> {
                 } else {
                     x
                 };
-                self.approx
-                    .insert("`.scale` beyond 12 decimal places".into());
+                self.approx.insert(SCALE_LOOSE.into());
+                if self.in_quant {
+                    self.scales.1 = true;
+                } else {
+                    self.scales.0.push(x.clone());
+                }
                 let mut out = int(13);
                 for n in (0..=12).rev() {
                     let scaled = app("*", vec![x.clone(), a(format!("{}.0", 10_i64.pow(n)))]);

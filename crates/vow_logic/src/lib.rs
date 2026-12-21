@@ -19,6 +19,7 @@
 //! See `enc.rs` for the encoding of each operation.
 
 pub mod enc;
+pub mod real;
 mod regex;
 pub mod sx;
 
@@ -88,6 +89,9 @@ pub struct Query {
     /// to `c + t` with `c` one character. When every one is "no", the
     /// lemma holds for every string.
     pub induction: Vec<String>,
+    /// The question with Std's text functions left to a table of their
+    /// real results, when it calls any (see `real.rs`).
+    pub witness: Option<real::Witness>,
 }
 
 impl Query {
@@ -115,6 +119,49 @@ pub enum Verdict {
 }
 
 impl Query {
+    /// Ask for an example whose text-function calls are all real ones,
+    /// from the table. `true` when there is one: the question has a real
+    /// example. `false` settles nothing.
+    pub fn solve_real(
+        &self,
+        solver: &vow_solver::Solver,
+        table: &[real::Call],
+    ) -> Result<bool, vow_solver::NotFound> {
+        let Some(w) = &self.witness else {
+            return Ok(false);
+        };
+        let debug = std::env::var_os("VOW_DEBUG_REAL").is_some();
+        if !w.approx.is_empty() {
+            if debug {
+                eprintln!("real: loose: {:?}", w.approx);
+            }
+            return Ok(false);
+        }
+        // a few rows a call first: a small search is far faster, and its
+        // examples are as real
+        let quick = solver.with_timeout(std::time::Duration::from_secs(2));
+        for (rows, solver) in [(Some(8), &quick), (Some(32), &quick), (None, solver)] {
+            let Some(script) = w.script(table, rows) else {
+                if debug {
+                    eprintln!("real: a call has no row: {:?}", w.calls);
+                }
+                return Ok(false);
+            };
+            if debug {
+                static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = std::fs::write(
+                    std::env::temp_dir().join(format!("vow-real-{n}.smt2")),
+                    &script,
+                );
+            }
+            if matches!(solver.check(&script)?, vow_solver::Answer::Sat) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Ask the solver. An example is only reported when nothing in it was
     /// encoded loosely. The `Id` checks are hard for the solver, so the
     /// question is asked first with every Id one of a few plain names
@@ -328,6 +375,7 @@ fn defs(p: &Program, m: ModuleId) -> impl Iterator<Item = (DefId, &hir::Def)> {
 
 fn finish(mut e: Enc, question: Question, module: ModuleId, span: Span) -> Query {
     e.close();
+    let witness = e.witness(&real::solver_names(e.p));
     let (script, labels) = e.script(Mode::Relaxed);
     let (pooled_script, _) = e.script(Mode::Pooled);
     let (full_script, _) = e.script(Mode::Full);
@@ -345,6 +393,7 @@ fn finish(mut e: Enc, question: Question, module: ModuleId, span: Span) -> Query
         approx: e.loose(),
         proof_script: None,
         induction: Vec::new(),
+        witness,
     }
 }
 
