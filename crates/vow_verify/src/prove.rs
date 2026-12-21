@@ -2298,7 +2298,52 @@ fn breaks(r: &PathResult, values: &[(Sx, Sx)]) -> Answer {
             None => trace.push(format!("{at}{}", s.text)),
         }
     }
-    Answer::Breaks { broken, trace }
+    Answer::Breaks {
+        broken,
+        trace: shorten_texts(trace),
+    }
+}
+
+/// Long strings in a model (Z3 likes 128 dashes) are shown as `‹text N›`,
+/// the same string always by the same name. Only equality between them
+/// matters to the trace, and that survives.
+fn shorten_texts(lines: Vec<String>) -> Vec<String> {
+    const LONG: usize = 24;
+    let mut names: Vec<String> = Vec::new();
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut out = String::new();
+            let mut rest = line.as_str();
+            while let Some(start) = rest.find('"') {
+                out.push_str(&rest[..start]);
+                let body = &rest[start + 1..];
+                let Some(end) = body.find('"') else {
+                    out.push_str(&rest[start..]);
+                    rest = "";
+                    break;
+                };
+                let text = &body[..end];
+                if text.chars().count() > LONG {
+                    let n = match names.iter().position(|t| t == text) {
+                        Some(i) => i + 1,
+                        None => {
+                            names.push(text.to_string());
+                            names.len()
+                        }
+                    };
+                    out.push_str(&format!("‹text {n}›"));
+                } else {
+                    out.push('"');
+                    out.push_str(text);
+                    out.push('"');
+                }
+                rest = &body[end + 1..];
+            }
+            out.push_str(rest);
+            out
+        })
+        .collect()
 }
 
 /// A model value, made readable: `|some Int|` wrappers dropped, `none`
