@@ -384,7 +384,7 @@ fn action_query(
         e.assume(label(p, id, c.span, "a `needs` line".into()), x);
     }
     let fails = a.fails.as_deref().unwrap_or(&[]);
-    let upto = line.map_or(fails.len(), |i| i);
+    let upto = line.unwrap_or(fails.len());
     for f in &fails[..upto] {
         let x = e.ex(f, &env);
         let some = e.is_some(&f.ty, x);
