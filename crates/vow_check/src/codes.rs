@@ -79,6 +79,7 @@ pub const EXPOSED_NEEDS: Code = Code("C0602");
 pub const NOT_AUTO: Code = Code("C0603");
 pub const PERFORM_COUNT: Code = Code("C0604");
 pub const DUPLICATE_ENTRY: Code = Code("C0605");
+pub const UNBOUNDED_TEXT: Code = Code("C0606");
 
 // ---- trust (C07xx)
 pub const TRUST_NOT_ALLOWED: Code = Code("C0701");
