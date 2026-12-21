@@ -52,7 +52,8 @@ test("an order must have distinct skus", () => {
 });
 
 test("tagged unions and sets at the door", () => {
-  assert.ok(Shop.parseStatus({ _tag: "Paid", at: 5 }, "s").ok);
+  assert.ok(Shop.parseStatus({ _tag: "Paid", at: "1970-01-01T00:00:00.005Z" }, "s").ok);
+  assert.equal(Shop.parseStatus({ _tag: "Paid", at: 5 }, "s").ok, false);
   assert.ok(!Shop.parseStatus({ _tag: "Lost" }, "s").ok);
   assert.ok(!Shop.parseStatus({ _tag: "Paid" }, "s").ok);
   const tags = (t: unknown[]) => Shop.parseOrder({ id: "o1", owner: "ana", lines: [{ sku: "a", qty: 1, price: "1" }], tags: t, status: { _tag: "Open" } }, "o");
@@ -102,4 +103,34 @@ test("folding follows Unicode's table and is idempotent", () => {
     assert.equal(Text.fold(once), once, `U+${cp.toString(16)}`);
     if (cp < 0x80) assert.equal(once, c.toLowerCase());
   }
+});
+
+test("the door reads times as RFC 3339 in UTC", () => {
+  const t = (raw: unknown) => $.time(raw, "t");
+  const ok = (raw: string, ms: number) => assert.deepEqual(t(raw), { ok: true, value: ms });
+  ok("1970-01-01T00:00:00Z", 0);
+  ok("2026-12-21T09:30:00.250Z", Date.UTC(2026, 11, 21, 9, 30, 0, 250));
+  ok("2026-12-21T09:30:00.5Z", Date.UTC(2026, 11, 21, 9, 30, 0, 500));
+  ok("9999-12-31T23:59:59.999Z", 253402300799999);
+  for (const bad of [
+    1_700_000_000_000,
+    "2026-12-21T09:30:00+02:00",
+    "2026-12-21T09:30:00.1234Z",
+    "2026-12-21 09:30:00Z",
+    "2026-12-21t09:30:00z",
+    "2026-02-30T00:00:00Z",
+    "2026-12-31T23:59:60Z",
+    "1969-12-31T23:59:59Z",
+  ]) {
+    assert.equal(t(bad).ok, false, String(bad));
+  }
+  assert.equal($.timeText(1_700_000_000_000 as $.Time), "2023-11-14T22:13:20.000Z");
+});
+
+test("the door rejects text above U+2FFFF", () => {
+  assert.equal($.string("flag \u{1F3F4}", "s").ok, true);
+  assert.equal($.string("\u{2FFFF}", "s").ok, true);
+  assert.equal($.string("\u{30000}", "s").ok, false);
+  assert.equal($.string("tag \u{E0067}", "s").ok, false);
+  assert.equal($.string("\uD800", "s").ok, false);
 });
