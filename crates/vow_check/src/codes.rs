@@ -80,6 +80,7 @@ pub const NOT_AUTO: Code = Code("C0603");
 pub const PERFORM_COUNT: Code = Code("C0604");
 pub const DUPLICATE_ENTRY: Code = Code("C0605");
 pub const UNBOUNDED_TEXT: Code = Code("C0606");
+pub const UNBOUNDED_COLLECTION: Code = Code("C0607");
 
 // ---- trust (C07xx)
 pub const TRUST_NOT_ALLOWED: Code = Code("C0701");

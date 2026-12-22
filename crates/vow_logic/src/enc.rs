@@ -2275,6 +2275,32 @@ impl<'a> Enc<'a> {
         ty: &Ty,
         env: &Env,
     ) -> Sx {
+        // the size of a filtered collection is the count of what passes,
+        // which is stated for collections of any size; a function with no
+        // parameters is looked through first
+        if op == Builtin::Size
+            && let Some(r) = receiver
+        {
+            let mut r = r;
+            if let ExprKind::Call {
+                def, args: cargs, ..
+            } = &r.kind
+                && cargs.is_empty()
+                && let DefKind::Fn(f) = &self.p.def(*def).kind
+                && f.params.is_empty()
+                && let Some(body) = &f.body
+            {
+                r = body;
+            }
+            if let ExprKind::Builtin {
+                op: Builtin::Filter,
+                receiver: Some(inner),
+                args: fargs,
+            } = &r.kind
+            {
+                return self.builtin(Builtin::Count, Some(inner), fargs, ty, env);
+            }
+        }
         if matches!(
             op,
             Builtin::Size | Builtin::Count | Builtin::Sum | Builtin::Take | Builtin::TakeLast

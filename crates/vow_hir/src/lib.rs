@@ -28,6 +28,19 @@ pub struct DefId {
 pub struct Program {
     pub modules: Vec<Module>,
     pub systems: Vec<System>,
+    /// What exposed reads and actions return that holds a collection with
+    /// no written size bound: a bound must be proven (`vow consistency`).
+    pub size_goals: Vec<SizeGoal>,
+}
+
+/// A result that must be proven to hold at most some number of elements.
+#[derive(Debug, Clone)]
+pub struct SizeGoal {
+    /// The exposed read or action.
+    pub def: DefId,
+    pub span: Span,
+    /// Where in the result the collection is, for messages.
+    pub at: String,
 }
 
 impl Program {

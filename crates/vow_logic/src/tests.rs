@@ -50,6 +50,7 @@ fn verdicts_with(src: &str, config: Option<&str>) -> Option<Vec<String>> {
             Question::ActionSucceeds(a) => format!("{} succeeds", p.def(*a).name),
             Question::FailsLineFires(a, i) => format!("{} line {}", p.def(*a).name, i + 1),
             Question::LemmaFalse(l) => format!("lemma {} false", p.def(*l).name),
+            Question::SizeAbove(f, n) => format!("{} above {n}", p.def(*f).name),
         };
         let v = match q.solve(&solver).unwrap() {
             Verdict::Example => "example".to_string(),
@@ -460,6 +461,7 @@ fn real_answers(src: &str, table: &[real::Call]) -> Option<Vec<(String, bool)>> 
             Question::ActionSucceeds(a) => format!("{} succeeds", p.def(*a).name),
             Question::FailsLineFires(a, i) => format!("{} line {}", p.def(*a).name, i + 1),
             Question::LemmaFalse(l) => format!("lemma {} false", p.def(*l).name),
+            Question::SizeAbove(f, n) => format!("{} above {n}", p.def(*f).name),
         };
         out.push((name, q.solve_real(&solver, table).unwrap()));
     }

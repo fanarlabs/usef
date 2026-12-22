@@ -707,6 +707,43 @@ impl Enc<'_> {
                 let sel = app("select", vec![vars[j].clone(), k]);
                 self.side(quantified(&bs, fact, vec![head.clone(), sel]));
             }
+            // a count of at least 1 has an element that counts: name one
+            if !pointwise.is_empty() {
+                self.fresh += 1;
+                let w = sym(&format!("witness!{}", self.fresh));
+                self.funs.push(app(
+                    "declare-fun",
+                    vec![w.clone(), Sx::L(cf.sorts.clone()), cf.key_sort.clone()],
+                ));
+                let k = call(&w, vars.clone());
+                let body = instantiate(&cf.template, &vars, &k);
+                let fact = implies(app(">=", vec![head.clone(), int(1)]), body);
+                self.side(quantified(&binders, fact, vec![head.clone()]));
+            }
+            // a count against an optional value that holds `x` is the
+            // count against `x` itself, when that one is used too
+            for j in 0..cf.sorts.len() {
+                let pj = param(j);
+                let Some(plain) = unwrap_some(&cf.template, &pj) else {
+                    continue;
+                };
+                for other in fns.iter() {
+                    if other.key_sort != cf.key_sort
+                        || other.template != plain
+                        || other.sorts.len() != cf.sorts.len()
+                        || (0..cf.sorts.len()).any(|i| i != j && other.sorts[i] != cf.sorts[i])
+                    {
+                        continue;
+                    }
+                    let ctor = some_ctor(&cf.template, &pj).expect("found above");
+                    let bs: Vec<(Sx, Sx)> = vars.iter().cloned().zip(other.sorts.clone()).collect();
+                    let mut xs = vars.clone();
+                    xs[j] = Sx::L(vec![ctor, vars[j].clone()]);
+                    let plain_count = call(&other.name, vars.clone());
+                    let fact = eq(call(&cf.name, xs), plain_count.clone());
+                    self.side(quantified(&bs, fact, vec![plain_count]));
+                }
+            }
             // nothing counts in an empty map
             for &j in &pointwise {
                 for (empty, sort) in self.empties.clone() {
@@ -919,6 +956,62 @@ impl Enc<'_> {
             }
         }
     }
+}
+
+/// The `(some_ctor x)` compared with `p` in `t`, as `(= (some_ctor x) p)`.
+fn some_ctor(t: &Sx, p: &Sx) -> Option<Sx> {
+    let Sx::L(xs) = t else { return None };
+    if xs.len() == 3 && xs[0] == a("=") {
+        for (x, y) in [(&xs[1], &xs[2]), (&xs[2], &xs[1])] {
+            if y == p
+                && let Sx::L(c) = x
+                && c.len() == 2
+                && let Sx::A(name) = &c[0]
+                && name.starts_with("|some ")
+            {
+                return Some(c[0].clone());
+            }
+        }
+    }
+    xs.iter().find_map(|y| some_ctor(y, p))
+}
+
+/// `t` with `(= (some x) p)` written `(= x p)`, when it has that and `p`
+/// appears nowhere else.
+fn unwrap_some(t: &Sx, p: &Sx) -> Option<Sx> {
+    fn go(t: &Sx, p: &Sx, n: &mut usize) -> Sx {
+        let Sx::L(xs) = t else { return t.clone() };
+        if xs.len() == 3 && xs[0] == a("=") {
+            for (x, y, flip) in [(&xs[1], &xs[2], false), (&xs[2], &xs[1], true)] {
+                if y == p
+                    && let Sx::L(c) = x
+                    && c.len() == 2
+                    && matches!(&c[0], Sx::A(s) if s.starts_with("|some "))
+                {
+                    *n += 1;
+                    let inner = c[1].clone();
+                    return if flip {
+                        Sx::L(vec![a("="), p.clone(), inner])
+                    } else {
+                        Sx::L(vec![a("="), inner, p.clone()])
+                    };
+                }
+            }
+        }
+        Sx::L(xs.iter().map(|y| go(y, p, n)).collect())
+    }
+    let mut n = 0;
+    let out = go(t, p, &mut n);
+    // every use of `p` was such a comparison
+    let mut rest = 0;
+    fn count(x: &Sx, p: &Sx, c: &mut usize) {
+        match x {
+            Sx::A(_) => *c += usize::from(x == p),
+            Sx::L(xs) => xs.iter().for_each(|y| count(y, p, c)),
+        }
+    }
+    count(t, p, &mut rest);
+    (n > 0 && n == rest).then_some(out)
 }
 
 fn param(i: usize) -> Sx {
