@@ -150,7 +150,7 @@ struct Datatype {
     ctors: Vec<(Sx, Vec<(Sx, Sx)>)>,
 }
 
-const SCALE_LOOSE: &str = "`.scale` beyond 12 decimal places";
+pub const SCALE_LOOSE: &str = "`.scale` beyond 12 decimal places";
 
 #[allow(missing_debug_implementations)]
 pub struct Enc<'a> {
@@ -368,6 +368,25 @@ impl<'a> Enc<'a> {
         out
     }
 
+    /// When `.scale` is loose only because of how many places a number
+    /// may have: the facts that keep every such number to 12 places, under
+    /// which `.scale` is exact. An example that meets them is real.
+    pub fn exact_scales(&self) -> Option<Vec<Sx>> {
+        if self.scales.1 || !self.approx.contains(SCALE_LOOSE) {
+            return None;
+        }
+        Some(
+            self.scales
+                .0
+                .iter()
+                .map(|x| {
+                    let scaled = app("*", vec![x.clone(), a(format!("{}.0", 10_i64.pow(12)))]);
+                    app("is_int", vec![scaled])
+                })
+                .collect(),
+        )
+    }
+
     /// The question with the functions in `real` left to a table of their
     /// real results (see `crate::real`): their trusted lemmas aren't
     /// stated, and each call of one is listed so it can be held to the
@@ -396,7 +415,10 @@ impl<'a> Enc<'a> {
             }
             body.push(x);
         }
-        if !any || calls.iter().any(|(_, open)| *open) {
+        // with no text function to table, a witness still helps when the
+        // only loose part is `.scale`: it settles that one
+        let scale_only = self.approx.contains(SCALE_LOOSE) && !self.scales.1;
+        if (!any && !scale_only) || calls.iter().any(|(_, open)| *open) {
             return None;
         }
         let mut seen: Vec<Sx> = Vec::new();
@@ -667,10 +689,47 @@ impl<'a> Enc<'a> {
     pub fn is_some(&mut self, opt_ty: &Ty, x: Sx) -> Sx {
         let s = self.inner_sort_text(opt_ty);
         let _ = self.sort(opt_ty);
-        Sx::L(vec![
-            Sx::L(vec![a("_"), a("is"), sym(&format!("some {s}"))]),
-            x,
-        ])
+        let some = sym(&format!("some {s}"));
+        let none = sym(&format!("none {s}"));
+        // `E when c` is `ite(c, some(E), none)`: whether it is there is
+        // `c` itself, which the solver finds far easier
+        fn there(x: &Sx, some: &Sx, none: &Sx) -> Option<Sx> {
+            match x {
+                _ if x == none => Some(fls()),
+                Sx::L(xs) if xs.len() == 2 && xs[0] == *some => Some(tru()),
+                Sx::L(xs) if xs.len() == 4 && xs[0] == a("ite") => {
+                    let t = there(&xs[2], some, none)?;
+                    let e = there(&xs[3], some, none)?;
+                    Some(if t == tru() && e == fls() {
+                        xs[1].clone()
+                    } else if t == fls() && e == tru() {
+                        not(xs[1].clone())
+                    } else if t == e {
+                        t
+                    } else {
+                        ite(xs[1].clone(), t, e)
+                    })
+                }
+                _ => None,
+            }
+        }
+        // only where the condition tests a variant: elsewhere the solver
+        // does as well or better with the plain form
+        let tests_variant = |c: &Sx| {
+            matches!(c, Sx::L(xs) if xs.len() == 2
+                && matches!(&xs[0], Sx::L(t) if t.len() == 3
+                    && t[0] == a("_") && t[1] == a("is")
+                    && matches!(&t[2], Sx::A(n) if !n.starts_with("|some ") && !n.starts_with("|none "))))
+        };
+        if let Sx::L(xs) = &x
+            && xs.len() == 4
+            && xs[0] == a("ite")
+            && tests_variant(&xs[1])
+            && let Some(b) = there(&x, &some, &none)
+        {
+            return b;
+        }
+        Sx::L(vec![Sx::L(vec![a("_"), a("is"), some]), x])
     }
 
     pub fn val(&mut self, opt_ty: &Ty, x: Sx) -> Sx {

@@ -1,0 +1,27 @@
+external module Payments
+
+use Std/Money
+
+pub type Reason = String { it.length <= 500 }
+
+pub type Outcome {
+  Charged  { chargeId: Id }
+  Declined { reason: Reason }
+  Timeout
+}
+
+trust "Stripe records every successful charge under its idempotency key"
+state charges : Map<Id, Money.Amount>
+
+pub fn chargedFor(key: Id): Money.Amount? = charges[key]
+
+trust "Stripe charges at most once per key, and a timeout may or may not have charged"
+pub action charge(key: Id, amount: Money.Amount) -> outcome: Outcome {
+  changes { charges[key] }
+  then {
+    key in before.charges        => after.charges == before.charges && outcome is Outcome.Charged
+    outcome is Outcome.Charged   => after.charges[key] == amount
+    outcome is Outcome.Declined  => after.charges == before.charges
+    outcome is Outcome.Timeout   => after.charges[key] == amount || after.charges == before.charges
+  }
+}

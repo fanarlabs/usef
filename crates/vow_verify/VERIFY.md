@@ -68,6 +68,19 @@ A record built from the code's own values, such as `{ id, owner: user, lines, ta
 
 A rule that reads another module's state through a function, such as one comparing a stored time with `Clock.now()`, can break while nobody acts: one action can't keep it. Such a rule isn't checked after an action, and the action is reported "not verified", naming the rule.
 
+## Calls to another module's action
+
+A contract calls another module's action through a call local, `outcome : Payments.Outcome = Payments.charge(id, amount)`. The code makes that call through `ctx` (`await ctx.Payments.charge(id, amount)`), and the call is one step of its own, like a storage call: other requests may run around it, so the states are read afresh after it. Its result is known by its type, and its `needs` are goals at the call. The callee's `trust` line is listed under "trusted, not proven". Goals:
+
+- The code calls it at most once on a path, never in a `for`, and never inside a `while (true)` that tries again (that would call it again); a call after the commit is refused.
+- Where it calls it, the arguments are the contract's, as they are at the step the contract is checked at, and the contract's local is the result the code got.
+- It calls it exactly when every `fails` line that doesn't use the result passes: a path that returns such an error after calling, or one that succeeds or fails on the result without calling, is a counterexample.
+- A field of one variant, such as `outcome.reason`, is read only where the value is that variant.
+
+The tips example (`tests/projects/tips`) charges through Payments with the tip's id as the idempotency key, then saves the tip in a loop that retries only the save. `give` is proven for every state.
+
+When a counterexample leans only on `.scale` (decimals with more places than encoded exactly), it is asked again with every number kept to 12 places; a model there is real, so the counterexample is reported.
+
 ## What is assumed on entry
 
 For each path: the parameters, with their types' facts; at each step, the states with their types and module rules; and, at the step the contract is checked at, the contract's `needs` lines.
@@ -91,7 +104,7 @@ A counterexample is reported only when the solver's model is exact for the encod
 
 - `const`/`let` locals (with optional type annotations), assignment, `if`/`else`, `return`, `while (true)`, `throw`, `[]`.
 - `for (const r of found)` over what `search` found, or `for (const x of list)` over an input list or set, whose body fills a map of reads: `rows.set(ref, await ctx.Postgres.get(ref))`, looked up with `$.get(rows, ref)`. Branches, checks and returns inside it are not read yet.
-- `await` on `ctx` calls: the storage module's `get`, `search` and `transaction` (reads and writes as `new Map([[ref, row]])`, scans as `[{ table, filter, found }]`), and other modules' queries such as `ctx.Clock.now()`.
+- `await` on `ctx` calls: another module's action (see above), with its result through `r.ok` and `r.value`; the storage module's `get`, `search` and `transaction` (reads and writes as `new Map([[ref, row]])`, scans as `[{ table, filter, found }]`), and other modules' queries such as `ctx.Clock.now()`.
 - The store block's conversions: `todosStore(ctx.Postgres)` and its `place.name`, `ref`, `row`, `value`, `values`, `keyOf` and `where.<column>`; a transaction's result through `r.ok && r.value._tag === "Committed"`.
 - Result objects through the runtime: `$.ok(v)`, `$.err(e)`, error constructors such as `Todos.NotFound(...)`.
 - Record literals and spreads, field access, optional chaining, `??`, `!`, `as T`.
@@ -115,7 +128,7 @@ None of these is proven, so the report lists each one an action relies on under 
 - A replay builds its big state from copies of one value, so a counterexample that needs many different entries at once is not found; the answer then stays a bounded proof, named as such. Replays go up to 300 entries.
 - Without a bound, sums and sorts over lists are stated (see `vow_logic/ENCODING.md`), but sums over sets and maps, sorting a filtered list and counting a set built by `map` aren't yet; a path that needs them falls back to the bounded pass.
 - A read's result is compared with its definition when both are a collection found by key (like a map's values, filtered), or a single value. An ordered result (`.sortedBy`) is reported as unreadable, never as proven. An opaque read (no body) is reported "not verified".
-- Calls to other modules' actions, helper functions and a second transaction after a commit are not read yet.
+- Helper functions and a second transaction after a commit are not read yet. A call to another module's action that can fail (has `fails` lines) is not read yet, and the callee's `then` isn't used: its result is known only by its type.
 - Shop's `place` is proven up to 3 entries; without a bound its paths run out of time, mostly on `Money` amounts and `Label` text in the order's facts.
 - When the check without a bound runs out of time, a replay is still tried at the sizes the code's own numbers name (a limit of 100 gives a replay on 100 entries), so a counterexample such as the 101st todo let in by a missing scan is still found and confirmed.
 - Number overflow is not modelled.

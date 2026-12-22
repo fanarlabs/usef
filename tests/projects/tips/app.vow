@@ -1,0 +1,5 @@
+system App
+
+use Tips
+
+expose Tips.give
