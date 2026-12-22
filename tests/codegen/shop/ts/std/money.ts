@@ -15,6 +15,7 @@ export function makeAmount(it: $.Decimal, at = "value"): $.Result<Amount, $.Inva
   return bad === null ? $.ok(it as Amount) : $.invalid(at, bad);
 }
 export const parseAmount: $.Parser<Amount> = $.refine($.decimal, makeAmount);
+export const wireAmount: $.Wire<Amount> = $.wire.decimal;
 
 export type Rounding =
   | { readonly _tag: "HalfEven" }
@@ -22,6 +23,7 @@ export type Rounding =
   | { readonly _tag: "Down" }
   | { readonly _tag: "Up" };
 export const parseRounding: $.Parser<Rounding> = $.union<Rounding>({ HalfEven: null, HalfUp: null, Down: null, Up: null });
+export const wireRounding: $.Wire<Rounding> = $.wire.union<Rounding>({ HalfEven: null, HalfUp: null, Down: null, Up: null });
 
 export const round = $.Std.Money.round as (x: $.Decimal, scale: Number.Nat, mode: Rounding) => $.Decimal;
 

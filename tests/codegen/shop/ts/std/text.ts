@@ -15,6 +15,7 @@ export function makeAscii(it: string, at = "value"): $.Result<Ascii, $.Invalid> 
   return bad === null ? $.ok(it as Ascii) : $.invalid(at, bad);
 }
 export const parseAscii: $.Parser<Ascii> = $.refine($.string, makeAscii);
+export const wireAscii: $.Wire<Ascii> = $.wire.string;
 
 export type Sep = $.Brand<string, "Text.Sep">;
 function checkSep(it: string): string | null {
@@ -27,6 +28,7 @@ export function makeSep(it: string, at = "value"): $.Result<Sep, $.Invalid> {
   return bad === null ? $.ok(it as Sep) : $.invalid(at, bad);
 }
 export const parseSep: $.Parser<Sep> = $.refine($.string, makeSep);
+export const wireSep: $.Wire<Sep> = $.wire.string;
 
 export type Nfc = $.Brand<string, "Text.Nfc">;
 function checkNfc(it: string): string | null {
@@ -39,6 +41,7 @@ export function makeNfc(it: string, at = "value"): $.Result<Nfc, $.Invalid> {
   return bad === null ? $.ok(it as Nfc) : $.invalid(at, bad);
 }
 export const parseNfc: $.Parser<Nfc> = $.refine($.string, makeNfc);
+export const wireNfc: $.Wire<Nfc> = $.wire.string;
 
 export type Char = $.Brand<string, "Text.Char">;
 function checkChar(it: string): string | null {
@@ -51,6 +54,7 @@ export function makeChar(it: string, at = "value"): $.Result<Char, $.Invalid> {
   return bad === null ? $.ok(it as Char) : $.invalid(at, bad);
 }
 export const parseChar: $.Parser<Char> = $.refine($.string, makeChar);
+export const wireChar: $.Wire<Char> = $.wire.string;
 
 export function isEmpty(s: string): boolean {
   return ($.big($.len(s)) === 0n);

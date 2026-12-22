@@ -343,18 +343,61 @@ impl Lower<'_> {
                 });
             }
             ast::Statement::EmptyStatement(_) => {}
+            ast::Statement::WhileStatement(w) if matches!(w.test, ast::Expression::BooleanLiteral(ref b) if b.value) =>
+            {
+                let mut body = Vec::new();
+                self.stmt(&w.body, &mut body);
+                out.push(Stmt {
+                    kind: StmtKind::Loop(body),
+                    span,
+                });
+            }
+            ast::Statement::ForOfStatement(f) if !f.r#await => {
+                let name = match &f.left {
+                    ast::ForStatementLeft::VariableDeclaration(v)
+                        if v.kind == ast::VariableDeclarationKind::Const
+                            && v.declarations.len() == 1 =>
+                    {
+                        match &v.declarations[0].id.kind {
+                            ast::BindingPatternKind::BindingIdentifier(id) => {
+                                Some(id.name.to_string())
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let Some(name) = name else {
+                    self.unsupported(f.span, "a `for` loop other than `for (const x of e)`");
+                    return;
+                };
+                let iter = self.expr(&f.right);
+                let mut body = Vec::new();
+                self.stmt(&f.body, &mut body);
+                out.push(Stmt {
+                    kind: StmtKind::ForOf { name, iter, body },
+                    span,
+                });
+            }
             ast::Statement::ForStatement(_)
             | ast::Statement::ForOfStatement(_)
             | ast::Statement::ForInStatement(_)
             | ast::Statement::WhileStatement(_)
-            | ast::Statement::DoWhileStatement(_) => {
-                self.unsupported(s.span(), "loops (use the runtime's collection helpers)")
+            | ast::Statement::DoWhileStatement(_) => self.unsupported(
+                s.span(),
+                "loops other than `while (true)` and `for (const x of e)`",
+            ),
+            ast::Statement::ThrowStatement(t) => {
+                let x = self.expr(&t.argument);
+                out.push(Stmt {
+                    kind: StmtKind::Throw(x),
+                    span,
+                });
             }
-            ast::Statement::TryStatement(_) | ast::Statement::ThrowStatement(_) => self
-                .unsupported(
-                    s.span(),
-                    "exceptions (return `$.err(...)` for a contract error)",
-                ),
+            ast::Statement::TryStatement(_) => self.unsupported(
+                s.span(),
+                "catching exceptions (return `$.err(...)` for a contract error)",
+            ),
             ast::Statement::SwitchStatement(_) => {
                 self.unsupported(s.span(), "`switch` (use if and else)")
             }
@@ -473,6 +516,17 @@ impl Lower<'_> {
             },
             ast::Expression::CallExpression(c) => self.call(c),
             ast::Expression::AwaitExpression(a) => mk(ExprKind::Await(bx(self, &a.argument))),
+            ast::Expression::NewExpression(n) => {
+                let callee = bx(self, &n.callee);
+                let mut args = Vec::new();
+                for a in &n.arguments {
+                    match a.as_expression() {
+                        Some(x) => args.push(self.expr(x)),
+                        None => self.unsupported(n.span, "a spread argument"),
+                    }
+                }
+                mk(ExprKind::New { callee, args })
+            }
             ast::Expression::UnaryExpression(u) => match u.operator {
                 ast::UnaryOperator::LogicalNot => mk(ExprKind::Unary {
                     op: UnOp::Not,

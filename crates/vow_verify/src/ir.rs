@@ -56,6 +56,17 @@ pub enum StmtKind {
         els: Vec<Stmt>,
     },
     Return(Expr),
+    /// `while (true) { ... }`: the body runs again until it returns or
+    /// throws.
+    Loop(Vec<Stmt>),
+    /// `for (const x of e) { ... }`.
+    ForOf {
+        name: String,
+        iter: Expr,
+        body: Vec<Stmt>,
+    },
+    /// `throw e`: the request stops with a defect.
+    Throw(Expr),
     /// An expression run for what it does: `await store.put(k, v)`.
     Expr(Expr),
 }
@@ -120,6 +131,11 @@ pub enum ExprKind {
         optional: bool,
     },
     Await(Box<Expr>),
+    /// `new C(args)`, where `C` is any expression (`Map`, `$.Defect`).
+    New {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
     /// `{ a: e, ...r }`, in order.
     Object(Vec<Prop>),
     Array(Vec<Expr>),

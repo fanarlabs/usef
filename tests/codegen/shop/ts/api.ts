@@ -2,12 +2,13 @@
 // The system Api: its door, and the automatic actions it runs.
 
 import * as $ from "./runtime.js";
+import * as Postgres from "./postgres.js";
 import * as Shop from "./shop.js";
 
 /** What Api needs: the implementations, and the modules they reach. */
 export interface ApiDeps {
   readonly impl: { readonly Shop: Shop.Api };
-  readonly ctx: { readonly Shop: Shop.Store };
+  readonly ctx: { readonly Postgres: Postgres.Api };
 }
 
 export interface Api {

@@ -334,6 +334,14 @@ impl<'a> Enc<'a> {
         for (ok, x) in &self.lazy {
             let one: Vec<Sx> = pool.iter().map(|p| eq(x.clone(), p.clone())).collect();
             out.push_str(&format!("(assert (= {ok} {}))\n", or(one)));
+            // any other text is "!", which is plainly no Id: so the flags
+            // stay true to the example (an Id the code relies on is
+            // checked, so it comes from the pool), and an equality keeps
+            // this as easy as the pool
+            out.push_str(&format!(
+                "(assert (or {ok} {}))\n",
+                eq(x.clone(), string("!"))
+            ));
         }
         out
     }
@@ -961,6 +969,48 @@ impl<'a> Enc<'a> {
         self.rules_for
             .insert((def.module, view == StateView::After));
         term
+    }
+
+    /// A state as it is at one step of a request: other requests may have
+    /// changed it in any way that keeps its type and its module's rules
+    /// (see [`Enc::assume_rules`]). In a replay it is pinned like the state
+    /// before.
+    pub fn fresh_state(&mut self, def: DefId, hint: &str) -> Sx {
+        let ty = match &self.p.def(def).kind {
+            DefKind::State(s) => s.ty.clone(),
+            _ => Ty::Error,
+        };
+        self.fresh += 1;
+        let name = format!("{}@{hint}!{}", self.p.qualified_name(def), self.fresh);
+        let term = self.declare_value(&name, &ty);
+        if let Some(n) = self.pinned {
+            self.pin_map(&name, &term, &ty, n);
+        }
+        let env = Env::new(def.module, StateView::Before);
+        let inv = self.inv(&ty, term.clone(), &env);
+        let label = self.label(
+            def,
+            format!("the type of `{}` ({hint})", self.p.def(def).name),
+        );
+        self.assume(Some(label), inv);
+        term
+    }
+
+    /// Assume a module's rules about its states as they are now in the
+    /// before view (each set with [`Enc::set_state`]).
+    pub fn assume_rules(&mut self, m: ModuleId, which: &str) {
+        for (i, d) in self.p.module(m).defs.iter().enumerate() {
+            if let DefKind::Rule(r) = &d.kind {
+                let def = DefId {
+                    module: m,
+                    index: i as u32,
+                };
+                let env = Env::new(m, StateView::Before);
+                let x = self.ex(&r.expr, &env);
+                let label = self.label(def, format!("rule `{}` ({which})", d.name));
+                self.assume(Some(label), x);
+            }
+        }
     }
 
     /// Set the after state of a state the action computes itself.

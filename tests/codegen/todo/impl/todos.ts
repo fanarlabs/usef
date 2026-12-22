@@ -1,5 +1,10 @@
 // The implementation of the Todos contract, as an AI would write it
 // against the generated code. `vow verify` checks it against todos.vow.
+//
+// Other requests can run between any two calls to Postgres, so each action
+// reads, then commits a transaction that holds only if what it read is
+// still true. On a conflict it looks again; when the outcome is unknown it
+// stops, because retrying could apply the change twice.
 
 import * as $ from "../ts/runtime.js";
 import * as Todos from "../ts/todos.js";
@@ -7,57 +12,103 @@ import * as Todos from "../ts/todos.js";
 export const impl: Todos.Api = {
   async mine(ctx) {
     const user = await ctx.Session.user();
-    const rows = await ctx.Todos.todos.entries();
-    return rows.map(([, t]) => t).filter((t) => t.owner === user);
+    const s = Todos.todosStore(ctx.Postgres);
+    const rows = [];
+    for (const r of await ctx.Postgres.search(s.place.name, null)) {
+      const row = await ctx.Postgres.get(r);
+      if (row !== null) rows.push(s.value(row));
+    }
+    return rows.filter((t) => t.owner === user);
   },
 
   async add(ctx, title) {
     const user = await ctx.Session.user();
     if (user === null) return $.err(Todos.NotSignedIn());
-    const rows = await ctx.Todos.todos.entries();
-    if ($.count(rows, ([, t]) => t.owner === user) >= 100) {
-      return $.err(Todos.TooMany(100 as Todos.Limit));
+    const s = Todos.todosStore(ctx.Postgres);
+    const mine = s.where.owner(user);
+    while (true) {
+      const found = await ctx.Postgres.search(s.place.name, mine);
+      if (found.size >= 100) return $.err(Todos.TooMany(100 as Todos.Limit));
+      const todo: Todos.Todo = {
+        id: $.newId(),
+        owner: user,
+        title,
+        done: false,
+        createdAt: await ctx.Clock.now(),
+        completedAt: null,
+      };
+      const ref = s.ref(todo.id);
+      const r = await ctx.Postgres.transaction(
+        new Map([[ref, null]]),
+        [{ table: s.place.name, filter: mine, found }],
+        new Map([[ref, s.row(todo.id, todo)]]),
+      );
+      if (r.ok && r.value._tag === "Committed") return $.ok(todo);
+      if (r.ok && r.value._tag === "Unknown") throw new $.Defect("Postgres lost the connection during COMMIT");
     }
-    const todo: Todos.Todo = {
-      id: $.newId(),
-      owner: user,
-      title,
-      done: false,
-      createdAt: await ctx.Clock.now(),
-      completedAt: null,
-    };
-    await ctx.Todos.todos.put(todo.id, todo);
-    return $.ok(todo);
   },
 
   async complete(ctx, id) {
     const user = await ctx.Session.user();
     if (user === null) return $.err(Todos.NotSignedIn());
-    const todo = await ctx.Todos.todos.get(id);
-    if (todo === null) return $.err(Todos.NotFound(id));
-    if (todo.owner !== user) return $.err(Todos.NotYours(id));
-    const completedAt = todo.completedAt ?? (await ctx.Clock.now());
-    await ctx.Todos.todos.put(id, { ...todo, done: true, completedAt });
-    return $.ok(undefined);
+    const s = Todos.todosStore(ctx.Postgres);
+    const ref = s.ref(id);
+    while (true) {
+      const row = await ctx.Postgres.get(ref);
+      if (row === null) return $.err(Todos.NotFound(id));
+      const todo = s.value(row);
+      if (todo.owner !== user) return $.err(Todos.NotYours(id));
+      const completedAt = todo.completedAt ?? (await ctx.Clock.now());
+      const r = await ctx.Postgres.transaction(
+        new Map([[ref, row]]),
+        [],
+        new Map([[ref, s.row(id, { ...todo, done: true, completedAt })]]),
+      );
+      if (r.ok && r.value._tag === "Committed") return $.ok(undefined);
+      if (r.ok && r.value._tag === "Unknown") throw new $.Defect("Postgres lost the connection during COMMIT");
+    }
   },
 
   async remove(ctx, id) {
     const user = await ctx.Session.user();
     if (user === null) return $.err(Todos.NotSignedIn());
-    const todo = await ctx.Todos.todos.get(id);
-    if (todo === null) return $.err(Todos.NotFound(id));
-    if (todo.owner !== user) return $.err(Todos.NotYours(id));
-    await ctx.Todos.todos.remove(id);
-    return $.ok(undefined);
+    const s = Todos.todosStore(ctx.Postgres);
+    const ref = s.ref(id);
+    while (true) {
+      const row = await ctx.Postgres.get(ref);
+      if (row === null) return $.err(Todos.NotFound(id));
+      const todo = s.value(row);
+      if (todo.owner !== user) return $.err(Todos.NotYours(id));
+      const r = await ctx.Postgres.transaction(new Map([[ref, row]]), [], new Map([[ref, null]]));
+      if (r.ok && r.value._tag === "Committed") return $.ok(undefined);
+      if (r.ok && r.value._tag === "Unknown") throw new $.Defect("Postgres lost the connection during COMMIT");
+    }
   },
 
   async purge(ctx, id) {
-    await ctx.Todos.todos.remove(id);
-    return $.ok(undefined);
+    const s = Todos.todosStore(ctx.Postgres);
+    const ref = s.ref(id);
+    while (true) {
+      const row = await ctx.Postgres.get(ref);
+      if (row === null) return $.ok(undefined);
+      const todo = s.value(row);
+      // the `on` facts, checked again: they hold for the row the transaction relies on
+      const completedAt = todo.completedAt;
+      if (completedAt === null) return $.ok(undefined);
+      if ((await ctx.Clock.now()) - completedAt < 30 * 24 * 60 * 60 * 1000) return $.ok(undefined);
+      const r = await ctx.Postgres.transaction(new Map([[ref, row]]), [], new Map([[ref, null]]));
+      if (r.ok && r.value._tag === "Committed") return $.ok(undefined);
+      if (r.ok && r.value._tag === "Unknown") throw new $.Defect("Postgres lost the connection during COMMIT");
+    }
   },
 
   async restore(ctx, todo) {
-    await ctx.Todos.todos.put(todo.id, todo);
-    return $.ok(undefined);
+    const s = Todos.todosStore(ctx.Postgres);
+    const ref = s.ref(todo.id);
+    while (true) {
+      const r = await ctx.Postgres.transaction(new Map(), [], new Map([[ref, s.row(todo.id, todo)]]));
+      if (r.ok && r.value._tag === "Committed") return $.ok(undefined);
+      if (r.ok && r.value._tag === "Unknown") throw new $.Defect("Postgres lost the connection during COMMIT");
+    }
   },
 };

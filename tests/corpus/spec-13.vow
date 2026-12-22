@@ -41,10 +41,10 @@ state rows : Map<Ref, Row>
 
 // Saving and loading one value
 trust "how the adapter turns a value into a cell for its column type"
-fn write<T>(c: Column<T>, v: T): Cell
+pub fn write<T>(c: Column<T>, v: T): Cell
 
 trust "how the adapter turns a cell back into a value"
-fn read<T>(c: Column<T>, cell: Cell): T?
+pub fn read<T>(c: Column<T>, cell: Cell): T?
 
 // What goes in comes out exactly the same: one fact per column type.
 trust "text keeps every string exactly, in a UTF-8 database"
@@ -87,12 +87,25 @@ fn sortsBefore(a: Cell, b: Cell): Bool
 // Reading
 pub fn get(r: Ref): Row? = rows[r]
 
+// The rows of a table that match, or all of them without a filter.
+pub fn search(table: Name, filter: Filter?): Set<Ref> =
+  matching(rows, table, filter)
+
 // Every row of a table whose column holds this value.
 pub fn find(db: Map<Ref, Row>, t: Name, col: Name, value: Cell): Set<Ref> =
   db.keys.filter { r -> r.table == t && (db[r] ?: Map.empty())[col] == value }
 
 // Changing: one serializable transaction
-pub type Scan = { table: Name, col: Name, value: Cell, found: Set<Ref> }
+pub type Filter = { col: Name, value: Cell }
+
+// A search the action relied on, and what it found.
+pub type Scan = { table: Name, filter: Filter?, found: Set<Ref> }
+
+fn matching(s: Map<Ref, Row>, table: Name, filter: Filter?): Set<Ref> =
+  if (filter == null)
+    s.keys.filter { r -> r.table == table }
+  else
+    find(s, table, filter.col, filter.value)
 
 pub type Outcome {
   Committed
@@ -103,7 +116,7 @@ pub type Outcome {
 // Everything the transaction read is still true in this state.
 fn stillTrue(s: Map<Ref, Row>, reads: Map<Ref, Row?>, scans: List<Scan>): Bool =
   reads.all { (r, v) -> s[r] == v } &&
-  scans.all { x -> find(s, x.table, x.col, x.value) == x.found }
+  scans.all { x -> matching(s, x.table, x.filter) == x.found }
 
 // new is old with exactly these writes applied (null deletes).
 fn applies(old: Map<Ref, Row>, new: Map<Ref, Row>, writes: Map<Ref, Row?>): Bool =

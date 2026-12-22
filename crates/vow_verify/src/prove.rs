@@ -31,6 +31,8 @@ use vow_span::{FileId, Span};
 
 use crate::ir::{self, BinOp, ExprKind, Pattern, Prop, StmtKind, UnOp};
 
+mod storage;
+
 /// The code can't be verified as written.
 pub const CANT_VERIFY: Code = Code("I0001");
 
@@ -63,10 +65,6 @@ pub struct Report {
     /// lines: assumptions about the runtime and the world, one line each.
     pub assumes: Vec<String>,
 }
-
-/// Every verdict assumes this: the verifier follows one request from
-/// start to end, with nothing else changing the state meanwhile.
-pub const ONE_AT_A_TIME: &str = "requests run one at a time: two requests at once are not modelled";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -158,6 +156,7 @@ pub fn verify(
                     aliases: &aliases,
                     opts,
                     assumed: RefCell::new(BTreeSet::new()),
+                    unchecked: RefCell::new(BTreeSet::new()),
                 };
                 let verdict = v.run(solver)?;
                 assumes.extend(v.assumed.take());
@@ -189,12 +188,7 @@ pub fn verify(
             file: imp.file,
             span: method.span,
             verdict,
-            assumes: if assumes.is_empty() && matches!(p.def(def).kind, DefKind::Fn(_)) {
-                Vec::new()
-            } else {
-                assumes.push(ONE_AT_A_TIME.to_string());
-                assumes
-            },
+            assumes,
         });
     }
     Ok((reports, diags))
@@ -257,6 +251,8 @@ struct Verifier<'a> {
     opts: Options,
     /// What the paths took on trust (see [`Report::assumes`]).
     assumed: RefCell<BTreeSet<String>>,
+    /// Rules the paths couldn't check.
+    unchecked: RefCell<BTreeSet<String>>,
 }
 
 /// One path through the body, and what it must keep.
@@ -281,6 +277,8 @@ struct PathResult {
     /// Counts made outside quantifiers (without a bound), whose values
     /// say how big a state an example needs.
     ground_counts: Vec<Sx>,
+    /// The whole numbers the code writes.
+    numbers: Vec<usize>,
     what: String,
 }
 
@@ -338,14 +336,27 @@ impl Verifier<'_> {
             // the example without a bound may need a bigger state than
             // the bounded check has: replay the path, exactly, on one
             // that big; only a confirmed example is reported
-            if matches!(answer, Answer::Holds | Answer::Unreachable)
-                && let Some(n) = size
-                && n > self.opts.bound
-                && n <= MAX_REPLAY
-                && let Ok(big) = self.path(&r.taken, Pass::Pinned(n))
-                && let Some(Answer::Breaks { broken, trace }) = replay(solver, &big)?
-            {
-                return Ok(Ok(Verdict::Counterexample { broken, trace }));
+            if matches!(answer, Answer::Holds | Answer::Unreachable) {
+                // the size the example needs; without one (the check
+                // without a bound timed out), the sizes the path's own
+                // numbers name, such as a limit of 100
+                let sizes: Vec<usize> = match size {
+                    Some(n) => vec![n],
+                    None if r.counts => size_hints(r, self.opts.bound),
+                    None => Vec::new(),
+                };
+                if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
+                    eprintln!("{}: replay sizes {sizes:?} (counts: {})", r.what, r.counts);
+                }
+                for n in sizes {
+                    if n > self.opts.bound
+                        && n <= MAX_REPLAY
+                        && let Ok(big) = self.path(&r.taken, Pass::Pinned(n))
+                        && let Some(Answer::Breaks { broken, trace }) = replay(solver, &big)?
+                    {
+                        return Ok(Ok(Verdict::Counterexample { broken, trace }));
+                    }
+                }
             }
             match answer {
                 Answer::Holds => bounded.push(r.what.clone()),
@@ -359,6 +370,13 @@ impl Verifier<'_> {
                     }));
                 }
             }
+        }
+        let unchecked = self.unchecked.take();
+        if !unchecked.is_empty() {
+            let rules: Vec<String> = unchecked.into_iter().collect();
+            return Ok(Ok(Verdict::NotVerified {
+                reason: format!("every path holds, but not checked: {}", rules.join("; ")),
+            }));
         }
         Ok(Ok(Verdict::Proven {
             bound: self.opts.bound,
@@ -396,6 +414,7 @@ impl Verifier<'_> {
             let t = e.state(*s, StateView::Before);
             stores.insert(*s, t);
         }
+        let (providers, stored) = storage::stored_states(p, m);
 
         let mut run = Run {
             v: self,
@@ -411,6 +430,14 @@ impl Verifier<'_> {
             stores,
             fresh: 0,
             diags: Vec::new(),
+            providers,
+            stored,
+            step: None,
+            committed: None,
+            unknown: None,
+            loop_mark: None,
+            new_ids: Vec::new(),
+            numbers: Vec::new(),
         };
 
         // inputs: the contract's parameters, named as the code names them
@@ -441,6 +468,10 @@ impl Verifier<'_> {
             });
         }
         for s in &states {
+            // a state kept in a storage module is read anew at each call
+            if run.stored.contains(s) {
+                continue;
+            }
             let t = run.stores[s].clone();
             let entries: Vec<(Sx, Sx, Sx)> = run
                 .e
@@ -451,34 +482,16 @@ impl Verifier<'_> {
                 .collect();
             run.shows.push(Show {
                 line: 0,
-                text: format!("state `{}` before", p.def(*s).name),
+                text: format!("state `{}` when the request starts", p.def(*s).name),
                 term: if entries.is_empty() { Some(t) } else { None },
                 entries,
             });
         }
-        // the contract's locals, `needs` and `on`
-        for l in &act.locals {
-            if l.calls.is_some() {
-                return Err(vec![
-                    run.error(
-                        self.method.span,
-                        "actions that call other modules' actions are checked in a later version"
-                            .into(),
-                    ),
-                ]);
-            }
-            let v = run.e.ex_as(&l.expr, &l.ty, &env);
-            env.bind(&l.name, v, l.ty.clone());
-        }
-        for c in act.needs.iter().flatten() {
-            let x = run.e.ex(c, &env);
-            run.e.assume(None, x);
-        }
-        if let Some(auto) = &act.auto {
-            for c in &auto.on {
-                let x = run.e.ex(c, &env);
-                run.e.assume(None, x);
-            }
+        if act.locals.iter().any(|l| l.calls.is_some()) {
+            return Err(vec![run.error(
+                self.method.span,
+                "actions that call other modules' actions are checked in a later version".into(),
+            )]);
         }
         run.env = env.clone();
 
@@ -487,8 +500,70 @@ impl Verifier<'_> {
         if !run.diags.is_empty() {
             return Err(run.diags);
         }
+
+        // the step the contract is checked at: where a transaction
+        // committed, or else the last storage call (the action changed
+        // nothing, so it may as well have run whole there)
+        let step = match (&run.committed, &run.step) {
+            (Some((at, _)), _) => Some(at.clone()),
+            (None, Some(at)) => Some(at.clone()),
+            (None, None) => None,
+        };
+        if let Some(at) = step {
+            for (s, t) in at {
+                run.e.set_state(s, StateView::Before, t);
+            }
+        }
+        // the contract's locals, `needs` and `on`, at that step
+        for l in &act.locals {
+            let v = run.e.ex_as(&l.expr, &l.ty, &env);
+            env.bind(&l.name, v, l.ty.clone());
+        }
+        for c in act.needs.iter().flatten() {
+            let x = run.e.ex(c, &env);
+            run.e.assume(None, x);
+        }
+        let on = act.auto.as_ref().map(|auto| {
+            let xs: Vec<Sx> = auto.on.iter().map(|c| run.e.ex(c, &env)).collect();
+            and(xs)
+        });
+        let goals_from = run.goals.len();
+
         let (ret, ret_span) = match flow {
-            Flow::Return(v, s) => (v, s),
+            Flow::Return(v, s) => {
+                if let Some(at) = run.unknown {
+                    let line = run.line(at);
+                    run.goal(
+                        format!("after the unknown outcome at line {line} the request stops (throws) instead of returning"),
+                        a("false"),
+                    );
+                }
+                (v, s)
+            }
+            Flow::Throw(s) | Flow::Again(s) => {
+                let again = matches!(flow, Flow::Again(_));
+                let line = line_of(self.source, s);
+                if let Some((_, at)) = &run.committed {
+                    let c = line_of(self.source, *at);
+                    run.goal(
+                        format!("after the transaction at line {c} commits, the action returns its result"),
+                        a("false"),
+                    );
+                }
+                if again && let Some(at) = run.unknown {
+                    let u = run.line(at);
+                    run.goal(
+                        format!("after the unknown outcome at line {u} the request stops instead of trying again"),
+                        a("false"),
+                    );
+                }
+                let what = if again {
+                    format!("the path that tries again at line {line}")
+                } else {
+                    format!("the path that stops with a defect at line {line}")
+                };
+                return self.finish(run, what);
+            }
             Flow::Continue => {
                 return Err(vec![run.error(
                     self.method.span,
@@ -606,6 +681,16 @@ impl Verifier<'_> {
                         if mentions_eventually(&r.expr) {
                             continue;
                         }
+                        // a rule that compares stored values with what an
+                        // outside module says now (`Clock.now()`) can break
+                        // while nobody acts, so one action can't keep it
+                        if let Some(f) = reads_outside(p, m, &r.expr) {
+                            self.unchecked.borrow_mut().insert(format!(
+                                "rule `{}` reads `{f}()`, which other requests and time change without any action",
+                                d.name
+                            ));
+                            continue;
+                        }
                         let x = run.e.ex(&r.expr, &aenv);
                         run.goal(format!("rule `{}` holds after", d.name), x);
                     }
@@ -622,6 +707,29 @@ impl Verifier<'_> {
             return Err(run.diags);
         }
 
+        // auto actions: the `on` facts, at the step
+        if let Some(on) = on {
+            if run.committed.is_some() {
+                run.goal(
+                    "the `on` facts hold where the transaction commits".into(),
+                    on,
+                );
+            } else {
+                // nothing changed: fine where `on` no longer holds, since the
+                // automatic action then has nothing to do
+                for g in &mut run.goals[goals_from..] {
+                    g.1 = sx::implies(on.clone(), g.1.clone());
+                }
+            }
+        }
+        self.finish(run, what)
+    }
+
+    /// The queries for a path that has run.
+    fn finish(&self, mut run: Run<'_, '_>, what: String) -> Result<PathResult, Vec<Diagnostic>> {
+        if !run.diags.is_empty() {
+            return Err(run.diags);
+        }
         // the queries
         run.e.close();
         let path_conds = run.path.clone();
@@ -675,6 +783,7 @@ impl Verifier<'_> {
             counts: run.e.counts,
             approx,
             ground_counts: run.e.ground_counts().to_vec(),
+            numbers: run.numbers.clone(),
             what,
         })
     }
@@ -718,6 +827,27 @@ enum V {
     Lambda(Vec<Pattern>, Box<ir::Expr>),
     Ok(Box<V>),
     Err(Box<V>),
+    // ---- a state kept in a storage module, through its store block's
+    // conversions (`todosStore(ctx.Postgres)`)
+    Conv(DefId),
+    Place(DefId),
+    /// `s.place.name`: the table.
+    Table(DefId),
+    Where(DefId),
+    /// `s.where.owner(v)`: the rows whose field holds a value.
+    Filter(DefId, String, Sx),
+    /// `s.ref(k)`: where the value at a key is kept.
+    Ref(DefId, Sx),
+    /// What `get` gave: the key, and the value there as an option.
+    MaybeRow(DefId, Sx, Sx),
+    /// A row: the key and the value it holds.
+    Row(DefId, Sx, Sx),
+    /// What `search` gave: the filter, and the state it read.
+    Found(DefId, Option<(String, Sx)>, Sx),
+    /// A transaction's result, on a path that took this outcome.
+    Outcome(&'static str),
+    OutcomeVal(&'static str),
+    Tag(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -744,6 +874,10 @@ struct Var {
 enum Flow {
     Continue,
     Return(V, Span),
+    /// `throw`: the request stops with a defect.
+    Throw(Span),
+    /// The end of a `while (true)` body: the loop runs again.
+    Again(Span),
 }
 
 struct Run<'v, 'a> {
@@ -762,6 +896,22 @@ struct Run<'v, 'a> {
     stores: HashMap<DefId, Sx>,
     fresh: usize,
     diags: Vec<Diagnostic>,
+    /// The storage modules the module's states are kept in.
+    providers: Vec<ModuleId>,
+    /// The states kept in one, by their store blocks.
+    stored: Vec<DefId>,
+    /// The step of the last storage call: the states as they were then.
+    step: Option<HashMap<DefId, Sx>>,
+    /// A transaction that committed: the states at its step.
+    committed: Option<(HashMap<DefId, Sx>, Span)>,
+    /// A transaction whose outcome is unknown.
+    unknown: Option<Span>,
+    /// Inside a `while (true)`: how many variables were declared outside.
+    loop_mark: Option<usize>,
+    /// Ids from `$.newId()`, unused at every step.
+    new_ids: Vec<Sx>,
+    /// The whole numbers the code writes, as sizes worth a replay.
+    numbers: Vec<usize>,
 }
 
 impl<'a> Run<'_, 'a> {
@@ -800,6 +950,12 @@ impl<'a> Run<'_, 'a> {
         let Some(i) = self.vars.iter().rposition(|v| v.name == name) else {
             return;
         };
+        if let V::MaybeRow(st, k, x) = self.vars[i].val.clone() {
+            let opt = Ty::Optional(Box::new(self.value_ty(st)));
+            let v = self.e.val(&opt, x);
+            self.vars[i].val = V::Row(st, k, v);
+            return;
+        }
         if let V::T(x, t) = &self.vars[i].val
             && let Ty::Optional(inner) = self.e.base(t)
         {
@@ -823,9 +979,10 @@ impl<'a> Run<'_, 'a> {
     fn block(&mut self, stmts: &[ir::Stmt]) -> Flow {
         let mark = self.vars.len();
         for s in stmts {
-            if let Flow::Return(v, sp) = self.stmt(s) {
+            let f = self.stmt(s);
+            if !matches!(f, Flow::Continue) {
                 self.vars.truncate(mark);
-                return Flow::Return(v, sp);
+                return f;
             }
             if !self.diags.is_empty() {
                 break;
@@ -875,6 +1032,13 @@ impl<'a> Run<'_, 'a> {
                     self.fail(s.span, format!("`{name}` is a const"));
                     return Flow::Continue;
                 }
+                if self.loop_mark.is_some_and(|m| i < m) {
+                    self.fail(
+                        s.span,
+                        format!("changing `{name}`, declared outside the loop, is checked in a later version"),
+                    );
+                    return Flow::Continue;
+                }
                 let want = match &self.vars[i].val {
                     V::T(_, t) => Some(t.clone()),
                     _ => None,
@@ -901,6 +1065,16 @@ impl<'a> Run<'_, 'a> {
                         return Flow::Continue;
                     }
                 };
+                // a condition the code fixes (a transaction's outcome on
+                // this path) takes its side without a split
+                if c == a("true") || c == a("false") {
+                    let go = c == a("true");
+                    return if go {
+                        self.block(then)
+                    } else {
+                        self.block(els)
+                    };
+                }
                 let i = self.taken.len();
                 let go = self.decisions.get(i).copied().unwrap_or(true);
                 self.taken.push(go);
@@ -944,6 +1118,37 @@ impl<'a> Run<'_, 'a> {
             StmtKind::Expr(x) => {
                 let _ = self.eval(x, None, true);
                 Flow::Continue
+            }
+            StmtKind::Loop(body) => {
+                if self.loop_mark.is_some() {
+                    self.fail(s.span, "a loop inside a loop is checked in a later version");
+                    return Flow::Continue;
+                }
+                // once: every storage call reads a new step, so the next
+                // time round starts like this one (nothing declared
+                // outside changes), and a path that reaches the end of the
+                // body is the same as one that starts it again
+                self.loop_mark = Some(self.vars.len());
+                let f = self.block(body);
+                self.loop_mark = None;
+                match f {
+                    Flow::Continue => {
+                        self.show(s.span, "the loop runs again".into(), None);
+                        Flow::Again(s.span)
+                    }
+                    other => other,
+                }
+            }
+            StmtKind::ForOf { .. } => {
+                self.fail(
+                    s.span,
+                    "`for` loops in actions are checked in a later version",
+                );
+                Flow::Continue
+            }
+            StmtKind::Throw(_) => {
+                self.show(s.span, "stops with a defect".into(), None);
+                Flow::Throw(s.span)
             }
         }
     }
@@ -1044,6 +1249,11 @@ impl<'a> Run<'_, 'a> {
             ExprKind::Undefined => V::Undef,
             ExprKind::Bool(b) => V::T(a(if *b { "true" } else { "false" }), Ty::Bool),
             ExprKind::Number(n) | ExprKind::BigInt(n) => {
+                if let Ok(k) = n.parse::<usize>()
+                    && !self.numbers.contains(&k)
+                {
+                    self.numbers.push(k);
+                }
                 let t = match want {
                     Some(w) if matches!(self.e.base(w), Ty::Int) => w.clone(),
                     _ => Ty::Int,
@@ -1111,6 +1321,10 @@ impl<'a> Run<'_, 'a> {
             ExprKind::Await(inner) => self.eval(inner, want, effects),
             ExprKind::Object(props) => self.object(props, want, span),
             ExprKind::Array(_) => self.fail(span, "array literals"),
+            ExprKind::New { .. } => self.fail(
+                span,
+                "`new` here (a transaction's reads and writes are `new Map([[ref, row]])`)",
+            ),
             ExprKind::Arrow { params, body } => V::Lambda(params.clone(), body.clone()),
             ExprKind::As { expr, ty } => {
                 let Some(target) = self.resolve(ty) else {
@@ -1189,6 +1403,27 @@ impl<'a> Run<'_, 'a> {
                     None => self.fail(span, format!("the store has no state `{name}`")),
                 }
             }
+            V::CtxMod(m) if self.providers.contains(&m) => self.fail(
+                span,
+                format!("call `{}` with `ctx.{}.get`, `search` or `transaction`", self.v.p.module(m).name, self.v.p.module(m).name),
+            ),
+            V::Conv(st) => match name {
+                "place" => V::Place(st),
+                "where" => V::Where(st),
+                _ => self.fail(span, format!("the store's `{name}` isn't read here (use place, where, ref, row and value)")),
+            },
+            V::Place(st) if name == "name" => V::Table(st),
+            V::Found(st, f, m) if name == "size" => V::T(self.count_matching(st, &m, f.as_ref()), Ty::Int),
+            V::Outcome(t) => match name {
+                "ok" => V::T(a("true"), Ty::Bool),
+                "value" => V::OutcomeVal(t),
+                _ => self.fail(span, format!("a transaction's result has no `{name}`")),
+            },
+            V::OutcomeVal(t) if name == "_tag" => V::Tag(t),
+            V::MaybeRow(..) | V::Row(..) => self.fail(
+                span,
+                "a row is read through the store: `todosStore(..).value(row)`, after `row === null`",
+            ),
             V::Items(items, _, binder) if name == "length" => {
                 self.e.counts = true;
                 if let Some((var, sort)) = binder {
@@ -1271,10 +1506,16 @@ impl<'a> Run<'_, 'a> {
                         if matches!(self.e.base(&lt), Ty::Bool)
                             && matches!(self.e.base(&rt), Ty::Bool) =>
                     {
-                        let x = if op == BinOp::And {
-                            and(vec![l, r])
-                        } else {
-                            or(vec![l, r])
+                        let (t, f) = (a("true"), a("false"));
+                        let x = match op {
+                            BinOp::And if l == t => r,
+                            BinOp::And if l == f || r == f => f,
+                            BinOp::And if r == t => l,
+                            BinOp::And => and(vec![l, r]),
+                            _ if l == t || r == t => t,
+                            _ if l == f => r,
+                            _ if r == f => l,
+                            _ => or(vec![l, r]),
                         };
                         V::T(x, Ty::Bool)
                     }
@@ -1321,6 +1562,18 @@ impl<'a> Run<'_, 'a> {
                 let l = self.eval(lhs, None, false);
                 let r = self.eval(rhs, None, false);
                 let x = match (l, r) {
+                    (V::Tag(t), _) | (_, V::Tag(t)) => {
+                        let lit = match (&lhs.kind, &rhs.kind) {
+                            (ExprKind::String(x), _) | (_, ExprKind::String(x)) => x.clone(),
+                            _ => return self.fail(span, "compare `_tag` with a string"),
+                        };
+                        a(if lit == t { "true" } else { "false" })
+                    }
+                    (V::Null, V::MaybeRow(st, _, x)) | (V::MaybeRow(st, _, x), V::Null) => {
+                        let opt = Ty::Optional(Box::new(self.value_ty(st)));
+                        not(self.e.is_some(&opt, x))
+                    }
+                    (V::Null, V::Row(..)) | (V::Row(..), V::Null) => a("false"),
                     (V::Null, V::T(x, t)) | (V::T(x, t), V::Null) => {
                         if matches!(self.e.base(&t), Ty::Optional(_)) {
                             not(self.e.is_some(&t, x))
@@ -1506,6 +1759,21 @@ impl<'a> Run<'_, 'a> {
         };
         let recv = self.eval(expr, None, effects);
         match recv {
+            V::CtxMod(m) if self.providers.contains(&m) => {
+                self.storage_call(m, name, args, effects, span)
+            }
+            V::Conv(st) => self.conversion(st, name, args, span),
+            V::Where(st) => {
+                let Some(a0) = args.first() else {
+                    return self.fail(span, format!("`where.{name}` takes a value"));
+                };
+                let Some(ft) = self.column_ty(st, name) else {
+                    return self.fail(span, format!("the store block has no column `{name}`"));
+                };
+                let v = self.eval(a0, Some(&ft), false);
+                let x = self.term_of(v, &ft, a0.span, "the value");
+                V::Filter(st, name.to_string(), x)
+            }
             V::Store(s) => self.store_op(s, name, args, effects, span),
             V::CtxMod(m) => self.contract_fn(m, name, args, span, true),
             V::Ns(Alias::Module(m)) => self.contract_fn(m, name, args, span, false),
@@ -1645,6 +1913,21 @@ impl<'a> Run<'_, 'a> {
         via_ctx: bool,
     ) -> V {
         let p = self.v.p;
+        if !via_ctx
+            && m == self.v.def.module
+            && let Some(state) = name.strip_suffix("Store")
+            && let Some(st) = self
+                .stored
+                .iter()
+                .copied()
+                .find(|d| p.def(*d).name == state)
+        {
+            let db = args.first().map(|x| self.eval(x, None, false));
+            return match db {
+                Some(V::CtxMod(pm)) if self.providers.contains(&pm) => V::Conv(st),
+                _ => self.fail(span, format!("`{name}` takes the storage module from ctx")),
+            };
+        }
         let Some(i) = p.module(m).defs.iter().position(|d| d.name == name) else {
             return self.fail(span, format!("`{}` has no `{name}`", p.module(m).name));
         };
@@ -1785,6 +2068,7 @@ impl<'a> Run<'_, 'a> {
                         self.e.assume(None, not(some));
                     }
                 }
+                self.new_ids.push(x.clone());
                 self.show(span, "`$.newId()` gives".into(), Some(x.clone()));
                 V::T(x, Ty::Id)
             }
@@ -2195,6 +2479,24 @@ fn field_ty(p: &Program, ty: &Ty, name: &str) -> Option<Ty> {
     }
 }
 
+/// A function of another (non-Std) module that reads its state, called in
+/// `e`: its qualified name.
+fn reads_outside(p: &Program, m: ModuleId, e: &hir::Expr) -> Option<String> {
+    let mut found = None;
+    visit(e, &mut |x| {
+        if let hir::ExprKind::Call { def, .. } = &x.kind
+            && def.module != m
+            && !p.module(def.module).is_std
+            && let DefKind::Fn(f) = &p.def(*def).kind
+            && (f.reads_state || f.body.is_none())
+            && found.is_none()
+        {
+            found = Some(p.qualified_name(*def));
+        }
+    });
+    found
+}
+
 fn mentions_eventually(e: &hir::Expr) -> bool {
     let mut found = false;
     visit(e, &mut |x| {
@@ -2372,6 +2674,13 @@ fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solv
             A::Unsat { .. } => return Ok(Answer::Holds),
             A::Sat => {
                 if !r.lazy.is_empty() && !ids_ok(&text, r.lazy.len()) {
+                    if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
+                        eprintln!(
+                            "{}: attempt {i}: ids don't fit ({} flags)",
+                            r.what,
+                            r.lazy.len()
+                        );
+                    }
                     continue;
                 }
                 if !r.approx.is_empty() {
@@ -2440,6 +2749,14 @@ fn replay(
     r: &PathResult,
 ) -> Result<Option<Answer>, vow_solver::NotFound> {
     if !r.approx.is_empty() || !r.lazy.is_empty() {
+        if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
+            eprintln!(
+                "{}: no replay: {:?}, {} ids",
+                r.what,
+                r.approx,
+                r.lazy.len()
+            );
+        }
         return Ok(None);
     }
     let t0 = std::time::Instant::now();
@@ -2464,6 +2781,21 @@ fn replay(
         vow_solver::Answer::Sat => Some(breaks(r, &values_after(&text))),
         _ => None,
     })
+}
+
+/// Sizes worth a replay when the check without a bound gave none: the
+/// whole numbers the code writes, past the bound (at most three).
+fn size_hints(r: &PathResult, bound: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = r
+        .numbers
+        .iter()
+        .copied()
+        .filter(|n| *n > bound && *n <= MAX_REPLAY)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out.truncate(3);
+    out
 }
 
 /// What to print after a check to show a counterexample.

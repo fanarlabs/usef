@@ -5,6 +5,7 @@ import * as $ from "./runtime.js";
 
 export type UserId = $.Id;
 export const parseUserId: $.Parser<UserId> = $.id;
+export const wireUserId: $.Wire<UserId> = $.wire.id;
 
 /** What the provider of this external module implements. */
 export interface Api {

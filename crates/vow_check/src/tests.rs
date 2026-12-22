@@ -540,3 +540,45 @@ fn exposed_text_needs_a_written_length_bound() {
     // not exposed: nothing to bound
     assert!(!codes(src).contains(&"C0606".to_string()));
 }
+
+/// A store block takes any external module with the right shape, and
+/// names what is missing from one without it.
+#[test]
+fn storage_modules_work_by_shape() {
+    let files = "external module Files
+
+pub type Column<T> = { path: String }
+pub fn file<T>(path: String): Column<T> = Column(path)
+
+trust \"bytes on disk\"
+pub type Blob
+
+trust \"how a value is saved\"
+pub fn write<T>(c: Column<T>, v: T): Blob
+
+trust \"how a value is loaded\"
+READ
+";
+    let user = "module Notes
+
+use Files
+
+state note : String
+
+store note in Files.file(\"note\") {
+  value = file(\"note.txt\")
+}
+";
+    let config = Some("trust = [\"Files\", \"Notes\"]");
+    let good = files.replace("READ", "pub fn read<T>(c: Column<T>, b: Blob): T?");
+    let m = messages(&[("files.vow", &good), ("notes.vow", user)], config);
+    assert!(m.iter().all(|x| !x.contains("C0502")), "{m:?}");
+    // `read` not public: the error names the declaration the shape needs
+    let bad = files.replace("READ", "fn read<T>(c: Column<T>, b: Blob): T?");
+    let m = messages(&[("files.vow", &bad), ("notes.vow", user)], config);
+    assert!(
+        m.iter().any(|x| x.contains("C0502")
+            && x.contains("Files can't be used in a store block: it has no `pub fn read<T>(c: Column<T>, cell: Cell): T?`")),
+        "{m:?}"
+    );
+}

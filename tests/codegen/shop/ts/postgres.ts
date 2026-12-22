@@ -14,9 +14,11 @@ export function makeName(it: string, at = "value"): $.Result<Name, $.Invalid> {
   return bad === null ? $.ok(it as Name) : $.invalid(at, bad);
 }
 export const parseName: $.Parser<Name> = $.refine($.string, makeName);
+export const wireName: $.Wire<Name> = $.wire.string;
 
 export type Table = { readonly name: Name };
 export const parseTable: $.Parser<Table> = $.record({ name: parseName });
+export const wireTable: $.Wire<Table> = $.wire.record({ name: wireName });
 
 export type BigInt = $.Brand<bigint, "Postgres.BigInt">;
 function checkBigInt(it: bigint): string | null {
@@ -29,6 +31,7 @@ export function makeBigInt(it: bigint, at = "value"): $.Result<BigInt, $.Invalid
   return bad === null ? $.ok(it as BigInt) : $.invalid(at, bad);
 }
 export const parseBigInt: $.Parser<BigInt> = $.refine($.bigint, makeBigInt);
+export const wireBigInt: $.Wire<BigInt> = $.wire.bigint;
 
 export type Kind =
   | { readonly _tag: "Text" }
@@ -41,30 +44,43 @@ export type Kind =
   | { readonly _tag: "Tag" }
   | { readonly _tag: "Json" };
 export const parseKind: $.Parser<Kind> = $.union<Kind>({ Text: null, Id: null, BigInt: null, Numeric: null, Boolean: null, Timestamp: null, Millis: null, Tag: null, Json: null });
+export const wireKind: $.Wire<Kind> = $.wire.union<Kind>({ Text: null, Id: null, BigInt: null, Numeric: null, Boolean: null, Timestamp: null, Millis: null, Tag: null, Json: null });
 
 export type Column<T> = { readonly name: Name; readonly kind: Kind; readonly nullable: boolean };
 export function parseColumn<T>(parse_T: $.Parser<T>): $.Parser<Column<T>> {
   return $.record({ name: parseName, kind: parseKind, nullable: $.bool });
 }
+export function wireColumn<T>(wire_T: $.Wire<T>): $.Wire<Column<T>> {
+  return $.wire.record({ name: wireName, kind: wireKind, nullable: $.wire.bool });
+}
 
 /** Only its provider can look inside. */
 export type Cell = $.Opaque<"Postgres.Cell">;
 export const parseCell: $.Parser<Cell> = $.never("Postgres.Cell");
+export const wireCell: $.Wire<Cell> = $.wire.never("Postgres.Cell");
 
 export type Row = ReadonlyMap<Name, Cell>;
 export const parseRow: $.Parser<Row> = $.map_(parseName, parseCell);
+export const wireRow: $.Wire<Row> = $.wire.map_(wireName, wireCell);
 
 export type Ref = { readonly table: Name; readonly key: Cell };
 export const parseRef: $.Parser<Ref> = $.record({ table: parseName, key: parseCell });
+export const wireRef: $.Wire<Ref> = $.wire.record({ table: wireName, key: wireCell });
 
-export type Scan = { readonly table: Name; readonly col: Name; readonly value: Cell; readonly found: ReadonlySet<Ref> };
-export const parseScan: $.Parser<Scan> = $.record({ table: parseName, col: parseName, value: parseCell, found: $.set(parseRef) });
+export type Filter = { readonly col: Name; readonly value: Cell };
+export const parseFilter: $.Parser<Filter> = $.record({ col: parseName, value: parseCell });
+export const wireFilter: $.Wire<Filter> = $.wire.record({ col: wireName, value: wireCell });
+
+export type Scan = { readonly table: Name; readonly filter: Filter | null; readonly found: ReadonlySet<Ref> };
+export const parseScan: $.Parser<Scan> = $.record({ table: parseName, filter: $.optional(parseFilter), found: $.set(parseRef) });
+export const wireScan: $.Wire<Scan> = $.wire.record({ table: wireName, filter: $.wire.optional(wireFilter), found: $.wire.set(wireRef) });
 
 export type Outcome =
   | { readonly _tag: "Committed" }
   | { readonly _tag: "Conflict" }
   | { readonly _tag: "Unknown" };
 export const parseOutcome: $.Parser<Outcome> = $.union<Outcome>({ Committed: null, Conflict: null, Unknown: null });
+export const wireOutcome: $.Wire<Outcome> = $.wire.union<Outcome>({ Committed: null, Conflict: null, Unknown: null });
 
 export function table(name: Name): Table {
   return ({ name: (name as Name) } as Table);
@@ -117,8 +133,12 @@ export function find(db: ReadonlyMap<Ref, Row>, t: Name, col: Name, value: Cell)
   return ($.filter($.keys(db), ((r: { readonly table: Name; readonly key: Cell }) => ((r.table === t) && $.equal($.get(($.get(db, r) ?? ($.emptyMap() as ReadonlyMap<string, Cell>)), col), value)))) as ReadonlySet<Ref>);
 }
 
+function matching(s: ReadonlyMap<Ref, Row>, table: Name, filter: Filter | null): ReadonlySet<Ref> {
+  return (((filter === null) ? $.filter($.keys(s), ((r: { readonly table: Name; readonly key: Cell }) => (r.table === table))) : find((s as ReadonlyMap<Ref, Row>), (table as Name), (filter!.col as Name), filter!.value)) as ReadonlySet<Ref>);
+}
+
 function stillTrue(s: ReadonlyMap<Ref, Row>, reads: ReadonlyMap<Ref, Row | null>, scans: ReadonlyArray<Scan>): boolean {
-  return ($.all(reads, ((r: { readonly table: Name; readonly key: Cell }, v: ReadonlyMap<string, Cell> | null) => $.equal($.get(s, r), v))) && $.all(scans, ((x: { readonly table: Name; readonly col: Name; readonly value: Cell; readonly found: ReadonlySet<Ref> }) => $.equal(find((s as ReadonlyMap<Ref, Row>), (x.table as Name), (x.col as Name), x.value), x.found))));
+  return ($.all(reads, ((r: { readonly table: Name; readonly key: Cell }, v: ReadonlyMap<string, Cell> | null) => $.equal($.get(s, r), v))) && $.all(scans, ((x: { readonly table: Name; readonly filter: Filter | null; readonly found: ReadonlySet<Ref> }) => $.equal(matching((s as ReadonlyMap<Ref, Row>), (x.table as Name), (x.filter as Filter | null)), x.found))));
 }
 
 function applies(old: ReadonlyMap<Ref, Row>, new_: ReadonlyMap<Ref, Row>, writes: ReadonlyMap<Ref, Row | null>): boolean {
@@ -129,6 +149,8 @@ function applies(old: ReadonlyMap<Ref, Row>, new_: ReadonlyMap<Ref, Row>, writes
 export interface Api {
   /** reads state */
   get(r: Ref): Promise<Row | null>;
+  /** reads state */
+  search(table: Name, filter: Filter | null): Promise<ReadonlySet<Ref>>;
   /** action */
   transaction(reads: ReadonlyMap<Ref, Row | null>, scans: ReadonlyArray<Scan>, writes: ReadonlyMap<Ref, Row | null>): Promise<$.Result<Outcome, never>>;
   /** a function without a body */

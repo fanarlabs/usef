@@ -7,26 +7,18 @@ import * as $ from "./todo/ts/runtime.js";
 import * as Todos from "./todo/ts/todos.js";
 import { mobileApp } from "./todo/ts/mobile-app.js";
 import { impl } from "./todo/impl/todos.js";
+import { MemoryPostgres } from "./todo/impl/postgres-memory.js";
 
-class Memory<K, V> implements $.MapStore<K, V> {
-  readonly rows = new Map<K, V>();
-  async get(k: K) { return this.rows.get(k) ?? null; }
-  async put(k: K, v: V) { this.rows.set(k, v); }
-  async remove(k: K) { this.rows.delete(k); }
-  async entries() { return [...this.rows]; }
-}
-
-function app(user: string | null) {
-  const store = new Memory<Todos.TodoId, Todos.Todo>();
+function app(user: string | null, db = new MemoryPostgres()) {
   const api = mobileApp({
     impl: { Todos: impl },
     ctx: {
       Clock: { now: async () => 1_700_000_000_000 as $.Time },
       Session: { user: async () => user as $.Id | null },
-      Todos: { todos: store },
+      Postgres: db,
     },
   });
-  return { api, store };
+  return { api, store: { get rows() { return db.rows; } }, db };
 }
 
 test("the door parses input and runs the action", async () => {
@@ -34,7 +26,7 @@ test("the door parses input and runs the action", async () => {
   const r = await api["Todos.add"]({ title: "buy milk" });
   assert.ok(r.ok);
   assert.equal(r.value.title, "buy milk");
-  assert.equal(store.rows.size, 1);
+  assert.equal(store.rows.length, 1);
   const done = await api["Todos.complete"]({ id: r.value.id });
   assert.deepEqual(done, { ok: true, value: undefined });
   const mine = await api["Todos.mine"](undefined);
@@ -53,7 +45,7 @@ test("the door rejects input that breaks a refinement", async () => {
   });
   const bad = await api["Todos.add"]({ title: 7 });
   assert.ok(!bad.ok && bad.error._tag === "Invalid" && bad.error.at === "input.title");
-  assert.equal(store.rows.size, 0);
+  assert.equal(store.rows.length, 0);
 });
 
 test("length counts code points, not UTF-16 units", async () => {
@@ -85,4 +77,73 @@ test("record rules are checked by make", () => {
     done: true, createdAt: 0 as $.Time, completedAt: null,
   });
   assert.deepEqual(r, { ok: false, error: { _tag: "Invalid", at: "value", expected: "done == (completedAt != null)" } });
+});
+
+test("rows are saved in the store block's columns", async () => {
+  const { api, db } = app("ana");
+  const r = await api["Todos.add"]({ title: "buy milk" });
+  assert.ok(r.ok);
+  const [[ref, row]] = db.rows as unknown as [[unknown, ReadonlyMap<string, unknown>]];
+  assert.deepEqual(ref, { table: "todos", key: { v: r.value.id } });
+  assert.deepEqual([...row.keys()], ["id", "owner_id", "title", "done", "created_at", "completed_at"]);
+});
+
+test("a stored value that breaks its type is a defect, not a value", async () => {
+  const db = new MemoryPostgres();
+  const s = Todos.todosStore(db);
+  const bad = new Map(s.row("t1" as Todos.TodoId, {
+    id: "t1" as Todos.TodoId, owner: "ana" as $.Id, title: "x" as Todos.Title,
+    done: true, createdAt: 0 as $.Time, completedAt: null,
+  }));
+  db.rows.push([s.ref("t1" as Todos.TodoId), bad]);
+  const { api } = app("ana", db);
+  await assert.rejects(api["Todos.complete"]({ id: "t1" }), (e: Error) =>
+    e instanceof $.Defect && /done == \(completedAt != null\)/.test(e.message));
+  const empty = new Map(bad);
+  empty.set(s.columns.title.name, db.write(s.columns.title, "" as Todos.Title));
+  empty.set(s.columns.done.name, db.write(s.columns.done, false));
+  db.rows = [[s.ref("t1" as Todos.TodoId), empty]];
+  await assert.rejects(api["Todos.complete"]({ id: "t1" }), $.Defect);
+});
+
+test("a conflict is retried: the action looks again", async () => {
+  const { api, db } = app("ana");
+  db.next.push("Conflict");
+  const r = await api["Todos.add"]({ title: "x" });
+  assert.ok(r.ok);
+  assert.equal(db.transactions, 2);
+  assert.equal(db.rows.length, 1);
+});
+
+test("an unknown outcome stops the request and is never retried", async () => {
+  const { api, db } = app("ana");
+  db.next.push("Unknown, committed");
+  await assert.rejects(api["Todos.add"]({ title: "x" }), $.Defect);
+  assert.equal(db.transactions, 1);
+  assert.equal(db.rows.length, 1);
+});
+
+test("two requests that overlap never pass the limit of 100", async () => {
+  const db = new MemoryPostgres();
+  const { api } = app("ana", db);
+  for (let i = 0; i < 99; i++) assert.ok((await api["Todos.add"]({ title: `t${i}` })).ok);
+  // the second add runs between the first one's search and its commit
+  let second: Promise<unknown> | null = null;
+  db.between = async () => {
+    db.between = async () => { second = api["Todos.add"]({ title: "b" }); await second; };
+  };
+  const first = await api["Todos.add"]({ title: "a" });
+  assert.ok(second !== null, "the second request ran in between");
+  const other = await second;
+  const oks = [first, other].filter((r) => (r as { ok: boolean }).ok).length;
+  assert.equal(oks, 1);
+  assert.equal(db.rows.length, 100);
+});
+
+test("complete after a remove in between finds nothing", async () => {
+  const { api, db } = app("ana");
+  const r = await api["Todos.add"]({ title: "x" });
+  assert.ok(r.ok);
+  db.between = async () => { await api["Todos.remove"]({ id: r.value.id }); };
+  assert.deepEqual(await api["Todos.complete"]({ id: r.value.id }), { ok: false, error: { _tag: "Todos.NotFound", id: r.value.id } });
 });

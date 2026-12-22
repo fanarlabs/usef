@@ -11,6 +11,7 @@
 mod facts;
 pub mod ir;
 mod lower;
+mod store;
 
 pub use lower::CANT_GENERATE;
 use vow_diagnostics::Diagnostic;

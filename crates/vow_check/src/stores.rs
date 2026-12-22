@@ -228,6 +228,11 @@ impl<'p> Checker<'p> {
                 module: provider,
                 index: i,
             });
+        if let Some(column) = column
+            && !self.storage_shape(provider, column, s.place.module.span)
+        {
+            return;
+        }
         let mut items: Vec<hir::StoreItem> = Vec::new();
         let mut done: Vec<String> = Vec::new();
         for item in &s.items {
@@ -333,6 +338,63 @@ impl<'p> Checker<'p> {
         if let DefKind::State(st) = &mut self.def_mut(state).kind {
             st.store = Some(d);
         }
+    }
+
+    /// The storage module offers what a store block uses, by shape and
+    /// never by name: `pub fn write<T>(c: Column<T>, v: T): Cell` and
+    /// `pub fn read<T>(c: Column<T>, cell: Cell): T?`, `Cell` being any
+    /// type of its own. Reports what is missing.
+    fn storage_shape(&mut self, provider: ModuleId, column: DefId, at: Span) -> bool {
+        let path = self.program.module(provider).path.clone();
+        let mut cell: Option<Ty> = None;
+        for (name, want) in [
+            ("write", "pub fn write<T>(c: Column<T>, v: T): Cell"),
+            ("read", "pub fn read<T>(c: Column<T>, cell: Cell): T?"),
+        ] {
+            let def = self.info(provider).values.get(name).map(|&i| DefId {
+                module: provider,
+                index: i,
+            });
+            let fits = def.is_some_and(|d| {
+                let def = self.program.def(d);
+                let DefKind::Fn(f) = &def.kind else {
+                    return false;
+                };
+                let is_t = |t: &Ty| matches!(t, Ty::Param { index: 0, .. });
+                let is_col = |t: &Ty| {
+                    matches!(t, Ty::Named { def, args } if *def == column && args.len() == 1 && is_t(&args[0]))
+                };
+                if !def.is_pub || f.type_params.len() != 1 || f.params.len() != 2 {
+                    return false;
+                }
+                if !is_col(&f.params[0].ty) {
+                    return false;
+                }
+                let (c, ok) = if name == "write" {
+                    (f.ret.clone(), is_t(&f.params[1].ty))
+                } else {
+                    (
+                        f.params[1].ty.clone(),
+                        matches!(&f.ret, Ty::Optional(x) if is_t(x)),
+                    )
+                };
+                let same = cell.as_ref().is_none_or(|x| *x == c);
+                cell.get_or_insert(c);
+                ok && same
+            });
+            if !fits {
+                self.report(
+                    Diagnostic::error(
+                        STORE_PROVIDER,
+                        format!("{path} can't be used in a store block: it has no `{want}`"),
+                    )
+                    .primary(at, "not a storage module")
+                    .note("a store block works with any external module that has `pub type Column<T>`, `pub fn write` and `pub fn read`"),
+                );
+                return false;
+            }
+        }
+        true
     }
 
     /// The field's type fits its column type.
