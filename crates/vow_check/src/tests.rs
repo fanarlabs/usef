@@ -541,6 +541,30 @@ fn exposed_text_needs_a_written_length_bound() {
     assert!(!codes(src).contains(&"C0606".to_string()));
 }
 
+#[test]
+fn exposed_collections_need_a_size_bound() {
+    let src = "module M
+pub type Ids = List<Id> { it.size <= 100 }
+pub type Box { items: List<Id> }
+state all : Map<Id, Bool>
+pub action take(xs: List<Id>, ok: Ids, b: Box) { then { true } }
+pub fn listed(): List<Id> = all.keys.sortedBy { it }
+pub fn inside(): Box = Box(List.of())
+";
+    let sys = "system App\n\nuse M\n\nexpose M.take\nexpose M.listed\nexpose M.inside\n";
+    let msgs = messages(&[("m.vow", src), ("app.vow", sys)], Some("trust = [\"M\"]"));
+    let has = |what: &str| msgs.iter().any(|m| m.contains("C0607") && m.contains(what));
+    assert!(has("`xs` of `M.take`"), "{msgs:?}");
+    assert!(has("`b` of `M.take`"), "{msgs:?}");
+    assert!(!has("`ok` of `M.take`"), "{msgs:?}");
+    // a bound inside a value must be written
+    assert!(has("what `M.inside` returns"), "{msgs:?}");
+    // a function's whole result may have its bound proven instead
+    assert!(!has("what `M.listed` returns"), "{msgs:?}");
+    // not exposed: nothing to bound
+    assert!(!codes(src).contains(&"C0607".to_string()));
+}
+
 /// A store block takes any external module with the right shape, and
 /// names what is missing from one without it.
 #[test]

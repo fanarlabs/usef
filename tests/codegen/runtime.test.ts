@@ -47,7 +47,7 @@ test("an order must have distinct skus", () => {
   const order = (lines: unknown[]) => ({ id: "o1", owner: "ana", lines, tags: [], status: { _tag: "Open" } });
   assert.ok(Shop.parseOrder(order([line]), "o").ok);
   const twice = Shop.parseOrder(order([line, line]), "o");
-  assert.ok(!twice.ok && twice.error.expected === "lines.map { it.sku }.isDistinct()");
+  assert.ok(!twice.ok && twice.error.expected === "it.size <= 100 && it.map { l -> l.sku }.isDistinct()", JSON.stringify(twice));
   assert.ok(!Shop.parseOrder(order([]), "o").ok);
 });
 

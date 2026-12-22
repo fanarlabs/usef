@@ -48,7 +48,7 @@ export const wireLine: $.Wire<Line> = $.wire.record({ sku: wireSku, qty: wireQty
 
 export type Cart = $.Brand<ReadonlyArray<Line>, "Shop.Cart">;
 function checkCart(it: ReadonlyArray<Line>): string | null {
-  if (!($.isDistinct($.map(it, ((l: Line) => l.sku))))) return "it.map { l -> l.sku }.isDistinct()";
+  if (!((($.big($.size(it)) <= 100n) && $.isDistinct($.map(it, ((l: Line) => l.sku)))))) return "it.size <= 100 && it.map { l -> l.sku }.isDistinct()";
   return null;
 }
 /** Check a value: the Cart it is, or what it breaks. */
@@ -58,6 +58,19 @@ export function makeCart(it: ReadonlyArray<Line>, at = "value"): $.Result<Cart, 
 }
 export const parseCart: $.Parser<Cart> = $.refine($.list(parseLine), makeCart);
 export const wireCart: $.Wire<Cart> = $.wire.list(wireLine);
+
+export type Tags = $.Brand<ReadonlySet<Label>, "Shop.Tags">;
+function checkTags(it: ReadonlySet<Label>): string | null {
+  if (!(($.big($.size(it)) <= 20n))) return "it.size <= 20";
+  return null;
+}
+/** Check a value: the Tags it is, or what it breaks. */
+export function makeTags(it: ReadonlySet<Label>, at = "value"): $.Result<Tags, $.Invalid> {
+  const bad = checkTags(it);
+  return bad === null ? $.ok(it as Tags) : $.invalid(at, bad);
+}
+export const parseTags: $.Parser<Tags> = $.refine($.set(parseLabel), makeTags);
+export const wireTags: $.Wire<Tags> = $.wire.set(wireLabel);
 
 export type Status =
   | { readonly _tag: "Open" }
@@ -69,22 +82,21 @@ export const wireStatus: $.Wire<Status> = $.wire.union<Status>({ Open: null, Pai
 export interface Order {
   readonly id: $.Id;
   readonly owner: Session.UserId;
-  readonly lines: ReadonlyArray<Line>;
-  readonly tags: ReadonlySet<Label>;
+  readonly lines: Cart;
+  readonly tags: Tags;
   readonly status: Status;
 }
-function checkOrder(v: { readonly id: $.Id; readonly owner: Session.UserId; readonly lines: ReadonlyArray<Line>; readonly tags: ReadonlySet<Label>; readonly status: Status }): string | null {
+function checkOrder(v: { readonly id: $.Id; readonly owner: Session.UserId; readonly lines: Cart; readonly tags: Tags; readonly status: Status }): string | null {
   if (!(($.big($.size(v.lines)) > 0n))) return "lines.size > 0";
-  if (!($.isDistinct($.map(v.lines, ((it: Line) => it.sku))))) return "lines.map { it.sku }.isDistinct()";
   return null;
 }
 /** Build a Order, checking its rules. */
-export function makeOrder(v: { readonly id: $.Id; readonly owner: Session.UserId; readonly lines: ReadonlyArray<Line>; readonly tags: ReadonlySet<Label>; readonly status: Status }, at = "value"): $.Result<Order, $.Invalid> {
+export function makeOrder(v: { readonly id: $.Id; readonly owner: Session.UserId; readonly lines: Cart; readonly tags: Tags; readonly status: Status }, at = "value"): $.Result<Order, $.Invalid> {
   const bad = checkOrder(v);
   return bad === null ? $.ok(v) : $.invalid(at, bad);
 }
-export const parseOrder: $.Parser<Order> = $.refine($.record({ id: $.id, owner: Session.parseUserId, lines: $.list(parseLine), tags: $.set(parseLabel), status: parseStatus }), makeOrder);
-export const wireOrder: $.Wire<Order> = $.wire.record({ id: $.wire.id, owner: Session.wireUserId, lines: $.wire.list(wireLine), tags: $.wire.set(wireLabel), status: wireStatus });
+export const parseOrder: $.Parser<Order> = $.refine($.record({ id: $.id, owner: Session.parseUserId, lines: parseCart, tags: parseTags, status: parseStatus }), makeOrder);
+export const wireOrder: $.Wire<Order> = $.wire.record({ id: $.wire.id, owner: Session.wireUserId, lines: wireCart, tags: wireTags, status: wireStatus });
 
 export interface NotSignedIn {
   readonly _tag: "Shop.NotSignedIn";
@@ -122,6 +134,14 @@ export interface NotYours {
 }
 export function NotYours(id: $.Id): NotYours {
   return { _tag: "Shop.NotYours", id: id };
+}
+
+export interface TooManyOpen {
+  readonly _tag: "Shop.TooManyOpen";
+  readonly limit: Number.Nat;
+}
+export function TooManyOpen(limit: Number.Nat): TooManyOpen {
+  return { _tag: "Shop.TooManyOpen", limit: limit };
 }
 
 export function total(o: Order): $.Decimal {
@@ -230,8 +250,8 @@ export function ordersStore(db: Postgres.Api) {
     where: {
       key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),
       owner: (v: $.Id): Postgres.Filter => ({ col: columns.owner.name, value: db.write(columns.owner, v) }),
-      lines: (v: ReadonlyArray<Line>): Postgres.Filter => ({ col: columns.lines.name, value: db.write(columns.lines, v) }),
-      tags: (v: ReadonlySet<Label>): Postgres.Filter => ({ col: columns.tags.name, value: db.write(columns.tags, v) }),
+      lines: (v: Cart): Postgres.Filter => ({ col: columns.lines.name, value: db.write(columns.lines, v) }),
+      tags: (v: Tags): Postgres.Filter => ({ col: columns.tags.name, value: db.write(columns.tags, v) }),
       status: (v: Status): Postgres.Filter => ({ col: columns.status.name, value: db.write(columns.status, v) }),
     },
   };
@@ -240,9 +260,9 @@ export function ordersStore(db: Postgres.Api) {
 /** What the implementation of this module provides. Each method gets the modules it reaches in `ctx`. */
 export interface Api {
   /** reads state */
-  open(ctx: { readonly Postgres: Postgres.Api }): Promise<ReadonlyArray<Order>>;
+  open(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }): Promise<ReadonlyArray<Order>>;
   /** action */
-  place(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }, lines: Cart, tags: ReadonlySet<Label>): Promise<$.Result<Order, NotSignedIn | EmptyCart | UnknownSku>>;
+  place(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }, lines: Cart, tags: Tags): Promise<$.Result<Order, NotSignedIn | EmptyCart | UnknownSku | TooManyOpen>>;
   /** action */
   cancel(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }, id: $.Id, reason: Label): Promise<$.Result<void, NotSignedIn | NotOpen | NotYours>>;
 }

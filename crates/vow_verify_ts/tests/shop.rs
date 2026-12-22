@@ -115,10 +115,16 @@ fn the_wrong_status_breaks_then() {
 }
 
 #[test]
-fn a_read_of_the_wrong_status_is_caught() {
+fn open_orders_of_everyone_are_caught() {
+    let code = plant("const mine = s.where.owner(user);", "const mine = null;");
+    breaks(&code, "Shop.open", "the values `open` says");
+}
+
+#[test]
+fn cancelled_orders_in_open_are_caught() {
     let code = plant(
-        "const open = s.where.status({ _tag: \"Open\" });",
-        "const open = s.where.status({ _tag: \"Cancelled\", reason: \"x\" as Shop.Label });",
+        "return s.values(rows).filter((o) => o.status._tag === \"Open\");",
+        "return s.values(rows);",
     );
     breaks(&code, "Shop.open", "the values `open` says");
 }
@@ -126,8 +132,8 @@ fn a_read_of_the_wrong_status_is_caught() {
 #[test]
 fn a_read_without_its_check_is_caught() {
     let code = plant(
-        "      const t = await ctx.Postgres.transaction(rows, [{ table: s.place.name, filter: open, found }], new Map());\n      if (t.ok && t.value._tag === \"Committed\") return s.values(rows);",
-        "      return s.values(rows);",
+        "      const t = await ctx.Postgres.transaction(rows, [{ table: s.place.name, filter: mine, found }], new Map());\n      if (t.ok && t.value._tag === \"Committed\") return s.values(rows)",
+        "      return s.values(rows)",
     );
     breaks(&code, "Shop.open", "the values `open` says");
 }
@@ -149,6 +155,12 @@ fn placing_without_checking_prices_is_caught() {
 }
 
 #[test]
+fn too_many_open_too_soon_is_caught() {
+    let code = plant("} else if (open >= 100) {", "} else if (open >= 1) {");
+    breaks(&code, "Shop.place", "TooManyOpen");
+}
+
+#[test]
 fn placing_for_someone_else_is_caught() {
     let code = plant("owner: user, lines", "owner: \"someone\" as $.Id, lines");
     breaks(&code, "Shop.place", "order.owner == user");
@@ -166,7 +178,7 @@ fn placing_a_cancelled_order_is_caught() {
 #[test]
 fn reporting_an_unknown_sku_without_a_check_is_caught() {
     let code = plant(
-        "        const t = await ctx.Postgres.transaction(rows, [], new Map());\n        if (t.ok && t.value._tag === \"Committed\") return $.err(Shop.UnknownSku(missing.sku));",
+        "        const t = await ctx.Postgres.transaction(rows, [{ table: orders.place.name, filter: mine, found }], new Map());\n        if (t.ok && t.value._tag === \"Committed\") return $.err(Shop.UnknownSku(missing.sku));",
         "        return $.err(Shop.UnknownSku(missing.sku));",
     );
     breaks(&code, "Shop.place", "UnknownSku");

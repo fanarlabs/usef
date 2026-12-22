@@ -45,7 +45,7 @@ So nothing needs a quantifier: an operation over a collection is a formula over 
 The verifier (`vow verify`) first tries to prove each path for collections of every size, with `Enc::new_unbounded` (`src/enc/unbounded.rs`). Only "no example" is used there; everything else falls back to the bounded encoding above.
 
 - A map, set or list is its array or sequence, with no entries made up. An operation over its elements has one bound variable (a key, a set element or a list index): `.all` is `forall`, `.any` and `in` on a built collection are `exists`, `.filter` and `.map` change the item's guard and element as before, and a built set or map is a `lambda`.
-- `.count` and `.size` are functions. The condition is kept with the bound variable as a hole, and every other part becomes an argument, so `m.values.count { it.owner == u }` is `count!3(m, u)`, and two counts of the same shape are one function. Its facts: never negative; an element that counts makes it at least 1; and for each write `x = store(y, k, v)` the verifier made, `count(x, ..) = count(y, ..) - [k counted in y] + [k counts in x]`, which holds because the condition reads the map only at the bound key.
+- `.count` and `.size` are functions. The condition is kept with the bound variable as a hole, and every other part becomes an argument, so `m.values.count { it.owner == u }` is `count!3(m, u)`, and two counts of the same shape are one function. Its facts: never negative; an element that counts makes it at least 1; and for each write `x = store(y, k, v)` the verifier made, `count(x, ..) = count(y, ..) - [k counted in y] + [k counts in x]`, which holds because the condition reads the map only at the bound key. Two more: a count of at least 1 names an element that counts (`witness!n`, the same arguments); and a count against an optional value, `it.owner == Session.user()`, equals the count of the same shape against a plain value when that one is used too, at `some(x)`. The size of a filtered collection is the count of what passes, and a function with no parameters is looked through to its body, so `mine().size` is a count.
 - A value made up inside a quantifier (a part encoded loosely) is a function of the bound variables, never one value for all of them.
 - `Id` is a free predicate plus its length, which is weaker than the regular expression and keeps it out of quantifiers.
 - `.sum` over a list is a recursive function per term shape, `sum!n(args, j)`: the sum over the indices below `j` (`define-fun-rec`), applied at the list's length. The solver unfolds it as far as a proof needs.
@@ -56,6 +56,10 @@ The verifier (`vow verify`) first tries to prove each path for collections of ev
 - `VOW_DEBUG_PROOF=<folder>` writes each consistency question's proof query there.
 
 `Enc::new_pinned(p, n)` is the verifier's replay: the same encoding, but each map state before is exactly `n` copies of one value under plain keys, listed as its entries, so operations over it are exact sums and conjunctions; the `Id` check is spelled out; and a count over any other collection is marked loose. An example there is a real one.
+
+## Size bounds
+
+An exposed function that returns a whole collection with no written size bound gets one question per candidate `N`: can its result hold more than `N` elements, in a state where the rules hold? Only the proof without a bound settles it; the bounded script would say nothing about `N` above the bound. The candidates are the numbers that a rule compares a count or a size with (`countFor(t.owner) <= 100` gives 100), smallest first; the smallest one proven is reported. For `Todos.mine`, a count above 100 names a todo of the user (the witness), and `limitPerUser` at that todo caps the same count at 100.
 
 ## Types
 

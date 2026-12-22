@@ -14,7 +14,7 @@ export interface ApiDeps {
 
 export interface Api {
   /** Raw input: a JSON object of the parameters. */
-  "Shop.place"(raw: unknown): Promise<$.Result<Shop.Order, $.Invalid | Shop.NotSignedIn | Shop.EmptyCart | Shop.UnknownSku>>;
+  "Shop.place"(raw: unknown): Promise<$.Result<Shop.Order, $.Invalid | Shop.NotSignedIn | Shop.EmptyCart | Shop.UnknownSku | Shop.TooManyOpen>>;
   /** Raw input: a JSON object of the parameters. */
   "Shop.cancel"(raw: unknown): Promise<$.Result<void, $.Invalid | Shop.NotSignedIn | Shop.NotOpen | Shop.NotYours>>;
   /** Raw input: a JSON object of the parameters. */
@@ -25,7 +25,7 @@ export function api(deps: ApiDeps): Api {
   const ctx: ApiDeps["ctx"] = { Postgres: Postgres.checked(deps.ctx.Postgres), Session: Session.checked(deps.ctx.Session) };
   return {
     async "Shop.place"(raw) {
-      const input = $.record({ lines: Shop.parseCart, tags: $.set(Shop.parseLabel) })(raw, "input");
+      const input = $.record({ lines: Shop.parseCart, tags: Shop.parseTags })(raw, "input");
       if (!input.ok) return input;
       return deps.impl.Shop.place(ctx, input.value.lines, input.value.tags);
     },

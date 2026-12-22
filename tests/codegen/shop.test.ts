@@ -117,3 +117,42 @@ test("place tries again after a conflict, and saves one order", async () => {
   assert.ok(placed.ok);
   assert.equal(db.rows.length, 2);
 });
+
+test("open lists only the signed-in user's open orders", async () => {
+  const db = new MemoryPostgres();
+  seed(db, "o1", "ana", { _tag: "Open" });
+  seed(db, "o2", "bo", { _tag: "Open" });
+  seed(db, "o3", "ana", { _tag: "Cancelled", reason: "x" } as Shop.Status);
+  const open = await app("ana", db)["Shop.open"](undefined);
+  assert.ok(open.ok);
+  assert.deepEqual(open.value.map((o) => o.id), ["o1"]);
+  const none = await app(null, db)["Shop.open"](undefined);
+  assert.deepEqual(none, { ok: true, value: [] });
+});
+
+test("place refuses a 101st open order, and cancelled ones don't count", async () => {
+  const db = new MemoryPostgres();
+  price(db, "apple", "1.50");
+  for (let i = 0; i < 99; i++) seed(db, `o${i}`, "ana", { _tag: "Open" });
+  seed(db, "c1", "ana", { _tag: "Cancelled", reason: "x" } as Shop.Status);
+  seed(db, "b1", "bo", { _tag: "Open" });
+  const ana = app("ana", db);
+  const hundredth = await ana["Shop.place"]({ lines: [apple], tags: [] });
+  assert.ok(hundredth.ok, inspect(hundredth));
+  assert.deepEqual(await ana["Shop.place"]({ lines: [apple], tags: [] }), {
+    ok: false,
+    error: { _tag: "Shop.TooManyOpen", limit: 100n },
+  });
+  // another user is not held back
+  assert.ok((await app("bo", db)["Shop.place"]({ lines: [apple], tags: [] })).ok);
+});
+
+test("the door rejects a cart of 101 lines and 21 tags", async () => {
+  const db = new MemoryPostgres();
+  price(db, "apple", "1.50");
+  const lines = Array.from({ length: 101 }, (_, i) => ({ sku: `s${i}`, qty: 1, price: "1.00" }));
+  assert.equal((await app("ana", db)["Shop.place"]({ lines, tags: [] })).ok, false);
+  const tags = Array.from({ length: 21 }, (_, i) => `t${i}`);
+  assert.equal((await app("ana", db)["Shop.place"]({ lines: [apple], tags })).ok, false);
+  assert.equal(db.rows.length, 1);
+});

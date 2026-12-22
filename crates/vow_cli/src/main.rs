@@ -219,6 +219,7 @@ fn describe(p: &vow_hir::Program, q: &vow_logic::Question) -> String {
             format!("fails line {} of {} can fire", i + 1, p.qualified_name(*a))
         }
         Q::LemmaFalse(l) => format!("lemma {} holds", p.qualified_name(*l)),
+        Q::SizeAbove(f, n) => format!("what {} returns holds at most {n}", p.qualified_name(*f)),
     }
 }
 
@@ -278,8 +279,18 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
         }
     }
     let verdicts: Vec<Verdict> = verdicts.into_iter().map(|v| v.expect("answered")).collect();
+    // size bounds: the smallest one proven, per result
+    let mut sizes: Vec<(vow_hir::DefId, u64)> = Vec::new();
+    let mut asked = 0;
     for ((q, verdict), real) in queries.iter().zip(verdicts).zip(real) {
         let what = describe(p, &q.question);
+        if let Q::SizeAbove(f, n) = &q.question {
+            asked += 1;
+            if verdict == Verdict::Proven && !sizes.iter().any(|(g, _)| g == f) {
+                sizes.push((*f, *n));
+            }
+            continue;
+        }
         if real {
             println!("ok: {what}: a real example, from the real results of Std's text functions");
         }
@@ -337,7 +348,7 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
                         Code("S0003"),
                         "this `fails` line can never fire".to_string(),
                     ),
-                    Q::LemmaFalse(_) => continue,
+                    Q::LemmaFalse(_) | Q::SizeAbove(..) => continue,
                 };
                 let mut d = match q.question {
                     Q::FailsLineFires(..) => Diagnostic::warning(code, message),
@@ -367,9 +378,23 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
             }
         }
     }
+    for g in &p.size_goals {
+        let name = p.qualified_name(g.def);
+        if let Some((_, n)) = sizes.iter().find(|(f, _)| *f == g.def) {
+            ok += 1;
+            println!("ok: what {name} returns holds at most {n}, proven from the rules");
+        } else {
+            problems += 1;
+            let d = Diagnostic::error(Code("S0005"), format!("no size bound proven: {}", g.at))
+                .in_file(p.module(g.def.module).file)
+                .primary(g.span, "a collection that crosses the door needs a size bound")
+                .note("write one on the type, such as `List<Todo> { it.size <= 100 }`, or a rule that caps how many there can be");
+            eprint!("{}", render_in(&d, &project.files, opts));
+        }
+    }
     eprintln!(
         "{} question(s): {ok} ok, {problems} problem(s), {unknown} unknown",
-        queries.len()
+        queries.len() - asked + p.size_goals.len()
     );
     if problems == 0 {
         ExitCode::SUCCESS
@@ -433,9 +458,10 @@ fn smt(path: &str, name: &str, mode: &str, bound: usize) -> ExitCode {
     for q in vow_logic::consistency(p, vow_logic::Options { bound }) {
         let subject = match &q.question {
             Q::RulesHold(m) => p.module(*m).name.clone(),
-            Q::ActionSucceeds(a) | Q::FailsLineFires(a, _) | Q::LemmaFalse(a) => {
-                p.qualified_name(*a)
-            }
+            Q::ActionSucceeds(a)
+            | Q::FailsLineFires(a, _)
+            | Q::LemmaFalse(a)
+            | Q::SizeAbove(a, _) => p.qualified_name(*a),
         };
         if subject != name {
             continue;
@@ -453,6 +479,7 @@ fn smt(path: &str, name: &str, mode: &str, bound: usize) -> ExitCode {
             match mode {
                 "pooled" => &q.pooled_script,
                 "full" => &q.full_script,
+                "proof" => q.proof_script.as_deref().unwrap_or("; no proof script"),
                 _ => &q.script,
             }
         );

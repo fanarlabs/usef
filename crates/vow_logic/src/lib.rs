@@ -55,6 +55,9 @@ pub enum Question {
     /// that follows from the contract, so it must not: an example is a
     /// counterexample, and only [`Verdict::Proven`] proves it.
     LemmaFalse(DefId),
+    /// Can what this exposed function returns hold more than this many
+    /// elements? Only a proof settles it: a size bound is never assumed.
+    SizeAbove(DefId, u64),
 }
 
 /// One question as a solver script.
@@ -367,7 +370,179 @@ pub fn consistency(p: &Program, opts: Options) -> Vec<Query> {
             }
         }
     }
+    for g in &p.size_goals {
+        for n in size_candidates(p, g.def.module) {
+            out.push(size_query(p, opts, g, n));
+        }
+    }
     out
+}
+
+/// The bounds worth trying for a module's results: each number a rule
+/// compares a count or a size with, smallest first.
+fn size_candidates(p: &Program, m: ModuleId) -> Vec<u64> {
+    fn counts(p: &Program, e: &hir::Expr, seen: &mut Vec<DefId>) -> bool {
+        let mut found = false;
+        walk(e, &mut |x| match &x.kind {
+            ExprKind::Builtin {
+                op: hir::Builtin::Count | hir::Builtin::Size,
+                ..
+            } => found = true,
+            ExprKind::Call { def, .. } if !seen.contains(def) => {
+                seen.push(*def);
+                if let DefKind::Fn(f) = &p.def(*def).kind
+                    && let Some(b) = &f.body
+                    && counts(p, b, seen)
+                {
+                    found = true;
+                }
+            }
+            _ => {}
+        });
+        found
+    }
+    fn number(e: &hir::Expr) -> Option<u64> {
+        match &e.kind {
+            ExprKind::Int(s) => s.replace('_', "").parse().ok(),
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    for (_, d) in defs(p, m) {
+        let DefKind::Rule(r) = &d.kind else { continue };
+        walk(&r.expr, &mut |x| {
+            let ExprKind::Binary { op, lhs, rhs } = &x.kind else {
+                return;
+            };
+            let n = match op {
+                hir::BinaryOp::Le => number(rhs).filter(|_| counts(p, lhs, &mut Vec::new())),
+                hir::BinaryOp::Lt => number(rhs)
+                    .filter(|_| counts(p, lhs, &mut Vec::new()))
+                    .map(|n| n.saturating_sub(1)),
+                hir::BinaryOp::Ge => number(lhs).filter(|_| counts(p, rhs, &mut Vec::new())),
+                hir::BinaryOp::Gt => number(lhs)
+                    .filter(|_| counts(p, rhs, &mut Vec::new()))
+                    .map(|n| n.saturating_sub(1)),
+                _ => None,
+            };
+            out.extend(n);
+        });
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Every expression in `e`, outermost first.
+fn walk(e: &hir::Expr, f: &mut dyn FnMut(&hir::Expr)) {
+    f(e);
+    let mut go = |x: &hir::Expr| walk(x, f);
+    match &e.kind {
+        ExprKind::Duration { count, .. } => go(count),
+        ExprKind::Unary { expr, .. } | ExprKind::Is { expr, .. } | ExprKind::Field { expr, .. } => {
+            go(expr)
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            go(lhs);
+            go(rhs);
+        }
+        ExprKind::If { cond, then, els } => {
+            go(cond);
+            go(then);
+            go(els);
+        }
+        ExprKind::When { error, cond } => {
+            go(error);
+            go(cond);
+        }
+        ExprKind::Index { expr, key } => {
+            go(expr);
+            go(key);
+        }
+        ExprKind::Call { args, .. } | ExprKind::Construct { args, .. } => args.iter().for_each(go),
+        ExprKind::Builtin { receiver, args, .. } => {
+            if let Some(r) = receiver {
+                go(r);
+            }
+            args.iter().for_each(go);
+        }
+        ExprKind::Lambda { body, .. } => go(body),
+        ExprKind::Eventually { cond, within } => {
+            go(cond);
+            go(within);
+        }
+        _ => {}
+    }
+}
+
+/// Can the function's result hold more than `n` elements, for some
+/// arguments, in a state where the rules hold? Asked of collections of
+/// any size; with a bounded state it would say nothing.
+fn size_query(p: &Program, opts: Options, g: &hir::SizeGoal, n: u64) -> Query {
+    let d = p.def(g.def);
+    let question = Question::SizeAbove(g.def, n);
+    let DefKind::Fn(f) = &d.kind else {
+        let mut e = Enc::new(p, opts.bound);
+        e.approx
+            .insert("a size bound on what an action returns".into());
+        return finish(e, question, g.def.module, g.span);
+    };
+    let script = |e: &mut Enc| {
+        let mut env = Env::new(g.def.module, StateView::Before);
+        let mut args = Vec::new();
+        for prm in &f.params {
+            let x = e.declare_value(&format!("{}.{}", d.name, prm.name), &prm.ty);
+            let inv = e.inv(&prm.ty, x.clone(), &env);
+            e.assume(
+                label(p, g.def, prm.span, format!("the type of `{}`", prm.name)),
+                inv,
+            );
+            env.bind(&prm.name, x, prm.ty.clone());
+            args.push(hir::Expr {
+                kind: ExprKind::Var(prm.name.clone()),
+                ty: prm.ty.clone(),
+                span: prm.span,
+            });
+        }
+        let call = hir::Expr {
+            kind: ExprKind::Call {
+                def: g.def,
+                view: StateView::Current,
+                type_args: Vec::new(),
+                args,
+            },
+            ty: f.ret.clone(),
+            span: g.span,
+        };
+        let size = hir::Expr {
+            kind: ExprKind::Builtin {
+                op: hir::Builtin::Size,
+                receiver: Some(Box::new(call)),
+                args: Vec::new(),
+            },
+            ty: Ty::Int,
+            span: g.span,
+        };
+        let x = e.ex(&size, &env);
+        e.assume(
+            label(
+                p,
+                g.def,
+                g.span,
+                format!("what `{}` returns holds more than {n}", d.name),
+            ),
+            app(">", vec![x, int(n as i64)]),
+        );
+    };
+    let mut proof = Enc::new_unbounded(p);
+    script(&mut proof);
+    proof.close();
+    let proof_script = proof.script(Mode::Relaxed).0;
+    let mut e = Enc::new(p, opts.bound);
+    script(&mut e);
+    let mut q = finish(e, question, g.def.module, g.span);
+    q.proof_script = Some(proof_script);
+    q
 }
 
 fn defs(p: &Program, m: ModuleId) -> impl Iterator<Item = (DefId, &hir::Def)> {

@@ -16,8 +16,10 @@ pub type Line {
   price : Money.Amount
 }
 
-// A cart: no SKU twice, as an order needs
-pub type Cart = List<Line> { it.map { l -> l.sku }.isDistinct() }
+// A cart: no SKU twice, as an order needs, and at most 100 lines
+pub type Cart = List<Line> { it.size <= 100 && it.map { l -> l.sku }.isDistinct() }
+
+pub type Tags = Set<Label> { it.size <= 20 }
 
 pub type Status {
   Open
@@ -28,11 +30,10 @@ pub type Status {
 pub type Order {
   id     : Id
   owner  : Session.UserId
-  lines  : List<Line>
-  tags   : Set<Label>
+  lines  : Cart
+  tags   : Tags
   status : Status
   rule someLines = lines.size > 0
-  rule distinctSkus = lines.map { it.sku }.isDistinct()
 }
 
 pub error NotSignedIn {}
@@ -40,6 +41,7 @@ pub error EmptyCart   {}
 pub error UnknownSku  { sku: Sku }
 pub error NotOpen     { id: Id }
 pub error NotYours    { id: Id }
+pub error TooManyOpen { limit: Number.Nat }
 
 state prices : Map<Sku, Money.Amount>
 
@@ -61,6 +63,11 @@ store orders in Postgres.table("orders") {
 
 rule keyIsId = orders.all { (k, o) -> k == o.id }
 
+rule openPerUser = orders.values.all { o -> openFor(o.owner) <= 100 }
+
+fn openFor(user: Session.UserId): Number.Nat =
+  orders.values.count { it.owner == user && it.status is Status.Open }
+
 pub fn total(o: Order): Decimal =
   o.lines.sum { it.price * it.qty }
 
@@ -72,12 +79,13 @@ fn isPaid(o: Order): Bool = o.status is Status.Paid
 pub fn summary(o: Order, label: Label, n: Number.Nat): String =
   Text.truncate(Text.trim(label), n) + (if (isPaid(o)) " (paid)" else "")
 
+// The signed-in user's open orders
 pub fn open(): List<Order> =
-  orders.values.filter { it.status is Status.Open }
+  orders.values.filter { it.owner == Session.user() && it.status is Status.Open }
 
-pub action place(lines: Cart, tags: Set<Label>)
+pub action place(lines: Cart, tags: Tags)
   -> order: Order
-  errors NotSignedIn | EmptyCart | UnknownSku
+  errors NotSignedIn | EmptyCart | UnknownSku | TooManyOpen
 {
   user : Session.UserId? = Session.user()
 
@@ -85,6 +93,7 @@ pub action place(lines: Cart, tags: Set<Label>)
     NotSignedIn() when user == null
     EmptyCart() when lines.size == 0
     UnknownSku(lines.find { it.sku !in before.prices }.sku) when lines.any { it.sku !in before.prices }
+    TooManyOpen(100) when before.openFor(user) >= 100
   }
   changes { orders[order.id] }
   then {
