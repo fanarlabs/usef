@@ -84,6 +84,10 @@ pub struct Query {
     /// The same question about collections of any size (see
     /// `enc/unbounded.rs`), asked first; "no" settles it for every state.
     pub proof_script: Option<String>,
+    /// For a lemma about any string: the case `""` and the step from `t`
+    /// to `c + t` with `c` one character. When every one is "no", the
+    /// lemma holds for every string.
+    pub induction: Vec<String>,
 }
 
 impl Query {
@@ -122,6 +126,18 @@ impl Query {
             && matches!(solver.check(proof)?, vow_solver::Answer::Unsat { .. })
         {
             return Ok(Verdict::Proven);
+        }
+        if !self.induction.is_empty() {
+            let mut all = true;
+            for s in &self.induction {
+                if !matches!(solver.check(s)?, vow_solver::Answer::Unsat { .. }) {
+                    all = false;
+                    break;
+                }
+            }
+            if all {
+                return Ok(Verdict::Proven);
+            }
         }
         use vow_solver::Answer;
         let (answer, script) = self.ask(solver)?;
@@ -254,10 +270,19 @@ impl Query {
 pub fn consistency(p: &Program, opts: Options) -> Vec<Query> {
     let mut out = Vec::new();
     for (mi, m) in p.modules.iter().enumerate() {
+        let mid = ModuleId(mi as u32);
+        // Std's own questions are its plain lemmas: the others' queries
+        // assume them, so each is proven here as well as in Std's tests
         if m.is_std {
+            for (id, d) in defs(p, mid) {
+                if let DefKind::Lemma(l) = &d.kind
+                    && d.trust.is_none()
+                {
+                    out.push(lemma_query(p, opts, id, l));
+                }
+            }
             continue;
         }
-        let mid = ModuleId(mi as u32);
         let states: Vec<DefId> = defs(p, mid)
             .filter(|(_, d)| matches!(d.kind, DefKind::State(_)))
             .map(|(id, _)| id)
@@ -319,6 +344,7 @@ fn finish(mut e: Enc, question: Question, module: ModuleId, span: Span) -> Query
         labels,
         approx: e.loose(),
         proof_script: None,
+        induction: Vec::new(),
     }
 }
 
@@ -333,27 +359,92 @@ fn lemma_query(p: &Program, opts: Options, id: DefId, l: &hir::LemmaDef) -> Quer
         return finish(e, Question::LemmaFalse(id), id.module, d.span);
     }
     let mut proof = Enc::new_unbounded(p);
-    lemma_negated(&mut proof, p, id, l);
+    proof.proving = Some(id);
+    lemma_negated(&mut proof, p, id, l, None);
     proof.close();
     let proof_script = proof.script(Mode::Relaxed).0;
     let mut e = Enc::new(p, opts.bound);
-    lemma_negated(&mut e, p, id, l);
+    e.proving = Some(id);
+    lemma_negated(&mut e, p, id, l, None);
     let mut q = finish(e, Question::LemmaFalse(id), id.module, d.span);
     q.proof_script = Some(proof_script);
+    // induction on the first parameter that is any string
+    if let Some(at) = l.params.iter().position(|prm| prm.ty == Ty::String) {
+        for case in [Case::Empty, Case::Step] {
+            let mut e = Enc::new_unbounded(p);
+            e.proving = Some(id);
+            lemma_negated(&mut e, p, id, l, Some((at, case)));
+            e.close();
+            q.induction.push(e.script(Mode::Relaxed).0);
+        }
+    }
     q
 }
 
-fn lemma_negated(e: &mut Enc, p: &Program, id: DefId, l: &hir::LemmaDef) {
+/// A case of an induction on a string parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    /// The parameter is `""`.
+    Empty,
+    /// The parameter is `c + t`, `c` one character, and the lemma holds
+    /// for `t` (with the other parameters the same).
+    Step,
+}
+
+fn lemma_negated(
+    e: &mut Enc,
+    p: &Program,
+    id: DefId,
+    l: &hir::LemmaDef,
+    induction: Option<(usize, Case)>,
+) {
     let d = p.def(id);
     let mut env = Env::new(id.module, StateView::Before);
-    for prm in &l.params {
-        let x = e.declare_value(&format!("{}.{}", d.name, prm.name), &prm.ty);
-        let inv = e.inv(&prm.ty, x.clone(), &env);
-        e.assume(
-            label(p, id, prm.span, format!("the type of `{}`", prm.name)),
-            inv,
-        );
+    let mut smaller = None;
+    for (i, prm) in l.params.iter().enumerate() {
+        let name = format!("{}.{}", d.name, prm.name);
+        let x = match induction {
+            Some((at, Case::Empty)) if at == i => sx::string(""),
+            Some((at, Case::Step)) if at == i => {
+                let c = e.declare_value(&format!("{name}.first"), &Ty::String);
+                let t = e.declare_value(&format!("{name}.rest"), &Ty::String);
+                e.assume(
+                    label(
+                        p,
+                        id,
+                        prm.span,
+                        format!("`{}` starts with one character", prm.name),
+                    ),
+                    eq(app("str.len", vec![c.clone()]), int(1)),
+                );
+                smaller = Some((prm, t.clone()));
+                app("str.++", vec![c, t])
+            }
+            _ => {
+                let x = e.declare_value(&name, &prm.ty);
+                let inv = e.inv(&prm.ty, x.clone(), &env);
+                e.assume(
+                    label(p, id, prm.span, format!("the type of `{}`", prm.name)),
+                    inv,
+                );
+                x
+            }
+        };
         env.bind(&prm.name, x, prm.ty.clone());
+    }
+    if let Some((prm, t)) = smaller {
+        let mut before = env.clone();
+        before.bind(&prm.name, t, prm.ty.clone());
+        let held = e.ex(&l.body, &before);
+        e.assume(
+            label(
+                p,
+                id,
+                d.span,
+                format!("lemma `{}` holds for the rest", d.name),
+            ),
+            held,
+        );
     }
     let body = e.ex(&l.body, &env);
     e.assume(

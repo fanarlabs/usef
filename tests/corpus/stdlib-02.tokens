@@ -45,26 +45,22 @@
 9:44 it
 9:47 }
 9:48 NL
-11:1 pub
-11:5 fn
-11:8 NAME isEmpty
-11:15 (
-11:16 NAME s
-11:17 :
-11:19 UNAME String
-11:25 )
-11:26 :
-11:28 UNAME Bool
-11:33 =
-12:3 NAME s
-12:4 .
-12:5 NAME length
-12:12 ==
-12:15 NUMBER 0
-12:16 NL
+12:1 pub
+12:5 type
+12:10 UNAME Char
+12:16 =
+12:18 UNAME String
+12:25 {
+12:27 it
+12:29 .
+12:30 NAME length
+12:37 ==
+12:40 NUMBER 1
+12:42 }
+12:43 NL
 14:1 pub
 14:5 fn
-14:8 NAME isBlank
+14:8 NAME isEmpty
 14:15 (
 14:16 NAME s
 14:17 :
@@ -75,14 +71,13 @@
 14:33 =
 15:3 NAME s
 15:4 .
-15:5 NAME matches
-15:12 (
-15:13 STRING "\s*"
-15:18 )
-15:19 NL
+15:5 NAME length
+15:12 ==
+15:15 NUMBER 0
+15:16 NL
 17:1 pub
 17:5 fn
-17:8 NAME isAscii
+17:8 NAME isBlank
 17:15 (
 17:16 NAME s
 17:17 :
@@ -95,84 +90,102 @@
 18:4 .
 18:5 NAME matches
 18:12 (
-18:13 STRING "[\x00-\x7F]*"
-18:27 )
-18:28 NL
+18:13 STRING "\s*"
+18:18 )
+18:19 NL
 20:1 pub
 20:5 fn
-20:8 NAME isDigits
-20:16 (
-20:17 NAME s
-20:18 :
-20:20 UNAME String
-20:26 )
-20:27 :
-20:29 UNAME Bool
-20:34 =
+20:8 NAME isAscii
+20:15 (
+20:16 NAME s
+20:17 :
+20:19 UNAME String
+20:25 )
+20:26 :
+20:28 UNAME Bool
+20:33 =
 21:3 NAME s
 21:4 .
 21:5 NAME matches
 21:12 (
-21:13 STRING "[0-9]+"
-21:21 )
-21:22 NL
+21:13 STRING "[\x00-\x7F]*"
+21:27 )
+21:28 NL
 23:1 pub
 23:5 fn
-23:8 NAME isAlphaNum
-23:18 (
-23:19 NAME s
-23:20 :
-23:22 UNAME String
-23:28 )
-23:29 :
-23:31 UNAME Bool
-23:36 =
+23:8 NAME isDigits
+23:16 (
+23:17 NAME s
+23:18 :
+23:20 UNAME String
+23:26 )
+23:27 :
+23:29 UNAME Bool
+23:34 =
 24:3 NAME s
 24:4 .
 24:5 NAME matches
 24:12 (
-24:13 STRING "[A-Za-z0-9]+"
-24:27 )
-24:28 NL
+24:13 STRING "[0-9]+"
+24:21 )
+24:22 NL
 26:1 pub
 26:5 fn
-26:8 NAME isOneLine
-26:17 (
-26:18 NAME s
-26:19 :
-26:21 UNAME String
-26:27 )
-26:28 :
-26:30 UNAME Bool
-26:35 =
-27:3 !
-27:4 NAME s
-27:5 .
-27:6 NAME matches
-27:13 (
-27:14 STRING ".*[\n\r\x85\u2028\u2029].*"
-27:42 )
-27:43 NL
-29:1 fn
-29:4 NAME edgeSpace
-29:13 (
-29:14 NAME s
-29:15 :
-29:17 UNAME String
-29:23 )
-29:24 :
-29:26 UNAME Bool
-29:31 =
-30:3 NAME s
-30:4 .
-30:5 NAME matches
-30:12 (
-30:13 STRING "\s.*"
-30:19 )
-30:21 ||
-30:24 NAME s
-30:25 .
-30:26 NAME matches
-30:33 (
-30:34 STRING ".*\s"
-30:40 )
+26:8 NAME isAlphaNum
+26:18 (
+26:19 NAME s
+26:20 :
+26:22 UNAME String
+26:28 )
+26:29 :
+26:31 UNAME Bool
+26:36 =
+27:3 NAME s
+27:4 .
+27:5 NAME matches
+27:12 (
+27:13 STRING "[A-Za-z0-9]+"
+27:27 )
+27:28 NL
+29:1 pub
+29:5 fn
+29:8 NAME isOneLine
+29:17 (
+29:18 NAME s
+29:19 :
+29:21 UNAME String
+29:27 )
+29:28 :
+29:30 UNAME Bool
+29:35 =
+30:3 !
+30:4 NAME s
+30:5 .
+30:6 NAME matches
+30:13 (
+30:14 STRING ".*[\n\r\x85\u2028\u2029].*"
+30:42 )
+30:43 NL
+32:1 fn
+32:4 NAME edgeSpace
+32:13 (
+32:14 NAME s
+32:15 :
+32:17 UNAME String
+32:23 )
+32:24 :
+32:26 UNAME Bool
+32:31 =
+33:3 NAME s
+33:4 .
+33:5 NAME matches
+33:12 (
+33:13 STRING "\s.*"
+33:19 )
+33:21 ||
+33:24 NAME s
+33:25 .
+33:26 NAME matches
+33:33 (
+33:34 STRING ".*\s"
+33:40 )

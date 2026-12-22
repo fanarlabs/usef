@@ -23,8 +23,12 @@ fn solver() -> Option<Solver> {
 
 /// Every question's subject and verdict, as `subject: verdict`.
 fn verdicts(src: &str) -> Option<Vec<String>> {
+    verdicts_with(src, None)
+}
+
+fn verdicts_with(src: &str, config: Option<&str>) -> Option<Vec<String>> {
     let solver = solver()?;
-    let (project, diags) = Project::from_sources(&[("m.vow", src)], None);
+    let (project, diags) = Project::from_sources(&[("m.vow", src)], config);
     assert!(
         diags.is_empty(),
         "{:?}",
@@ -295,7 +299,10 @@ fn std_text_lemmas_decide_consistency() {
     ] {
         let vs = text_verdicts(then);
         assert!(
-            vs.iter().all(|v| matches!(v, Verdict::Example)),
+            // Std's two plain lemmas are proven; the contract has an example
+            vs.iter()
+                .all(|v| matches!(v, Verdict::Example | Verdict::Proven))
+                && vs.contains(&Verdict::Example),
             "{then}: {vs:?}"
         );
     }
@@ -386,4 +393,46 @@ lemma addWrong(a: Int, b: Int) = a + b > a
     assert!(has(&v, "lemma addCommutes false: proven"), "{v:?}");
     assert!(has(&v, "lemma totalsSmall false: example"), "{v:?}");
     assert!(has(&v, "lemma addWrong false: example"), "{v:?}");
+}
+
+const TRUST_TEXT: &str = "trust = [\"Std/Text\"]";
+
+#[test]
+fn std_lemmas_are_proven() {
+    // Std's plain lemmas are assumed in every other query, so each must
+    // be proven here, from the trusted facts and the plain lemmas before it
+    let Some(v) = verdicts_with(
+        "module M
+use Std/Text
+lemma folds(s: String) = Text.fold(Text.fold(s)) == Text.fold(s)",
+        Some(TRUST_TEXT),
+    ) else {
+        return;
+    };
+    let std: Vec<&String> = v.iter().filter(|x| !x.starts_with("lemma folds")).collect();
+    assert!(!std.is_empty(), "{v:?}");
+    for x in &std {
+        assert!(x.ends_with(": proven"), "{v:?}");
+    }
+    assert!(has(&v, "lemma foldTwice false: proven"), "{v:?}");
+    assert!(has(&v, "lemma upperTwice false: proven"), "{v:?}");
+    // and a user's lemma can lean on them
+    assert!(has(&v, "lemma folds false: proven"), "{v:?}");
+}
+
+#[test]
+fn induction_proves_only_what_holds() {
+    let Some(v) = verdicts_with(
+        "module M
+use Std/Text
+// true for every string: by induction from foldJoins and foldCharTwice
+lemma twice(s: String) = Text.fold(Text.fold(\"a\" + s)) == Text.fold(\"a\" + s)
+// false: \"A\" folds to \"a\"
+lemma keeps(s: String) = Text.fold(s) == s",
+        Some(TRUST_TEXT),
+    ) else {
+        return;
+    };
+    assert!(has(&v, "lemma twice false: proven"), "{v:?}");
+    assert!(!has(&v, "lemma keeps false: proven"), "{v:?}");
 }

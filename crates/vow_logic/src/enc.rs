@@ -194,6 +194,10 @@ pub struct Enc<'a> {
     empties: Vec<(Sx, Sx)>,
     /// Trusted lemmas, stated when the script is written (`lemmas.rs`).
     lemma_facts: Vec<lemmas::LemmaFact>,
+    /// The lemma being proven, if any: Std's plain lemmas before it (each
+    /// proven in turn, see `tests::std_lemmas_are_proven`) are assumed,
+    /// and it and the ones after it are not.
+    pub proving: Option<DefId>,
     /// Trusted lemmas that can't be stated exactly.
     loose_lemmas: Vec<lemmas::LooseLemma>,
     /// Terms a caller adds to the script after [`Enc::script`] (the
@@ -240,6 +244,7 @@ impl<'a> Enc<'a> {
             ground_counts: Vec::new(),
             empties: Vec::new(),
             lemma_facts: Vec::new(),
+            proving: None,
             loose_lemmas: Vec::new(),
             extra_terms: Vec::new(),
         }
@@ -950,7 +955,13 @@ impl<'a> Enc<'a> {
     fn trusted_lemmas(&mut self, m: ModuleId) {
         for (i, d) in self.p.module(m).defs.iter().enumerate() {
             let DefKind::Lemma(l) = &d.kind else { continue };
-            if d.trust.is_none() {
+            // Std's plain lemmas are proven, each from the ones before it
+            let proven = d.trust.is_none()
+                && self.p.module(m).is_std
+                && self
+                    .proving
+                    .is_none_or(|x| x.module != m || (i as u32) < x.index);
+            if d.trust.is_none() && !proven {
                 continue;
             }
             // what a lemma left out would have said only matters when the
@@ -1011,7 +1022,8 @@ impl<'a> Enc<'a> {
                 continue;
             }
             let fact = implies(and(guards), body);
-            let mut label = self.label(def, format!("trusted lemma `{}`", d.name));
+            let what = if proven { "proven" } else { "trusted" };
+            let mut label = self.label(def, format!("{what} lemma `{}`", d.name));
             label.counts = std::mem::take(&mut self.counting);
             if fact != tru() {
                 self.lemma_facts.push(lemmas::LemmaFact {

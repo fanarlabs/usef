@@ -8,6 +8,9 @@ pub type Sep   = String { it.length > 0 }
 // text already in Unicode Normalization Form C
 pub type Nfc   = String { normalize(it) == it }
 
+// one code point
+pub type Char  = String { it.length == 1 }
+
 pub fn isEmpty(s: String): Bool =
   s.length == 0
 

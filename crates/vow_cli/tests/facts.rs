@@ -50,7 +50,7 @@ fn a_wrong_fact_fails_the_build_and_names_the_input() {
         "{out}"
     );
     assert!(
-        out.contains("1 tested on every case, 19 tested on samples, 1 failed, 0 trusted"),
+        out.contains("3 tested on every case, 19 tested on samples, 1 failed, 0 trusted"),
         "{out}"
     );
 }
@@ -62,7 +62,14 @@ fn facts_that_cant_run_stay_trusted_and_say_why() {
     }
     let (ok, out) = facts("shop");
     assert!(ok, "{out}");
-    assert!(out.contains("tested: Text.foldTwice (samples: "), "{out}");
+    assert!(out.contains("tested: Text.foldJoins (samples: "), "{out}");
+    // one character: every one the door lets in
+    assert!(
+        out.contains("tested: Text.foldCharTwice (every case: 194,559 inputs)"),
+        "{out}"
+    );
+    // proven, so not a fact to test
+    assert!(!out.contains("Text.foldTwice"), "{out}");
     assert!(
         out.contains("tested: Money.roundMonotone (samples: "),
         "{out}"

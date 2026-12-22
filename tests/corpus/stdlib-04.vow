@@ -20,14 +20,24 @@ trust "ASCII without capitals is kept"
 lemma lowerAsciiKeeps(a: Ascii) =
   !a.matches(".*[A-Z].*") => lower(a) == a
 
-// upper has the mirror facts:
-// upperTwice, upperAscii, upperAsciiKeeps
+// upper has the mirror facts of lower for ASCII:
+// upperAscii, upperAsciiKeeps
+// and the mirror facts of fold, below:
+// upperJoins, upperCharTwice, upperTwice (proven)
 
 // Unicode full case folding, no locale
 trust "opaque: Std's version-pinned Unicode case-folding tables"
 pub fn fold(s: String): String
 
-trust "folding is idempotent"
+trust "folding goes character by character and never looks at the neighbours"
+lemma foldJoins(a: String, b: String) =
+  fold(a + b) == fold(a) + fold(b)
+
+trust "folding a folded character changes nothing"
+lemma foldCharTwice(c: Char) =
+  fold(fold(c)) == fold(c)
+
+// no trust line: proven from the two facts above
 lemma foldTwice(s: String) =
   fold(fold(s)) == fold(s)
 
