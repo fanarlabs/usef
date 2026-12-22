@@ -51,3 +51,28 @@ fn text_questions_get_real_examples() {
         "{text}"
     );
 }
+
+/// Shop's questions, with Money amounts and `Label` text: each is answered,
+/// most by an example with one entry per collection, asked first.
+#[test]
+fn every_shop_question_is_answered() {
+    if !ready() {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/shop");
+    let out = Command::new(env!("CARGO_BIN_EXE_vow"))
+        .arg("consistency")
+        .arg(root)
+        .output()
+        .expect("vow runs");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("12 question(s): 12 ok, 0 problem(s), 0 unknown"),
+        "{text}"
+    );
+}
