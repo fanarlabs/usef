@@ -248,13 +248,14 @@ impl Enc<'_> {
     fn list_of(c: &Coll) -> Option<Sx> {
         fn find(x: &Sx, i: &Sx) -> Option<Sx> {
             let Sx::L(xs) = x else { return None };
-            if xs.len() == 3 && xs[0] == a("<") && xs[1] == *i {
-                if let Sx::L(l) = &xs[2]
-                    && l.len() == 2
-                    && l[0] == a("seq.len")
-                {
-                    return Some(l[1].clone());
-                }
+            if xs.len() == 3
+                && xs[0] == a("<")
+                && xs[1] == *i
+                && let Sx::L(l) = &xs[2]
+                && l.len() == 2
+                && l[0] == a("seq.len")
+            {
+                return Some(l[1].clone());
             }
             xs.iter().find_map(|y| find(y, i))
         }
