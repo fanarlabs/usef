@@ -12,3 +12,10 @@ export interface Api {
   /** reads state */
   user(): Promise<UserId | null>;
 }
+
+/** The provider, with every answer checked against this contract (its trust lines hold, or the request stops). */
+export function checked(api: Api): Api {
+  return {
+    async user() { return $.provided($.optional(parseUserId), $.wire.optional(wireUserId), await api.user(), "Session.user", "the auth layer sets it per request"); },
+  };
+}

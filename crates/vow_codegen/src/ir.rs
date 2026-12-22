@@ -49,6 +49,10 @@ pub struct Fact {
     pub params: Vec<(Field, Domain)>,
     /// The lemma's body, a Bool. `None` when it can't run, with why.
     pub body: Result<Expr, String>,
+    /// It calls its own external module's functions, so it runs against
+    /// a provider: the package's own before publishing, or a project's
+    /// own setup.
+    pub provider: bool,
 }
 
 /// The inputs a fact's parameter can take, as far as a build can list
@@ -216,6 +220,8 @@ pub struct Function {
     /// `None` for a function without a body, which the target's runtime
     /// provides (Std) or the module's provider does.
     pub body: Option<Expr>,
+    /// The reason on its `trust` line, if it has one.
+    pub trust: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -273,6 +279,9 @@ pub struct Operation {
     /// The modules it reaches (its own included, when it touches its
     /// state), by path. Std modules never appear: they are pure.
     pub needs: Vec<String>,
+    /// In an external module, the trust line its answers rest on: its own,
+    /// or that of the state it reads.
+    pub trust: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

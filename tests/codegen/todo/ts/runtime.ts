@@ -673,6 +673,43 @@ export function stored<T>(parse: Parser<T>, write: Wire<T>, v: T, at: string): T
   return r.value;
 }
 
+/** An external module's answer, checked against its contract: a value its
+ * contract rules out means a trust line broke, and the request stops. */
+export function provided<T>(parse: Parser<T>, write: Wire<T>, v: T, at: string, trust: string): T {
+  let raw: unknown;
+  try {
+    raw = write(v);
+  } catch (e) {
+    throw new Defect(`${at} answered with a value its contract rules out (${String(e)}); trusted: ${trust}`);
+  }
+  const r = parse(raw, at);
+  if (!r.ok) throw new Defect(`${at} answered with a value its contract rules out: ${r.error.at} must be ${r.error.expected}; trusted: ${trust}`);
+  return v;
+}
+
+/** An external action's result, checked: its value against the contract,
+ * and its error one the contract lists. */
+export function providedResult<T, E>(
+  check: readonly [Parser<T>, Wire<T>] | null,
+  errors: readonly string[],
+  r: Result<T, E>,
+  at: string,
+  trust: string,
+): Result<T, E> {
+  if (typeof r !== "object" || r === null || typeof (r as { ok?: unknown }).ok !== "boolean") {
+    throw new Defect(`${at} answered with something that isn't a result; trusted: ${trust}`);
+  }
+  if (r.ok) {
+    if (check !== null) provided(check[0], check[1], r.value, at, trust);
+    return r;
+  }
+  const tag = (r.error as { _tag?: unknown } | null)?._tag;
+  if (typeof tag !== "string" || !errors.includes(tag)) {
+    throw new Defect(`${at} answered with an error its contract doesn't list (${String(tag)}); trusted: ${trust}`);
+  }
+  return r;
+}
+
 /** A cell a storage module gave back as null, for a field that is never null. */
 export function present<T>(v: T | null, at: string): T {
   if (v === null) throw new Defect(`${at} read from storage is missing`);

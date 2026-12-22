@@ -22,20 +22,21 @@ export interface Api {
 }
 
 export function api(deps: ApiDeps): Api {
+  const ctx: ApiDeps["ctx"] = { Postgres: Postgres.checked(deps.ctx.Postgres), Session: Session.checked(deps.ctx.Session) };
   return {
     async "Shop.place"(raw) {
       const input = $.record({ lines: Shop.parseCart, tags: $.set(Shop.parseLabel) })(raw, "input");
       if (!input.ok) return input;
-      return deps.impl.Shop.place(deps.ctx, input.value.lines, input.value.tags);
+      return deps.impl.Shop.place(ctx, input.value.lines, input.value.tags);
     },
     async "Shop.cancel"(raw) {
       const input = $.record({ id: $.id, reason: Shop.parseLabel })(raw, "input");
       if (!input.ok) return input;
-      return deps.impl.Shop.cancel(deps.ctx, input.value.id, input.value.reason);
+      return deps.impl.Shop.cancel(ctx, input.value.id, input.value.reason);
     },
     async "Shop.open"(raw) {
       void raw;
-      return $.ok(await deps.impl.Shop.open(deps.ctx));
+      return $.ok(await deps.impl.Shop.open(ctx));
     },
   };
 }
