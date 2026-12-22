@@ -463,6 +463,8 @@ impl Verifier<'_> {
         // the contract's locals, `needs` and `on`, at that step; a call
         // local is what the code's own call gave
         let mut call_locals: Vec<(String, DefId, usize)> = Vec::new();
+        // a call that failed on this path: its error is the action's
+        let mut callee_failed: Option<(String, Sx, Ty, Span)> = None;
         for l in &act.locals {
             let Some(c) = l.calls else {
                 let v = run.e.ex_as(&l.expr, &l.ty, &env);
@@ -484,6 +486,10 @@ impl Verifier<'_> {
             }
             let v = match made.first() {
                 Some(&i) => {
+                    if let Some((x, t)) = &run.calls[i].failed {
+                        callee_failed =
+                            Some((callee.clone(), x.clone(), t.clone(), run.calls[i].span));
+                    }
                     // with the contract's arguments, as they are at this step
                     if let hir::ExprKind::Call { args, .. } = &l.expr.kind
                         && let DefKind::Action(ca) = &p.def(c).kind
@@ -501,7 +507,13 @@ impl Verifier<'_> {
                             and(same),
                         );
                     }
-                    run.calls[i].result.clone()
+                    if run.calls[i].failed.is_some() {
+                        // it gave no result: nothing the contract says
+                        // about one applies on this path
+                        run.e.fresh_value(&l.name, &l.ty)
+                    } else {
+                        run.calls[i].result.clone()
+                    }
                 }
                 None => run.e.fresh_value(&l.name, &l.ty),
             };
@@ -616,7 +628,21 @@ impl Verifier<'_> {
                 };
                 // the first line that fires is this error
                 let mut alts = Vec::new();
-                for (i, (some, x, fty, _)) in fires.iter().enumerate() {
+                if let Some((callee, cx, cty, at)) = &callee_failed {
+                    let line = line_of(self.source, *at);
+                    let same = if run.e.base(cty) == run.e.base(&ety) {
+                        eq(eterm.clone(), cx.clone())
+                    } else {
+                        a("false")
+                    };
+                    run.goal(
+                        format!("`{callee}` failed at line {line}, so the action fails with that same error"),
+                        same,
+                    );
+                }
+                let fires_own: &[(Sx, Sx, Ty, Span)] =
+                    if callee_failed.is_some() { &[] } else { &fires };
+                for (i, (some, x, fty, _)) in fires_own.iter().enumerate() {
                     let inner = fty.non_null().clone();
                     if run.e.base(&inner) != run.e.base(&ety) {
                         continue;
@@ -628,10 +654,12 @@ impl Verifier<'_> {
                     alts.push(and(c));
                 }
                 let ename = type_name(p, &ety);
-                run.goal(
-                    format!("`{ename}` is the error of the first `fails` line that fires"),
-                    or(alts),
-                );
+                if callee_failed.is_none() {
+                    run.goal(
+                        format!("`{ename}` is the error of the first `fails` line that fires"),
+                        or(alts),
+                    );
+                }
                 for s in &states {
                     let now = run.stores[s].clone();
                     let before = run.e.state(*s, StateView::Before);
@@ -646,6 +674,13 @@ impl Verifier<'_> {
                     "the path succeeding at line {}",
                     line_of(self.source, ret_span)
                 );
+                if let Some((callee, _, _, at)) = &callee_failed {
+                    let line = line_of(self.source, *at);
+                    run.goal(
+                        format!("`{callee}` failed at line {line}, so the action fails with its error instead of succeeding"),
+                        a("false"),
+                    );
+                }
                 for (some, _, _, span) in &fires {
                     let text = self.contract_text(*span);
                     run.goal(
@@ -1111,6 +1146,8 @@ struct Called {
     def: DefId,
     args: Vec<Sx>,
     result: Sx,
+    /// The error it failed with, on a path where it fails.
+    failed: Option<(Sx, Ty)>,
     span: Span,
     /// Made inside `while (true)`, so trying again makes it again.
     in_loop: bool,
@@ -1626,6 +1663,11 @@ impl<'a> Run<'_, 'a> {
                 "ok" => V::T(a("true"), Ty::Bool),
                 "value" => *inner,
                 _ => self.fail(span, format!("a result has no `{name}`")),
+            },
+            V::Err(inner) => match name {
+                "ok" => V::T(a("false"), Ty::Bool),
+                "error" => *inner,
+                _ => self.fail(span, format!("a failed result has no `{name}`")),
             },
             V::Outcome(t) => match name {
                 "ok" => V::T(a("true"), Ty::Bool),
@@ -2556,12 +2598,6 @@ impl<'a> Run<'_, 'a> {
         if self.each.is_some() {
             return self.fail(span, format!("`{callee}` is called once, not in a `for`"));
         }
-        if ca.fails.as_ref().is_some_and(|f| !f.is_empty()) {
-            return self.fail(
-                span,
-                format!("calling `{callee}`, which can fail, is checked in a later version"),
-            );
-        }
         if ca.params.len() != args.len() {
             return self.fail(
                 span,
@@ -2588,6 +2624,52 @@ impl<'a> Run<'_, 'a> {
             self.v.assumed.borrow_mut().insert(format!("{callee}: {t}"));
         }
         self.new_step(span);
+        // A callee that can fail: one path where it gives its result, and
+        // one for each of its errors. When it fails is its own contract's
+        // business; the caller is checked for any error of that kind.
+        let mut failed = None;
+        if !ca.errors.is_empty() {
+            let i = self.taken.len();
+            let passes = self.decisions.get(i).copied().unwrap_or(true);
+            self.taken.push(passes);
+            if !passes {
+                // which error: the last one needs no choice
+                for (n, &err) in ca.errors.iter().enumerate() {
+                    let this = n + 1 == ca.errors.len() || {
+                        let j = self.taken.len();
+                        let this = self.decisions.get(j).copied().unwrap_or(true);
+                        self.taken.push(this);
+                        this
+                    };
+                    if this {
+                        failed = Some(err);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(err) = failed {
+            let ty = Ty::Named {
+                def: err,
+                args: Vec::new(),
+            };
+            let x = self
+                .e
+                .fresh_value(&format!("{}.failed", p.def(def).name), &ty);
+            let env = self.env.clone();
+            let inv = self.e.inv(&ty, x.clone(), &env);
+            self.e.assume(None, inv);
+            self.calls.push(Called {
+                def,
+                args: xs,
+                result: a("true"),
+                failed: Some((x.clone(), ty.clone())),
+                span,
+                in_loop: self.loop_mark.is_some(),
+            });
+            self.show(span, format!("`{callee}` fails with"), Some(x.clone()));
+            return V::Err(Box::new(V::T(x, ty)));
+        }
         let (rty, x) = match &ca.result {
             Some(r) => {
                 let x = self
@@ -2604,6 +2686,7 @@ impl<'a> Run<'_, 'a> {
             def,
             args: xs,
             result: x.clone(),
+            failed: None,
             span,
             in_loop: self.loop_mark.is_some(),
         });

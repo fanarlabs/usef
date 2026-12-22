@@ -96,6 +96,13 @@ A contract calls another module's action through a call local, `outcome : Paymen
 - It calls it exactly when every `fails` line that doesn't use the result passes: a path that returns such an error after calling, or one that succeeds or fails on the result without calling, is a counterexample.
 - A field of one variant, such as `outcome.reason`, is read only where the value is that variant.
 
+A called action that can fail passes its error through: the caller fails with that same error and changes nothing, and its `errors` line lists it (the checker asks for that). The verifier takes one path where the call gives its result and one for each error the callee lists, with any error of that kind; when the callee fails is its own contract's business.
+
+- Where the call failed, the code returns that very error: another error, one built anew, or a success is a counterexample.
+- The contract is still checked at one step, the last storage call. So a path that returns the callee's error looks once more after the call (the booking example reads its row again), or a request that got in between gives a counterexample.
+
+The booking example (`tests/projects/booking`) holds a seat through `Seats.hold`, which fails with `NoSuchSeat` or `SeatTaken`, then saves the booking. `book` is proven for every state.
+
 The tips example (`tests/projects/tips`) charges through Payments with the tip's id as the idempotency key, then saves the tip in a loop that retries only the save. `give` is proven for every state.
 
 When a counterexample leans only on `.scale` (decimals with more places than encoded exactly), it is asked again with every number kept to 12 places; a model there is real, so the counterexample is reported.
@@ -147,7 +154,7 @@ None of these is proven, so the report lists each one an action relies on under 
 - A replay builds its big state from copies of one value, so a counterexample that needs many different entries at once is not found; the answer then stays a bounded proof, named as such. Replays go up to 300 entries.
 - Without a bound, sums and sorts over lists are stated (see `vow_logic/ENCODING.md`), but sums over sets and maps, sorting a filtered list and counting a set built by `map` aren't yet; a path that needs them falls back to the bounded pass.
 - A read's result is compared with its definition when both are a collection found by key (like a map's values, filtered), or a single value. An ordered result (`.sortedBy`) is reported as unreadable, never as proven. An opaque read (no body) is reported "not verified".
-- Helper functions and a second transaction after a commit are not read yet. A call to another module's action that can fail (has `fails` lines) is not read yet, and the callee's `then` isn't used: its result is known only by its type.
+- Helper functions and a second transaction after a commit are not read yet. A called action's `then` and `fails` conditions aren't used: its result is known only by its type, and it may fail with any error it lists.
 - A planted bug in an action like shop's `place` or the library's `borrow` is never proven, but the solver usually can't build the example in time either (many storage steps, each with its own state), so the answer is "unknown" and not a counterexample with a trace.
 - When the check without a bound runs out of time, a replay is still tried at the sizes the code's own numbers name (a limit of 100 gives a replay on 100 entries), so a counterexample such as the 101st todo let in by a missing scan is still found and confirmed.
 - Number overflow is not modelled.

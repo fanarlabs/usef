@@ -1,0 +1,29 @@
+external module Seats
+
+pub type SeatId = Id
+
+pub type Hold {
+  token : Id
+}
+
+pub error NoSuchSeat { seat: SeatId }
+pub error SeatTaken  { seat: SeatId }
+
+trust "the venue's seating plan"
+state seats : Set<SeatId>
+
+trust "the venue records which key holds each seat"
+state held : Map<SeatId, Id>
+
+trust "the venue holds a seat for one key at a time, and a failed hold changes nothing"
+pub action hold(seat: SeatId, key: Id)
+  -> hold: Hold
+  errors NoSuchSeat | SeatTaken
+{
+  fails {
+    NoSuchSeat(seat) when seat !in before.seats
+    SeatTaken(seat)  when seat in before.held && before.held[seat] != key
+  }
+  changes { held[seat] }
+  then { after.held[seat] == key }
+}

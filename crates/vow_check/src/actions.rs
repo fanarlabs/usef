@@ -62,6 +62,7 @@ impl<'p> Checker<'p> {
         let mut vars = params.clone();
         let mut locals: Vec<hir::Local> = Vec::new();
         let mut call_locals: HashSet<String> = HashSet::new();
+        let mut call_errors: Vec<(DefId, Span)> = Vec::new();
         for item in &body.items {
             let BodyItem::Local {
                 name,
@@ -96,8 +97,13 @@ impl<'p> Checker<'p> {
                 Some(t) => self.expect(&mut cx, expr, t, &format!("the local `{}`", name.text)),
                 None => self.expr(&mut cx, expr, None),
             };
-            if calls.is_some() {
+            if let Some(c) = calls {
                 call_locals.insert(name.text.clone());
+                // a callee's error passes through: it is one of this
+                // action's own
+                if let DefKind::Action(ca) = &self.program.def(c).kind {
+                    call_errors.extend(ca.errors.iter().map(|e| (*e, expr.span)));
+                }
             }
             let ty = declared.unwrap_or_else(|| x.ty.clone());
             let ty = if ty == Ty::Null { Ty::Error } else { ty };
@@ -115,7 +121,7 @@ impl<'p> Checker<'p> {
         let mut fails = None;
         let mut changes = None;
         let mut then = None;
-        let mut fail_errors: Vec<(DefId, Span)> = Vec::new();
+        let mut fail_errors: Vec<(DefId, Span)> = call_errors;
         for item in &body.items {
             match item {
                 BodyItem::Local { .. } => {}

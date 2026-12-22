@@ -149,3 +149,19 @@ fn every_tips_question_is_answered() {
         "{text}"
     );
 }
+
+/// Booking calls `Seats.hold`, which can fail: each question is asked
+/// where the call gave its result, and each is answered with a real example.
+#[test]
+fn every_booking_question_is_answered() {
+    if !ready() {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/booking");
+    let (ok, text) = consistency_of(&root);
+    assert!(ok, "{text}");
+    assert!(
+        text.contains("10 question(s): 10 ok, 0 problem(s), 0 unknown"),
+        "{text}"
+    );
+}

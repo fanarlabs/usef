@@ -423,6 +423,18 @@ fn call_locals() {
     let msgs = messages(&[("p.vow", other), ("q.vow", caller)], None);
     assert_eq!(msgs.len(), 1, "{msgs:?}");
     assert!(msgs[0].starts_with("C0406"), "{msgs:?}");
+    // a callee's errors pass through, so the caller lists them
+    let fallible = "module P\n\npub error Broke {}\n\npub action charge(n: Int) -> ok: Bool errors Broke {\n  fails { Broke() when n > 9 }\n  then { ok == true }\n}\n";
+    let caller = "module Q\n\nuse P\n\npub action buy(n: Int) {\n  paid : Bool = P.charge(n)\n}\n";
+    let msgs = messages(&[("p.vow", fallible), ("q.vow", caller)], None);
+    assert!(
+        msgs.iter()
+            .any(|m| m.starts_with("C0401") && m.contains("Broke")),
+        "{msgs:?}"
+    );
+    let caller = "module Q\n\nuse P\n\npub action buy(n: Int) errors P.Broke {\n  paid : Bool = P.charge(n)\n}\n";
+    let msgs = messages(&[("p.vow", fallible), ("q.vow", caller)], None);
+    assert!(msgs.is_empty(), "{msgs:?}");
     let caller = "module Q\n\nuse P\n\npub action buy(n: Int) {\n  needs { P.charge(n) }\n}\n";
     let msgs = messages(&[("p.vow", other), ("q.vow", caller)], None);
     assert!(msgs.iter().any(|m| m.starts_with("C0405")), "{msgs:?}");
