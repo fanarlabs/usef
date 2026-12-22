@@ -207,6 +207,11 @@ pub struct Enc<'a> {
     scopes: Vec<(Sx, Sx)>,
     count_fns: Vec<CountFn>,
     count_keys: HashMap<String, usize>,
+    /// List sum functions made, by sort and term shape.
+    sum_keys: HashMap<String, Sx>,
+    /// Lists sorted without a bound, by source and key, so that one sort
+    /// written twice is one list.
+    sorted_keys: HashMap<String, Sx>,
     known_stores: Vec<KnownStore>,
     /// Replaying on states of this size (see `new_pinned`).
     pub pinned: Option<usize>,
@@ -263,6 +268,8 @@ impl<'a> Enc<'a> {
             scopes: Vec::new(),
             count_fns: Vec::new(),
             count_keys: HashMap::new(),
+            sum_keys: HashMap::new(),
+            sorted_keys: HashMap::new(),
             known_stores: Vec::new(),
             pinned: None,
             ground_counts: Vec::new(),
@@ -2351,7 +2358,15 @@ impl<'a> Enc<'a> {
             }
             Builtin::Size => {
                 let r = receiver.expect("a receiver");
-                if matches!(self.base(recv_ty.non_null()), Ty::List(_)) && !self.is_derived(r) {
+                let seq_term = !self.is_derived(r)
+                    || matches!(
+                        &r.kind,
+                        ExprKind::Builtin {
+                            op: Builtin::SortedBy | Builtin::Take | Builtin::TakeLast,
+                            ..
+                        }
+                    );
+                if matches!(self.base(recv_ty.non_null()), Ty::List(_)) && seq_term {
                     return app("seq.len", vec![scalar(self)]);
                 }
                 let c = self.coll(r, env);
@@ -2410,13 +2425,29 @@ impl<'a> Enc<'a> {
             Builtin::Sum => {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
-                if c.binder.is_some() {
-                    self.end(&c);
-                    return self.unknown(ty, "a sum without a bound");
-                }
                 let real = matches!(self.base(ty), Ty::Decimal);
                 let zero = if real { a("0.0") } else { int(0) };
                 let elem_ty = self.elem_ty(&recv_ty);
+                if c.binder.is_some() {
+                    let it = c.items[0].clone();
+                    let (v, vty) = match args.first() {
+                        Some(l) => {
+                            let lty = match &l.kind {
+                                ExprKind::Lambda { body, .. } => self.ty_of(body, env),
+                                _ => Ty::Error,
+                            };
+                            (self.apply(l, &it, &recv_ty, env), lty)
+                        }
+                        None => (it.elem.clone(), elem_ty.clone()),
+                    };
+                    let v = self.unwrap_opt(&vty, v);
+                    let v = if real && matches!(self.base(vty.non_null()), Ty::Int) {
+                        app("to_real", vec![v])
+                    } else {
+                        v
+                    };
+                    return self.sum_list(&c, ite(it.guard.clone(), v, zero.clone()), zero, ty);
+                }
                 let mut terms = Vec::new();
                 for it in &c.items {
                     let (v, vty) = match args.first() {
@@ -2443,8 +2474,9 @@ impl<'a> Enc<'a> {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
                 if c.binder.is_some() {
-                    self.end(&c);
-                    return self.unknown(ty, "`.find` without a bound");
+                    let it = c.items[0].clone();
+                    let p = self.apply(&args[0], &it, &recv_ty, env);
+                    return self.find_list(&c, p, ty);
                 }
                 let mut out = self.none(ty);
                 for it in c.items.iter().rev() {
@@ -2458,11 +2490,11 @@ impl<'a> Enc<'a> {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
                 if c.binder.is_some() {
-                    self.end(&c);
                     if c.is_set {
+                        self.end(&c);
                         return tru();
                     }
-                    return self.unknown(ty, "`.isDistinct` without a bound");
+                    return self.distinct_list(&c, ty);
                 }
                 if c.is_set {
                     return tru();
@@ -2515,8 +2547,7 @@ impl<'a> Enc<'a> {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
                 if c.binder.is_some() {
-                    self.end(&c);
-                    return self.unknown(ty, "`.sortedBy` without a bound");
+                    return self.sorted_list(c, &args[0], &recv_ty, ty, env);
                 }
                 self.sorted(c, &args[0], &recv_ty, ty, env)
             }

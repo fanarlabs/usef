@@ -530,3 +530,48 @@ lemma foldDiffers(a: Tag, b: Tag) = a == b || Text.fold(a) != Text.fold(b)";
     };
     assert!(v.iter().all(|(_, real)| !real), "{v:?}");
 }
+
+#[test]
+fn list_sums_sorts_and_finds_at_any_size() {
+    let Some(v) = verdicts_with(
+        "module M
+use Std/Money
+pub type Line {
+  qty   : Int { it >= 1 }
+  price : Money.Amount
+}
+// true for lists of every length
+lemma emptySum(xs: List<Int>) = xs.size == 0 => xs.sum() == 0
+lemma oneSum(x: Int) = List.of(x).sum() == x
+lemma twoSum(x: Int, y: Int) = List.of(x, y).sum() == x + y
+lemma lineTotal(a: Line) = List.of(a).sum { it.price * it.qty } == a.price * a.qty
+lemma sortKeepsSize(xs: List<Line>) = xs.sortedBy { it.qty }.size == xs.size
+lemma smallestFirst(xs: List<Line>) =
+  xs.sortedBy { it.qty }.take(1).sum { it.qty } <= xs.sortedBy { it.qty }.takeLast(1).sum { it.qty }
+lemma findMeets(xs: List<Line>) = xs.any { it.qty > 5 } => xs.find { it.qty > 5 } != null
+lemma distinctPair(a: Int, b: Int) = a != b => List.of(a, b).isDistinct()
+// false
+lemma sumPositive(xs: List<Int>) = xs.sum() > 0
+lemma findNone(xs: List<Line>) = xs.find { it.qty > 5 } == null
+lemma alwaysDistinct(xs: List<Int>) = xs.isDistinct()
+",
+        Some("trust = [\"Std/Money\"]"),
+    ) else {
+        return;
+    };
+    for l in [
+        "emptySum",
+        "oneSum",
+        "twoSum",
+        "lineTotal",
+        "sortKeepsSize",
+        "smallestFirst",
+        "findMeets",
+        "distinctPair",
+    ] {
+        assert!(has(&v, &format!("lemma {l} false: proven")), "{l}: {v:?}");
+    }
+    for l in ["sumPositive", "findNone", "alwaysDistinct"] {
+        assert!(!has(&v, &format!("lemma {l} false: proven")), "{l}: {v:?}");
+    }
+}

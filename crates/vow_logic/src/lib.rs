@@ -170,6 +170,15 @@ impl Query {
     /// the checks), and last with the checks in full.
     pub fn solve(&self, solver: &vow_solver::Solver) -> Result<Verdict, vow_solver::NotFound> {
         if let Some(proof) = &self.proof_script
+            && let Some(dir) = std::env::var_os("VOW_DEBUG_PROOF")
+        {
+            let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
+            let _ = std::fs::write(
+                std::path::Path::new(&dir).join(format!("proof-{n}.smt2")),
+                proof,
+            );
+        }
+        if let Some(proof) = &self.proof_script
             && matches!(solver.check(proof)?, vow_solver::Answer::Unsat { .. })
         {
             return Ok(Verdict::Proven);
