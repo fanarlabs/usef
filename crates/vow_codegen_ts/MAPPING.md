@@ -44,6 +44,10 @@
 
 Parsers check, they never convert: text with U+0000 or a lone surrogate is rejected; an `Nfc` value that is not normalised is rejected, not normalised. Maps arrive as lists of `[key, value]` pairs, sets as lists without repeats, variants as `{ "_tag": "Name", ...fields }`, `Decimal` as a string, and a `bigint` as a JSON number or, beyond 2^53, a string of digits. `Invalid` says where (`input.lines[2].qty`) and what was expected (the fact's source text).
 
+## Trusted facts
+
+A module whose trusted lemmas can run exports `facts: ReadonlyArray<$.Fact>`, one entry per fact: its name and reason, each parameter's domain (`bool`, `tags`, `range`, `char`, `int`, `text`, `decimal`, `list`), the door's parser for each parameter, and `check`, the lemma's body as a function. `$.runFact` runs one on every case or on samples and returns the first input it fails at. `vow facts` generates a small `facts-main.ts` that runs them all.
+
 ## Known limits
 
 - Maps keyed by records: the native `ReadonlyMap.get` uses identity; the runtime's `get` and `has` fall back to value equality.

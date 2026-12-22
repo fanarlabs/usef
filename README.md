@@ -45,6 +45,12 @@ Z3 must be installed (`brew install z3`, or `pip install z3-solver`); set `VOW_Z
 
 Actions return `{ ok: true, value } | { ok: false, error }` and never throw. What an action reaches (other modules, its own state) arrives in a plain `ctx` argument; everything async is a Promise. `crates/vow_codegen_ts/MAPPING.md` has the full mapping.
 
+### Tested facts
+
+`vow facts <folder>` runs every trusted fact (a `trust` line on a `lemma`) that the build can run, with no new syntax: the compiler works out how from the parameter types. When every parameter can be listed (`Bool`, variants without fields, an `Int` with both bounds written, one character) and there are at most 2,000,000 combinations, it runs every case. Otherwise it runs samples, the same ones every time: every single character the door lets in, a list of known troublemakers (`ß`, `İ`, final sigma, combining accents and more), then 100,000 mixed strings from a fixed seed, with the first few of each parameter tried in every combination. Inputs the door would reject are skipped, since no request can hold them. Each fact is reported as `tested (every case: N inputs)`, `tested (samples: N inputs)` or `FAILED at "ẞ" (U+1E9E)`, and a failure fails the run. Facts that can't run stay `trusted` and the report says why: a fact about the outside world (it reads state or calls a function without a body outside Std), one with type parameters, or one over a type it can't make inputs for yet. It needs Node 22.7 or later. `tests/projects/facts/` plants a wrong fact to show a failure.
+
+    cargo run -p vow_cli -- facts tests/projects/shop
+
 ### Verification
 
 `vow verify <folder> <impl.ts>...` proves that each action's implementation keeps its contract: it fails with the first `fails` line that fires (and changes nothing), it writes only what `changes` allows, and on success every `then` line, every invariant and every rule holds. Each answer is one of four:
@@ -62,7 +68,7 @@ All five todo actions are proven for every state, including `TooMany`, which nee
 
     cargo test --workspace
 
-The logic core's and the verifier's tests run Z3 and are skipped when it isn't installed (CI sets `VOW_REQUIRE_Z3=1` so they can't be skipped there).
+The logic core's and the verifier's tests run Z3 and are skipped when it isn't installed (CI sets `VOW_REQUIRE_Z3=1` so they can't be skipped there). The `vow facts` tests need Node 22.7 or later and are skipped without it (CI sets `VOW_REQUIRE_NODE=1`).
 
 `tests/corpus/` holds every example from the spec and the standard library doc (all must parse). `tests/edge/` holds edge cases (see `tests/reference/README.md` for which must be rejected). `tests/reference/` holds the frozen v0.3 grammar and the Python reference parser. For each `.vow` file, the `.tokens` file is the reference token stream and the `.tree` file is the reference syntax tree (or `REJECT`). The Rust lexer and parser must reproduce both exactly. To regenerate them (Python 3, `pip install lark`):
 
@@ -86,6 +92,7 @@ The logic core's and the verifier's tests run Z3 and are skipped when it isn't i
     cargo run -p vow_cli -- consistency tests/projects/todo
     cargo run -p vow_cli -- smt tests/projects/todo Todos.add
     cargo run -p vow_cli -- gen ts tests/projects/todo out/
+    cargo run -p vow_cli -- facts tests/projects/shop
     cargo run -p vow_cli -- verify tests/projects/todo tests/codegen/todo/impl/todos.ts
     cargo run -p vow_cli -- check tests/corpus/*.vow
     cargo run -p vow_cli -- parse tests/corpus/spec-13.vow

@@ -18,11 +18,16 @@ jobs:
           python-version: "3.12"
       # the logic core's tests ask Z3; the wheel puts a `z3` on the PATH
       - run: pip install z3-solver && z3 --version
+      # `vow facts` runs the generated TypeScript with node
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
         env:
           VOW_REQUIRE_Z3: "1"
+          VOW_REQUIRE_NODE: "1"
 
   reference:
     # The golden .tokens files must match what the reference parser says.

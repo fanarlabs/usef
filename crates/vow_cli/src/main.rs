@@ -13,6 +13,8 @@ const USAGE: &str = "usage:
   vow consistency <folder>    ask Z3 whether the contracts can all hold
       [--bound N]             the most entries in each collection (default 3)
   vow gen ts <folder> <out>   generate TypeScript into the out folder
+  vow facts <folder>          run each trusted fact on every case or on
+                              samples (needs node 22.7 or later)
   vow verify <folder> <impl.ts>...
                               prove an implementation keeps the contracts
       [--bound N]             the most entries per collection when a path
@@ -41,6 +43,7 @@ fn main() -> ExitCode {
             }
         },
         [cmd, target, path, out] if cmd == "gen" && target == "ts" => gen_ts(path, out),
+        [cmd, path] if cmd == "facts" => facts(path),
         [cmd, path, rest @ ..] if cmd == "verify" && !rest.is_empty() => verify(path, rest),
         [cmd, path, name] if cmd == "smt" => smt(path, name, "relaxed"),
         [cmd, path, name, mode] if cmd == "smt" => smt(path, name, mode),
@@ -418,6 +421,133 @@ fn gen_ts(path: &str, out: &str) -> ExitCode {
     }
     eprintln!("wrote {} file(s) to {out}", files.len());
     ExitCode::SUCCESS
+}
+
+/// Run every trusted fact the build can run, and list the ones it can't.
+fn facts(path: &str) -> ExitCode {
+    let Some((project, checked)) = load_checked(path) else {
+        return ExitCode::FAILURE;
+    };
+    let source = |file: vow_span::FileId, span: vow_span::Span| {
+        project.files.get(file).slice(span).to_string()
+    };
+    let (pkg, diags) = vow_codegen::lower(&checked.program, &source);
+    if !diags.is_empty() {
+        let opts = RenderOptions { color: color() };
+        for d in &diags {
+            eprint!("{}", render_in(d, &project.files, opts));
+        }
+        return ExitCode::FAILURE;
+    }
+    let mut files = match vow_codegen_ts::generate(&pkg) {
+        Ok(f) => f,
+        Err(errors) => {
+            for e in errors {
+                eprintln!("error: {e}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    let main = vow_codegen_ts::facts_main(&pkg);
+    let mut runs: Vec<(String, String, String, String)> = Vec::new();
+    if let Some(main) = main {
+        files.push(main);
+        let dir = std::env::temp_dir().join(format!("vow-facts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for f in &files {
+            let dest = dir.join(&f.path);
+            // node runs the .ts files themselves, so imports name them
+            let text = f.text.replace(".js\";", ".ts\";");
+            let wrote = dest
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&dest, text));
+            if let Err(e) = wrote {
+                eprintln!("error: cannot write {}: {e}", dest.display());
+                return ExitCode::from(2);
+            }
+        }
+        let out = std::process::Command::new("node")
+            .args(["--experimental-transform-types", "--no-warnings"])
+            .arg(dir.join("facts-main.ts"))
+            .output();
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = match out {
+            Ok(o) if o.status.success() => o,
+            Ok(o) => {
+                eprintln!(
+                    "error: running the facts failed:\n{}",
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                return ExitCode::from(2);
+            }
+            Err(e) => {
+                eprintln!("error: cannot run node (22.7 or later is needed): {e}");
+                return ExitCode::from(2);
+            }
+        };
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut p = line.splitn(4, '\t').map(str::to_string);
+            let (Some(name), Some(mode), Some(ran), failed) =
+                (p.next(), p.next(), p.next(), p.next())
+            else {
+                continue;
+            };
+            runs.push((name, mode, ran, failed.unwrap_or_default()));
+        }
+    }
+    let (mut every, mut sampled, mut failed, mut trusted) = (0, 0, 0, 0);
+    for m in &pkg.modules {
+        for f in &m.facts {
+            let name = format!("{}.{}", m.name, f.name);
+            match &f.body {
+                Err(why) => {
+                    trusted += 1;
+                    println!("trusted: {name}: \"{}\" (not run: {why})", f.reason);
+                }
+                Ok(_) => match runs.iter().find(|r| r.0 == name) {
+                    Some((_, _, _, at)) if !at.is_empty() => {
+                        failed += 1;
+                        println!("FAILED: {name} at {at}");
+                    }
+                    Some((_, mode, ran, _)) => {
+                        let ran = thousands(ran);
+                        if mode == "every" {
+                            every += 1;
+                            println!("tested: {name} (every case: {ran} inputs)");
+                        } else {
+                            sampled += 1;
+                            println!("tested: {name} (samples: {ran} inputs)");
+                        }
+                    }
+                    None => {
+                        failed += 1;
+                        println!("FAILED: {name} did not run");
+                    }
+                },
+            }
+        }
+    }
+    println!(
+        "\n{every} tested on every case, {sampled} tested on samples, {failed} failed, {trusted} trusted"
+    );
+    if failed > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// `1234567` → `1,234,567`.
+fn thousands(n: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in n.chars().enumerate() {
+        if i > 0 && (n.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Prove each implementation file against the project's contracts.

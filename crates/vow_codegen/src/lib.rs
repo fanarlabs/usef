@@ -8,6 +8,7 @@
 //! systems. What is not: the bodies of actions, which the AI writes and
 //! the verifier checks.
 
+mod facts;
 pub mod ir;
 mod lower;
 
