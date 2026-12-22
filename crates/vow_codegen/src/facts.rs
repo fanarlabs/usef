@@ -10,6 +10,7 @@ use crate::lower::{Lower, fact_bounds_of};
 impl Lower<'_> {
     pub(crate) fn fact(&mut self, m: ModuleId, d: &hir::Def, l: &hir::LemmaDef) -> Fact {
         let mut unsampled = None;
+        let mut provider = false;
         let params: Vec<(Field, Domain)> = l
             .params
             .iter()
@@ -31,7 +32,7 @@ impl Lower<'_> {
             Err("it has type parameters".to_string())
         } else if let Some(p) = unsampled {
             Err(format!("this version can't make inputs for `{p}`"))
-        } else if let Some(why) = self.cant_run(&l.body, &mut BTreeSet::new()) {
+        } else if let Some(why) = self.cant_run(m, &l.body, &mut BTreeSet::new(), &mut provider) {
             Err(why)
         } else {
             // a part this version can't generate leaves the fact trusted,
@@ -50,12 +51,21 @@ impl Lower<'_> {
             reason: d.trust.clone().unwrap_or_default(),
             params,
             body,
+            provider,
         }
     }
 
     /// Why an expression can't run in a build, if it can't: it reads
-    /// state, or calls a function nothing here implements.
-    fn cant_run(&self, e: &hir::Expr, seen: &mut BTreeSet<DefId>) -> Option<String> {
+    /// state, or calls a function nothing here implements. A function
+    /// without a body of `m` itself, an external module, is its provider's:
+    /// that sets `provider`, and the fact runs against one.
+    fn cant_run(
+        &self,
+        m: ModuleId,
+        e: &hir::Expr,
+        seen: &mut BTreeSet<DefId>,
+        provider: &mut bool,
+    ) -> Option<String> {
         let mut why = None;
         walk(e, &mut |x| {
             if why.is_some() {
@@ -75,6 +85,12 @@ impl Lower<'_> {
                     match &f.body {
                         // the runtime implements Std's
                         None if self.p.module(def.module).is_std => {}
+                        // the provider implements its own module's
+                        None if def.module == m
+                            && self.p.module(m).kind == hir::ModuleKind::External =>
+                        {
+                            *provider = true;
+                        }
                         None => {
                             why = Some(format!(
                                 "`{}` has no implementation the build can run",
@@ -83,7 +99,7 @@ impl Lower<'_> {
                         }
                         Some(b) => {
                             if seen.insert(*def) {
-                                why = self.cant_run(b, seen);
+                                why = self.cant_run(m, b, seen, provider);
                             }
                         }
                     }

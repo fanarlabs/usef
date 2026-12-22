@@ -88,7 +88,7 @@ pub fn facts_main(pkg: &Package) -> Option<File> {
     );
     let mut names = Vec::new();
     for (i, m) in pkg.modules.iter().enumerate() {
-        if m.facts.iter().any(|f| f.body.is_ok()) {
+        if m.facts.iter().any(|f| f.body.is_ok() && !f.provider) {
             let _ = writeln!(
                 out,
                 "import {{ facts as f{i} }} from {};",
@@ -447,6 +447,9 @@ fn primitive(t: &Type) -> bool {
 struct Scope {
     it: Option<String>,
     vars: HashMap<String, String>,
+    /// Inside a fact that runs against a provider: the name it goes by,
+    /// for calls to the module's functions without a body.
+    provider: Option<String>,
 }
 
 impl Scope {
@@ -454,6 +457,7 @@ impl Scope {
         Scope {
             it: None,
             vars: HashMap::new(),
+            provider: None,
         }
     }
 }
@@ -562,16 +566,40 @@ impl<'a> Emit<'a> {
     /// The module's trusted lemmas that can run, for `vow facts`.
     fn facts(&mut self) {
         let m = self.m;
-        let runnable: Vec<&Fact> = m.facts.iter().filter(|f| f.body.is_ok()).collect();
-        if runnable.is_empty() {
-            return;
+        let plain: Vec<&Fact> = m
+            .facts
+            .iter()
+            .filter(|f| f.body.is_ok() && !f.provider)
+            .collect();
+        let against: Vec<&Fact> = m
+            .facts
+            .iter()
+            .filter(|f| f.body.is_ok() && f.provider)
+            .collect();
+        if !plain.is_empty() {
+            self.out.push('\n');
+            self.line("/** The module's trusted facts that a build can run (`vow facts`). */");
+            self.line("export const facts: ReadonlyArray<$.Fact> = [");
+            self.fact_list(&plain, None);
+            self.line("];");
         }
-        self.out.push('\n');
-        self.line("/** The module's trusted facts that a build can run (`vow facts`). */");
-        self.line("export const facts: ReadonlyArray<$.Fact> = [");
-        for f in runnable {
+        if !against.is_empty() {
+            self.out.push('\n');
+            self.line("/**\n * The trusted facts about what a provider of this module does, to run\n * against one: the package runs them before publishing, and a project can\n * run them against its own setup.\n */");
+            self.line("export function providerFacts(api: Api): ReadonlyArray<$.Fact> {");
+            self.line("  return [");
+            self.fact_list(&against, Some("api"));
+            self.line("  ];");
+            self.line("}");
+        }
+    }
+
+    fn fact_list(&mut self, facts: &[&Fact], provider: Option<&str>) {
+        let m = self.m;
+        for f in facts {
             let Ok(body) = &f.body else { continue };
             let mut sc = Scope::new();
+            sc.provider = provider.map(str::to_string);
             let mut params = Vec::new();
             let mut domains = Vec::new();
             let mut reads = Vec::new();
@@ -592,7 +620,6 @@ impl<'a> Emit<'a> {
                 params.join(", "),
             );
         }
-        self.line("];");
     }
 
     /// `function todosStore(db)`: a store block as conversions between the
@@ -1293,7 +1320,7 @@ impl<'a> Emit<'a> {
             let _ = writeln!(self.out, "  /** {doc} */\n  {sig};");
         }
         if m.kind != ModuleKind::Std {
-            for f in provided {
+            for f in &provided {
                 let g = Self::generics(&f.type_params);
                 let params: Vec<String> = f
                     .params
@@ -1309,6 +1336,138 @@ impl<'a> Emit<'a> {
                 );
             }
         }
+        self.line("}");
+        if m.kind == ModuleKind::External {
+            self.checked_provider(&provided);
+        }
+    }
+
+    /// Whether a value of `t` holds a type only its provider can look
+    /// inside, which no check can read.
+    fn holds_opaque(&self, t: &Type, seen: &mut Vec<Path>) -> bool {
+        match t {
+            Type::List(x) | Type::Set(x) | Type::Optional(x) => self.holds_opaque(x, seen),
+            Type::Map(k, v) => self.holds_opaque(k, seen) || self.holds_opaque(v, seen),
+            Type::Record(fs) => fs.iter().any(|f| self.holds_opaque(&f.ty, seen)),
+            Type::InPlace { base, .. } => self.holds_opaque(base, seen),
+            Type::Named { path, args } => {
+                if args.iter().any(|a| self.holds_opaque(a, seen)) {
+                    return true;
+                }
+                if seen.contains(path) {
+                    return false;
+                }
+                seen.push(path.clone());
+                let Some(d) = self.g.types.get(path) else {
+                    return false;
+                };
+                match &d.body {
+                    TypeBody::Opaque => true,
+                    TypeBody::Alias(b) | TypeBody::Refined { base: b, .. } => {
+                        self.holds_opaque(b, seen)
+                    }
+                    TypeBody::Record { fields, .. } => {
+                        fields.iter().any(|f| self.holds_opaque(&f.ty, seen))
+                    }
+                    TypeBody::Union(vs) => vs
+                        .iter()
+                        .flat_map(|v| v.fields.iter().flatten())
+                        .any(|f| self.holds_opaque(&f.ty, seen)),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an answer of type `t` can be checked here.
+    fn checkable(&self, t: &Type) -> bool {
+        !has_param(t) && !self.holds_opaque(t, &mut Vec::new())
+    }
+
+    /// `checked(api)`: the provider with each answer checked against this
+    /// contract, in every build. An answer the contract rules out is a
+    /// broken trust line: it throws a `$.Defect` that names it.
+    fn checked_provider(&mut self, provided: &[&Function]) {
+        let m = self.m;
+        let mname = m.name.clone();
+        self.out.push('\n');
+        self.line("/** The provider, with every answer checked against this contract (its trust lines hold, or the request stops). */");
+        self.line("export function checked(api: Api): Api {");
+        self.line("  return {");
+        for o in &m.operations {
+            let at = lit(&format!("{mname}.{}", o.name));
+            let why = lit(o
+                .trust
+                .as_deref()
+                .unwrap_or("the provider keeps its contract"));
+            let names: Vec<String> = o.params.iter().map(|p| ident(&p.name)).collect();
+            let call = format!("await api.{}({})", ident(&o.name), names.join(", "));
+            let body = match (&o.kind, &o.result) {
+                (OperationKind::Query, Some(t)) if self.checkable(t) => {
+                    format!(
+                        "$.provided({}, {}, {call}, {at}, {why})",
+                        self.parser(t),
+                        self.encoder(t)
+                    )
+                }
+                (OperationKind::Query, _) => call,
+                (_, result) => {
+                    let check = match result {
+                        Some(t) if self.checkable(t) => {
+                            format!("[{}, {}]", self.parser(t), self.encoder(t))
+                        }
+                        _ => "null".to_string(),
+                    };
+                    let tags: Vec<String> = o
+                        .errors
+                        .iter()
+                        .map(|e| {
+                            let module = self
+                                .g
+                                .modules
+                                .get(e.module.as_str())
+                                .map_or("", |x| x.name.as_str());
+                            lit(&format!("{module}.{}", e.name))
+                        })
+                        .collect();
+                    format!(
+                        "$.providedResult({check}, [{}], {call}, {at}, {why})",
+                        tags.join(", ")
+                    )
+                }
+            };
+            let _ = writeln!(
+                self.out,
+                "    async {}({}) {{ return {body}; }},",
+                ident(&o.name),
+                names.join(", ")
+            );
+        }
+        for f in provided {
+            let names: Vec<String> = f.params.iter().map(|p| ident(&p.name)).collect();
+            let call = format!("api.{}({})", ident(&f.name), names.join(", "));
+            let body = if !self.checkable(&f.ret) || !f.type_params.is_empty() {
+                call
+            } else {
+                let at = lit(&format!("{mname}.{}", f.name));
+                let why = lit(f
+                    .trust
+                    .as_deref()
+                    .unwrap_or("the provider keeps its contract"));
+                format!(
+                    "$.provided({}, {}, {call}, {at}, {why})",
+                    self.parser(&f.ret),
+                    self.encoder(&f.ret)
+                )
+            };
+            let _ = writeln!(
+                self.out,
+                "    {}({}) {{ return {body}; }},",
+                ident(&f.name),
+                names.join(", ")
+            );
+        }
+        self.line("  };");
         self.line("}");
     }
 
@@ -1428,6 +1587,7 @@ impl<'a> Emit<'a> {
                 let mut inner = Scope {
                     it: sc.it.clone(),
                     vars: sc.vars.clone(),
+                    provider: sc.provider.clone(),
                 };
                 let ps: Vec<String> = params
                     .iter()
@@ -1462,6 +1622,7 @@ impl<'a> Emit<'a> {
         let mut inner = Scope {
             it: sc.it.clone(),
             vars: sc.vars.clone(),
+            provider: sc.provider.clone(),
         };
         let types: Vec<Type> = match (params.len(), k) {
             (2, Some(k)) => vec![k, v],
@@ -1493,6 +1654,12 @@ impl<'a> Emit<'a> {
             BinOp::Eq | BinOp::Ne => {
                 let not = if op == BinOp::Ne { "!" } else { "" };
                 let null = matches!(lhs.kind, ExprKind::Null) || matches!(rhs.kind, ExprKind::Null);
+                // a side that may be null compares by value, null included
+                let maybe =
+                    matches!(lhs.ty, Type::Optional(_)) || matches!(rhs.ty, Type::Optional(_));
+                if maybe && !null {
+                    return format!("{not}$.equal({l}, {r})");
+                }
                 match (num(&lhs.ty), num(&rhs.ty)) {
                     (Some(a), Some(b)) if !null && (a == Num::Dec || b == Num::Dec) => {
                         format!("{not}$.D({l}).equals($.D({r}))")
@@ -1594,6 +1761,19 @@ impl<'a> Emit<'a> {
             .modules
             .get(path.module.as_str())
             .is_some_and(|m| m.kind == ModuleKind::Std);
+        let own = path.module == self.m.path;
+        if f.body.is_none()
+            && !std
+            && own
+            && let Some(api) = &sc.provider
+        {
+            let api = api.clone();
+            let mut xs = Vec::new();
+            for a in args {
+                xs.push(self.ex(a, sc));
+            }
+            return format!("{api}.{}({})", ident(&path.name), xs.join(", "));
+        }
         if f.body.is_none() && !std {
             self.errors.push(format!(
                 "{}.{} has no body and its provider isn't reachable here; only actions can use it",
@@ -2016,6 +2196,23 @@ fn system(g: &Index, s: &System) -> String {
         out,
         "\nexport function {fname}(deps: {name}Deps): {name} {{"
     );
+    // every external module's answers are checked against its contract
+    let mut ctx_init = Vec::new();
+    for n in &needed {
+        let Some(m) = g.modules.get(n.as_str()) else {
+            continue;
+        };
+        if m.kind == ModuleKind::External {
+            ctx_init.push(format!("{0}: {0}.checked(deps.ctx.{0})", m.name));
+        } else if m.states.iter().any(|s| s.store.is_none()) {
+            ctx_init.push(format!("{0}: deps.ctx.{0}", m.name));
+        }
+    }
+    let _ = writeln!(
+        out,
+        "  const ctx: {name}Deps[\"ctx\"] = {{ {} }};",
+        ctx_init.join(", ")
+    );
     out.push_str("  return {\n");
     for (p, o, exposed) in &entries {
         let module = g
@@ -2028,7 +2225,7 @@ fn system(g: &Index, s: &System) -> String {
             .iter()
             .map(|x| format!("input.value.{}", x.name))
             .collect();
-        let call_args = std::iter::once("deps.ctx".to_string())
+        let call_args = std::iter::once("ctx".to_string())
             .chain(args.iter().cloned())
             .collect::<Vec<_>>()
             .join(", ");
@@ -2040,7 +2237,7 @@ fn system(g: &Index, s: &System) -> String {
             let _ = writeln!(out, "    async {key}(raw) {{");
             if o.params.is_empty() {
                 let _ = writeln!(out, "      void raw;");
-                let call = wrap(format!("deps.impl.{module}.{}(deps.ctx)", ident(&p.name)));
+                let call = wrap(format!("deps.impl.{module}.{}(ctx)", ident(&p.name)));
                 let _ = writeln!(out, "      return {call};");
             } else {
                 let fields: Vec<String> = o
@@ -2063,7 +2260,7 @@ fn system(g: &Index, s: &System) -> String {
             out.push_str("    },\n");
         } else {
             let params: Vec<String> = o.params.iter().map(|x| ident(&x.name)).collect();
-            let call_args = std::iter::once("deps.ctx".to_string())
+            let call_args = std::iter::once("ctx".to_string())
                 .chain(params.iter().cloned())
                 .collect::<Vec<_>>()
                 .join(", ");

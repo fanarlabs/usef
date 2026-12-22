@@ -160,3 +160,67 @@ export interface Api {
   /** a function without a body */
   sortsBefore(a: Cell, b: Cell): boolean;
 }
+
+/** The provider, with every answer checked against this contract (its trust lines hold, or the request stops). */
+export function checked(api: Api): Api {
+  return {
+    async get(r) { return await api.get(r); },
+    async search(table, filter) { return await api.search(table, filter); },
+    async transaction(reads, scans, writes) { return $.providedResult([parseOutcome, wireOutcome], [], await api.transaction(reads, scans, writes), "Postgres.transaction", "SERIALIZABLE isolation: a transaction commits only if it could have run alone, and a commit is durable"); },
+    write(c, v) { return api.write(c, v); },
+    read(c, cell) { return api.read(c, cell); },
+    sortsBefore(a, b) { return $.provided($.bool, $.wire.bool, api.sortsBefore(a, b), "Postgres.sortsBefore", "how Postgres orders two cells of the same column type"); },
+  };
+}
+
+/**
+ * The trusted facts about what a provider of this module does, to run
+ * against one: the package runs them before publishing, and a project can
+ * run them against its own setup.
+ */
+export function providerFacts(api: Api): ReadonlyArray<$.Fact> {
+  return [
+  {
+    name: "Postgres.textKeeps",
+    reason: "text keeps every string exactly, in a UTF-8 database",
+    domains: [{ kind: "text" }, { kind: "text" }],
+    reads: [parseName, $.string],
+    check: ((n: Name, v: string): boolean => $.equal(api.read(text((n as Name)), api.write(text((n as Name)), v)), v)) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Postgres.idKeeps",
+    reason: "text keeps every Id exactly",
+    domains: [{ kind: "text" }, { kind: "text" }],
+    reads: [parseName, $.id],
+    check: ((n: Name, v: $.Id): boolean => $.equal(api.read(id((n as Name)), api.write(id((n as Name)), v)), v)) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Postgres.intKeeps",
+    reason: "bigint keeps every whole number in its range exactly",
+    domains: [{ kind: "text" }, { kind: "int" }],
+    reads: [parseName, parseBigInt],
+    check: ((n: Name, v: BigInt): boolean => $.equal(api.read(int((n as Name)), api.write(int((n as Name)), v)), v)) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Postgres.decimalKeeps",
+    reason: "numeric keeps every decimal exactly, scale included",
+    domains: [{ kind: "text" }, { kind: "decimal" }],
+    reads: [parseName, $.decimal],
+    check: ((n: Name, v: $.Decimal): boolean => $.equal(api.read(decimal((n as Name)), api.write(decimal((n as Name)), v)), v)) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Postgres.boolKeeps",
+    reason: "boolean keeps true and false",
+    domains: [{ kind: "text" }, { kind: "bool" }],
+    reads: [parseName, $.bool],
+    check: ((n: Name, v: boolean): boolean => $.equal(api.read(bool((n as Name)), api.write(bool((n as Name)), v)), v)) as (...args: never[]) => boolean,
+  },
+  {
+    name: "Postgres.textOrder",
+    reason: "text comparisons use COLLATE \\\"C\\\", which orders UTF-8 by code point",
+    domains: [{ kind: "text" }, { kind: "text" }, { kind: "text" }],
+    reads: [parseName, $.string, $.string],
+    check: ((n: Name, a: string, b: string): boolean => (($.cmpStr(a, b) < 0) === api.sortsBefore(api.write(text((n as Name)), a), api.write(text((n as Name)), b)))) as (...args: never[]) => boolean,
+  },
+  ];
+}

@@ -265,6 +265,7 @@ impl<'a> Lower<'a> {
                                 result: Some(self.ty(&f.ret)),
                                 errors: Vec::new(),
                                 needs,
+                                trust: d.trust.clone().or_else(|| self.state_trust(m)),
                             });
                         }
                         continue;
@@ -277,6 +278,7 @@ impl<'a> Lower<'a> {
                         params,
                         ret: self.ty(&f.ret),
                         body,
+                        trust: d.trust.clone(),
                     });
                 }
                 DefKind::Action(a) => {
@@ -299,6 +301,7 @@ impl<'a> Lower<'a> {
                         result: a.result.as_ref().map(|r| self.ty(&r.ty)),
                         errors: a.errors.iter().map(|e| self.path(*e)).collect(),
                         needs,
+                        trust: d.trust.clone().or_else(|| self.state_trust(m)),
                     });
                 }
                 DefKind::Lemma(l) if d.trust.is_some() => {
@@ -435,6 +438,23 @@ impl<'a> Lower<'a> {
     }
 
     /// The module has state without a store block (an external module's).
+    /// The trust lines on an external module's states, joined: what its
+    /// queries and actions answer from.
+    fn state_trust(&self, m: ModuleId) -> Option<String> {
+        if self.p.module(m).kind != hir::ModuleKind::External {
+            return None;
+        }
+        let reasons: Vec<String> = self
+            .p
+            .module(m)
+            .defs
+            .iter()
+            .filter(|d| matches!(d.kind, DefKind::State(_)))
+            .filter_map(|d| d.trust.clone())
+            .collect();
+        (!reasons.is_empty()).then(|| reasons.join("; "))
+    }
+
     fn unstored(&self, m: ModuleId) -> bool {
         let stored: HashSet<DefId> = self
             .p

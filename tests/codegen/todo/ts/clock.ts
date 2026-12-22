@@ -8,3 +8,10 @@ export interface Api {
   /** reads state */
   now(): Promise<$.Time>;
 }
+
+/** The provider, with every answer checked against this contract (its trust lines hold, or the request stops). */
+export function checked(api: Api): Api {
+  return {
+    async now() { return $.provided($.time, $.wire.time, await api.now(), "Clock.now", "the server clock is right to the millisecond and never goes backwards"); },
+  };
+}

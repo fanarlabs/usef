@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as $ from "./todo/ts/runtime.js";
 import * as Todos from "./todo/ts/todos.js";
+import * as Postgres from "./todo/ts/postgres.js";
 import { mobileApp } from "./todo/ts/mobile-app.js";
 import { impl } from "./todo/impl/todos.js";
 import { MemoryPostgres } from "./todo/impl/postgres-memory.js";
@@ -179,4 +180,63 @@ test("mine never mixes moments: a change between its reads makes it look again",
   assert.deepEqual(got, new Map([["a", true], ["b", false]]));
   // complete's commit, the read's check that failed, and the one that held
   assert.equal(db.transactions - before, 3);
+});
+
+// Trust lines are checked at the door's edge: every answer an external
+// module gives is checked against its contract, and one it rules out stops
+// the request with a defect that names the trust line.
+test("a provider answer the contract rules out stops the request", async () => {
+  const run = (ctx: Partial<{ Clock: object; Session: object }>) =>
+    mobileApp({
+      impl: { Todos: impl },
+      ctx: {
+        Clock: { now: async () => 1_700_000_000_000 as $.Time },
+        Session: { user: async () => "ana" as $.Id | null },
+        Postgres: new MemoryPostgres(),
+        ...ctx,
+      } as never,
+    })["Todos.add"]({ title: "buy milk" });
+  // a session id the Id type doesn't allow
+  await assert.rejects(run({ Session: { user: async () => "not an id!" } }), (e: Error) =>
+    e instanceof $.Defect && /Session\.user/.test(e.message) && /the auth layer sets current/.test(e.message));
+  // a time past the year 9999
+  await assert.rejects(run({ Clock: { now: async () => 9e15 } }), (e: Error) =>
+    e instanceof $.Defect && /Clock\.now/.test(e.message) && /never goes backwards/.test(e.message));
+  // an outcome the contract doesn't list
+  const db = new MemoryPostgres();
+  const odd = Object.assign(Object.create(Object.getPrototypeOf(db)), db, {
+    transaction: async () => ({ ok: true, value: { _tag: "Maybe" } }),
+  });
+  await assert.rejects(
+    mobileApp({
+      impl: { Todos: impl },
+      ctx: { Clock: { now: async () => 1_700_000_000_000 as $.Time }, Session: { user: async () => "ana" as $.Id }, Postgres: odd },
+    })["Todos.add"]({ title: "buy milk" }),
+    (e: Error) => e instanceof $.Defect && /Postgres\.transaction/.test(e.message) && /SERIALIZABLE/.test(e.message),
+  );
+});
+
+// A trust line about what a provider does becomes a test to run against
+// one: here the in-memory Postgres, as a project would run it against its
+// own database.
+test("the in-memory Postgres keeps every trusted fact about a provider", () => {
+  const facts = Postgres.providerFacts(new MemoryPostgres());
+  assert.ok(facts.length >= 6, `${facts.length}`);
+  for (const f of facts) {
+    const r = $.runFact(f);
+    assert.equal(r.failed, null, `${f.name} failed at ${r.failed}`);
+  }
+});
+
+test("a provider that breaks a trusted fact fails its test, naming the input", () => {
+  const db = new MemoryPostgres();
+  const lossy = Object.assign(Object.create(Object.getPrototypeOf(db)), db, {
+    // trims text, as a careless adapter might
+    read: (_c: unknown, cell: unknown) => {
+      const v = (cell as { v: unknown }).v;
+      return typeof v === "string" ? v.trim() : v;
+    },
+  });
+  const f = Postgres.providerFacts(lossy).find((x) => x.name === "Postgres.textKeeps")!;
+  assert.notEqual($.runFact(f).failed, null);
 });

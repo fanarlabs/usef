@@ -25,25 +25,26 @@ export interface MobileApp {
 }
 
 export function mobileApp(deps: MobileAppDeps): MobileApp {
+  const ctx: MobileAppDeps["ctx"] = { Clock: Clock.checked(deps.ctx.Clock), Postgres: Postgres.checked(deps.ctx.Postgres), Session: Session.checked(deps.ctx.Session) };
   return {
     async "Todos.add"(raw) {
       const input = $.record({ title: Todos.parseTitle })(raw, "input");
       if (!input.ok) return input;
-      return deps.impl.Todos.add(deps.ctx, input.value.title);
+      return deps.impl.Todos.add(ctx, input.value.title);
     },
     async "Todos.complete"(raw) {
       const input = $.record({ id: Todos.parseTodoId })(raw, "input");
       if (!input.ok) return input;
-      return deps.impl.Todos.complete(deps.ctx, input.value.id);
+      return deps.impl.Todos.complete(ctx, input.value.id);
     },
     async "Todos.remove"(raw) {
       const input = $.record({ id: Todos.parseTodoId })(raw, "input");
       if (!input.ok) return input;
-      return deps.impl.Todos.remove(deps.ctx, input.value.id);
+      return deps.impl.Todos.remove(ctx, input.value.id);
     },
     async "Todos.mine"(raw) {
       void raw;
-      return $.ok(await deps.impl.Todos.mine(deps.ctx));
+      return $.ok(await deps.impl.Todos.mine(ctx));
     },
   };
 }

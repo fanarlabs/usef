@@ -17,9 +17,10 @@ export interface Worker {
 }
 
 export function worker(deps: WorkerDeps): Worker {
+  const ctx: WorkerDeps["ctx"] = { Clock: Clock.checked(deps.ctx.Clock), Postgres: Postgres.checked(deps.ctx.Postgres) };
   return {
     "Todos.purge"(id) {
-      return deps.impl.Todos.purge(deps.ctx, id);
+      return deps.impl.Todos.purge(ctx, id);
     },
   };
 }

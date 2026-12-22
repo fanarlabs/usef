@@ -736,6 +736,13 @@ fn facts(path: &str) -> ExitCode {
                     trusted += 1;
                     println!("trusted: {name}: \"{}\" (not run: {why})", f.reason);
                 }
+                Ok(_) if f.provider => {
+                    trusted += 1;
+                    println!(
+                        "trusted: {name}: \"{}\" (a test to run against a provider: `{}.providerFacts(api)`)",
+                        f.reason, m.name
+                    );
+                }
                 Ok(_) => match runs.iter().find(|r| r.0 == name) {
                     Some((_, _, _, at)) if !at.is_empty() => {
                         failed += 1;

@@ -75,7 +75,7 @@ fn facts_that_cant_run_stay_trusted_and_say_why() {
         "{out}"
     );
     assert!(
-        out.contains("trusted: Postgres.textOrder: \"text comparisons use COLLATE \\\"C\\\", which orders UTF-8 by code point\" (not run: `Postgres.sortsBefore` has no implementation the build can run)"),
+        out.contains("trusted: Postgres.textOrder: \"text comparisons use COLLATE \\\"C\\\", which orders UTF-8 by code point\" (a test to run against a provider: `Postgres.providerFacts(api)`)"),
         "{out}"
     );
     assert!(out.contains(", 0 failed, "), "{out}");
