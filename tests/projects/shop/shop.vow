@@ -32,9 +32,11 @@ pub type Order {
   rule distinctSkus = lines.map { it.sku }.isDistinct()
 }
 
-pub error EmptyCart {}
-pub error UnknownSku { sku: Sku }
-pub error NotOpen    { id: Id }
+pub error NotSignedIn {}
+pub error EmptyCart   {}
+pub error UnknownSku  { sku: Sku }
+pub error NotOpen     { id: Id }
+pub error NotYours    { id: Id }
 
 state prices : Map<Sku, Money.Amount>
 
@@ -72,15 +74,19 @@ pub fn open(): List<Order> =
 
 pub action place(lines: List<Line>, tags: Set<Label>)
   -> order: Order
-  errors EmptyCart | UnknownSku
+  errors NotSignedIn | EmptyCart | UnknownSku
 {
+  user : Session.UserId? = Session.user()
+
   fails {
+    NotSignedIn() when user == null
     EmptyCart() when lines.size == 0
     UnknownSku(lines.find { it.sku !in before.prices }.sku) when lines.any { it.sku !in before.prices }
   }
   changes { orders[order.id] }
   then {
     order.id !in before.orders
+    order.owner == user
     order.lines == lines
     order.tags == tags
     order.status == Status.Open
@@ -89,9 +95,15 @@ pub action place(lines: List<Line>, tags: Set<Label>)
 }
 
 pub action cancel(id: Id, reason: Label)
-  errors NotOpen
+  errors NotSignedIn | NotOpen | NotYours
 {
-  fails { NotOpen(id) when !(before.orders[id]?.status is Status.Open) }
+  order : Order? = before.orders[id]
+
+  fails {
+    NotSignedIn() when Session.user() == null
+    NotOpen(id)   when !(order?.status is Status.Open)
+    NotYours(id)  when order.owner != Session.user()
+  }
   changes { orders[id].status }
   then { after.orders[id].status == Status.Cancelled(reason) }
 }

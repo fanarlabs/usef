@@ -1,0 +1,129 @@
+//! The shop implementation: `cancel` and the read `open` are proven, and
+//! each planted bug is caught. These run Z3, and are skipped when it isn't
+//! installed.
+
+use std::path::Path;
+use std::time::Duration;
+
+use vow_span::FileId;
+use vow_verify::{Options, Verdict};
+
+const IMPL: &str = include_str!("../../../tests/codegen/shop/impl/shop.ts");
+
+fn verify(code: &str) -> Option<Vec<(String, Verdict)>> {
+    let solver = vow_solver::Solver::z3(Duration::from_secs(20));
+    if let Err(e) = solver.version() {
+        assert!(std::env::var_os("VOW_REQUIRE_Z3").is_none(), "{e}");
+        return None;
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/shop");
+    let (project, diags) = vow_project::Project::load(&dir);
+    assert!(diags.iter().all(|d| !d.is_error()));
+    let checked = vow_check::check(&project);
+    assert!(checked.diagnostics.iter().all(|d| !d.is_error()));
+    let (imp, diags) = vow_verify_ts::parse(FileId(0), code);
+    assert!(diags.is_empty(), "{diags:?}");
+    let contract = |f: FileId, s: vow_span::Span| project.files.get(f).slice(s).to_string();
+    let (reports, diags) = vow_verify::verify(
+        &checked.program,
+        &imp.unwrap(),
+        code,
+        &contract,
+        &solver,
+        Options::default(),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    Some(reports.into_iter().map(|r| (r.name, r.verdict)).collect())
+}
+
+fn verdict<'a>(all: &'a [(String, Verdict)], name: &str) -> &'a Verdict {
+    &all.iter().find(|(n, _)| n == name).unwrap().1
+}
+
+fn plant(from: &str, to: &str) -> String {
+    assert_eq!(IMPL.matches(from).count(), 1, "{from}");
+    IMPL.replace(from, to)
+}
+
+/// A planted bug is never proven. Shop's text types (`Label` is `Nfc`)
+/// still keep the solver from building an example in time, so some of
+/// these answer unknown rather than with a counterexample; either way the
+/// run fails. When a counterexample comes, it names what breaks.
+fn breaks(code: &str, op: &str, what: &str) {
+    let Some(all) = verify(code) else { return };
+    match verdict(&all, op) {
+        Verdict::Counterexample { broken, .. } => {
+            assert!(broken.iter().any(|b| b.contains(what)), "{op}: {broken:?}");
+        }
+        Verdict::Unknown { .. } => {}
+        other => panic!("{op}: a planted bug must not pass, got {other:?}"),
+    }
+}
+
+fn proven_for_every_state(v: &Verdict) -> bool {
+    matches!(v, Verdict::Proven { bounded, unexamined, .. } if bounded.is_empty() && unexamined.is_empty())
+}
+
+#[test]
+fn cancel_and_open_are_proven_for_every_state() {
+    let Some(all) = verify(IMPL) else { return };
+    for op in ["Shop.cancel", "Shop.open"] {
+        let v = verdict(&all, op);
+        assert!(proven_for_every_state(v), "{op}: {v:?}");
+    }
+}
+
+#[test]
+fn cancelling_someone_elses_order_is_caught() {
+    let code = plant(
+        "      if (order.owner !== user) return $.err(Shop.NotYours(id));\n",
+        "",
+    );
+    breaks(&code, "Shop.cancel", "NotYours(id)");
+}
+
+#[test]
+fn cancelling_an_order_that_isnt_open_is_caught() {
+    let code = plant(
+        "      if (order.status._tag !== \"Open\") return $.err(Shop.NotOpen(id));\n",
+        "      if (order.status._tag === \"Cancelled\") return $.err(Shop.NotOpen(id));\n",
+    );
+    breaks(&code, "Shop.cancel", "NotOpen(id)");
+}
+
+#[test]
+fn the_wrong_status_breaks_then() {
+    let code = plant(
+        "status: { _tag: \"Cancelled\", reason }",
+        "status: { _tag: \"Paid\", at: 0 as $.Time }",
+    );
+    breaks(&code, "Shop.cancel", "Status.Cancelled(reason)");
+}
+
+#[test]
+fn a_read_of_the_wrong_status_is_caught() {
+    let code = plant(
+        "const open = s.where.status({ _tag: \"Open\" });",
+        "const open = s.where.status({ _tag: \"Cancelled\", reason: \"x\" as Shop.Label });",
+    );
+    breaks(&code, "Shop.open", "the values `open` says");
+}
+
+#[test]
+fn a_read_without_its_check_is_caught() {
+    let code = plant(
+        "      const t = await ctx.Postgres.transaction(rows, [{ table: s.place.name, filter: open, found }], new Map());\n      if (t.ok && t.value._tag === \"Committed\") return s.values(rows);",
+        "      return s.values(rows);",
+    );
+    breaks(&code, "Shop.open", "the values `open` says");
+}
+
+#[test]
+fn code_that_only_throws_is_never_a_pass() {
+    let Some(all) = verify(IMPL) else { return };
+    assert!(matches!(
+        verdict(&all, "Shop.place"),
+        Verdict::NotVerified { .. }
+    ));
+}

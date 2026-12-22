@@ -73,6 +73,13 @@ export function makeOrder(v: { readonly id: $.Id; readonly owner: Session.UserId
 export const parseOrder: $.Parser<Order> = $.refine($.record({ id: $.id, owner: Session.parseUserId, lines: $.list(parseLine), tags: $.set(parseLabel), status: parseStatus }), makeOrder);
 export const wireOrder: $.Wire<Order> = $.wire.record({ id: $.wire.id, owner: Session.wireUserId, lines: $.wire.list(wireLine), tags: $.wire.set(wireLabel), status: wireStatus });
 
+export interface NotSignedIn {
+  readonly _tag: "Shop.NotSignedIn";
+}
+export function NotSignedIn(): NotSignedIn {
+  return { _tag: "Shop.NotSignedIn" };
+}
+
 export interface EmptyCart {
   readonly _tag: "Shop.EmptyCart";
 }
@@ -94,6 +101,14 @@ export interface NotOpen {
 }
 export function NotOpen(id: $.Id): NotOpen {
   return { _tag: "Shop.NotOpen", id: id };
+}
+
+export interface NotYours {
+  readonly _tag: "Shop.NotYours";
+  readonly id: $.Id;
+}
+export function NotYours(id: $.Id): NotYours {
+  return { _tag: "Shop.NotYours", id: id };
 }
 
 export function total(o: Order): $.Decimal {
@@ -214,7 +229,7 @@ export interface Api {
   /** reads state */
   open(ctx: { readonly Postgres: Postgres.Api }): Promise<ReadonlyArray<Order>>;
   /** action */
-  place(ctx: { readonly Postgres: Postgres.Api }, lines: ReadonlyArray<Line>, tags: ReadonlySet<Label>): Promise<$.Result<Order, EmptyCart | UnknownSku>>;
+  place(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }, lines: ReadonlyArray<Line>, tags: ReadonlySet<Label>): Promise<$.Result<Order, NotSignedIn | EmptyCart | UnknownSku>>;
   /** action */
-  cancel(ctx: { readonly Postgres: Postgres.Api }, id: $.Id, reason: Label): Promise<$.Result<void, NotOpen>>;
+  cancel(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }, id: $.Id, reason: Label): Promise<$.Result<void, NotSignedIn | NotOpen | NotYours>>;
 }

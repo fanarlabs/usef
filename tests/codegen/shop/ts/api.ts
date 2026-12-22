@@ -3,19 +3,20 @@
 
 import * as $ from "./runtime.js";
 import * as Postgres from "./postgres.js";
+import * as Session from "./session.js";
 import * as Shop from "./shop.js";
 
 /** What Api needs: the implementations, and the modules they reach. */
 export interface ApiDeps {
   readonly impl: { readonly Shop: Shop.Api };
-  readonly ctx: { readonly Postgres: Postgres.Api };
+  readonly ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api };
 }
 
 export interface Api {
   /** Raw input: a JSON object of the parameters. */
-  "Shop.place"(raw: unknown): Promise<$.Result<Shop.Order, $.Invalid | Shop.EmptyCart | Shop.UnknownSku>>;
+  "Shop.place"(raw: unknown): Promise<$.Result<Shop.Order, $.Invalid | Shop.NotSignedIn | Shop.EmptyCart | Shop.UnknownSku>>;
   /** Raw input: a JSON object of the parameters. */
-  "Shop.cancel"(raw: unknown): Promise<$.Result<void, $.Invalid | Shop.NotOpen>>;
+  "Shop.cancel"(raw: unknown): Promise<$.Result<void, $.Invalid | Shop.NotSignedIn | Shop.NotOpen | Shop.NotYours>>;
   /** Raw input: a JSON object of the parameters. */
   "Shop.open"(raw: unknown): Promise<$.Result<ReadonlyArray<Shop.Order>, never>>;
 }

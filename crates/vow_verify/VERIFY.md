@@ -65,7 +65,9 @@ For each path: the parameters, with their types' facts; at each step, the states
 - Frame: every state equals its old value except at the places `changes` names. A field-level change (`todos[id].done`) allows only those fields of that one entry to differ.
 - Every `then` line holds, reading `old` values from the states before.
 - Every invariant and every module rule holds after. Rules that mention `eventually` are left to a later step.
-- Obligations inside the body: a cast `x as T` must meet `T`'s facts, a `!` unwrap must not be null, and a record literal must meet its type's facts and rules.
+- Obligations inside the body: a cast `x as T` must meet `T`'s facts, a `!` unwrap must not be null, and a record literal must meet its type's facts and rules. A record built by spreading a value of its own type (`{ ...order, status }`) checks only the fields it sets and the rules that read them: the fields it copies have their facts already.
+- After a commit, a stored state keeps its type when every key written has the key's type and every value written has the value's; a value is checked where the code built it.
+- Code whose every path stops with a defect is reported "not verified": it keeps every contract by doing nothing.
 
 Before a path is checked, the verifier asks whether it is reachable at all within the bound. A path that is not (for example `TooMany` when the limit is 100 and the bound is 3) is listed as "not reached with up to N entries", so nothing passes for an untested reason without it being visible.
 
@@ -79,6 +81,7 @@ A counterexample is reported only when the solver's model is exact for the encod
 - The store block's conversions: `todosStore(ctx.Postgres)` and its `place.name`, `ref`, `row`, `value`, `values`, `keyOf` and `where.<column>`; a transaction's result through `r.ok && r.value._tag === "Committed"`.
 - Result objects through the runtime: `$.ok(v)`, `$.err(e)`, error constructors such as `Todos.NotFound(...)`.
 - Record literals and spreads, field access, optional chaining, `??`, `!`, `as T`.
+- Variants of contract types: `{ _tag: "Cancelled", reason }` builds one, and `x._tag === "Open"` tests one.
 - `===`/`!==` on primitives, `== null` (after `if (x === null) return ..`, `x` is known to hold a value, as in TypeScript), `&&`, `||`, `!`, `+ - *`, comparisons on numbers.
 - Collection helpers over state entries: `$.count`, `$.any`, `$.all`, `.filter`, `.some`, `.every`, `.map`.
 
@@ -94,6 +97,7 @@ None of these is proven, so the report lists each one an action relies on under 
 
 ## Limits of this first slice
 
+- Counterexamples involving Std text types such as `Text.Nfc` (shop's `Label`) are often out of reach in time: the solver must find strings for which the trusted text lemmas hold. Such a bug is answered "unknown", never "proven".
 - A replay builds its big state from copies of one value, so a counterexample that needs many different entries at once is not found; the answer then stays a bounded proof, named as such. Replays go up to 300 entries.
 - Without a bound, sums, `.find`, `.sortedBy` and counting a set built by `map` aren't stated yet; a path that needs them falls back to the bounded pass.
 - A read's result is compared with its definition when both are a collection found by key (like a map's values, filtered), or a single value. An ordered result (`.sortedBy`) is reported as unreadable, never as proven. An opaque read (no body) is reported "not verified".
