@@ -683,6 +683,8 @@ fn frame(e: &mut Enc, p: &Program, id: DefId, a: &hir::ActionDef, states: &[DefI
         let before = e.state(s, StateView::Before);
         let mut whole = false;
         let mut loose = false;
+        // the new values at the changed keys, and the fields changed there
+        let mut changed: Option<Vec<(Sx, Option<Vec<String>>)>> = None;
         // entries changed whole, and entries changed field by field
         let mut keyed: Vec<(Sx, Option<Vec<String>>)> = Vec::new();
         for c in changes {
@@ -745,11 +747,48 @@ fn frame(e: &mut Enc, p: &Program, id: DefId, a: &hir::ActionDef, states: &[DefI
         } else if keyed.is_empty() {
             before.clone()
         } else {
-            keyed_after(e, &ty, &before, keyed, &format!("{name}.{sname}"), env)
+            let fields_of: Vec<Option<Vec<String>>> =
+                keyed.iter().map(|(_, f)| f.clone()).collect();
+            let (after, news) =
+                keyed_after(e, &ty, &before, keyed, &format!("{name}.{sname}"), env);
+            changed = Some(
+                news.into_iter()
+                    .zip(fields_of)
+                    .map(|((_, n), f)| (n, f))
+                    .collect(),
+            );
+            after
         };
         e.set_state(s, StateView::After, after.clone());
         if after != before {
-            let inv = e.inv(&ty, after, env);
+            // the before entries had their type; a changed entry needs it
+            // again only where it changed: its changed fields' types and
+            // its type's rules
+            let inv = match (&changed, e.base(&ty)) {
+                (Some(news), Ty::Map(_, vty)) => {
+                    let opt = Ty::Optional(vty.clone());
+                    let mut parts = Vec::new();
+                    for (new, fields) in news {
+                        match fields {
+                            None => parts.push(e.inv(&opt, new.clone(), env)),
+                            Some(fs) => {
+                                let has = e.is_some(&opt, new.clone());
+                                let v = e.val(&opt, new.clone());
+                                let mut inner = Vec::new();
+                                for f in fs {
+                                    if let Some((x, ft)) = e.select_field(&vty, v.clone(), f) {
+                                        inner.push(e.inv(&ft, x, env));
+                                    }
+                                }
+                                inner.push(e.record_rules(&vty, v));
+                                parts.push(implies(has, and(inner)));
+                            }
+                        }
+                    }
+                    and(parts)
+                }
+                _ => e.inv(&ty, after, env),
+            };
             let l = Label {
                 text: format!("the type of `{sname}` (after)"),
                 module: s.module,
@@ -772,9 +811,9 @@ fn keyed_after(
     keyed: Vec<(Sx, Option<Vec<String>>)>,
     hint: &str,
     env: &Env,
-) -> Sx {
+) -> (Sx, Vec<(Sx, Sx)>) {
     let Ty::Map(kty, vty) = e.base(ty) else {
-        return before.clone();
+        return (before.clone(), Vec::new());
     };
     let opt = Ty::Optional(vty.clone());
     let mut after = before.clone();
@@ -827,7 +866,7 @@ fn keyed_after(
     }
     let _ = (kty, env);
     e.register_entries(name.clone(), entries);
-    name
+    (name, new_vals)
 }
 
 impl Enc<'_> {

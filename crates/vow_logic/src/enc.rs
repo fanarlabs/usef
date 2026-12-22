@@ -816,7 +816,7 @@ impl<'a> Enc<'a> {
         self.select_field(ty, x, field).map(|(s, _)| s)
     }
 
-    fn select_field(&mut self, recv_ty: &Ty, recv: Sx, field: &str) -> Option<(Sx, Ty)> {
+    pub fn select_field(&mut self, recv_ty: &Ty, recv: Sx, field: &str) -> Option<(Sx, Ty)> {
         if let Some((ctor, fields)) = self.record_ctor(recv_ty) {
             let (_, t) = fields.iter().find(|(f, _)| f == field)?.clone();
             return Some((

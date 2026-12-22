@@ -110,3 +110,5 @@ The after map's entries are the before entries at their after values, plus each 
 "Can this `fails` line fire" holds the before part, `needs`, the earlier lines not firing, and this line firing. A line that can't fire is a warning.
 
 Migrations are not checked yet.
+
+After a field change (`changes { orders[id].status }`), only the changed fields of the changed entry and its type's rules are asserted again for the after state; every other part kept its type from before. That keeps the after state's facts as small as the change.

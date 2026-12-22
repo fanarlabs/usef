@@ -20,7 +20,7 @@ const USAGE: &str = "usage:
       [--bound N]             the most entries per collection when a path
                               can only be checked up to a size (default 3)
       [--bounded]             skip the proof for every size
-  vow smt <folder> <Module.name> [relaxed|pooled|full]
+  vow smt <folder> <Module.name> [relaxed|pooled|full] [--bound N]
                               print the solver queries about one declaration
   vow parse <file.vow>        print the syntax tree
   vow tokens <file.vow>       print the tokens after layout";
@@ -45,8 +45,15 @@ fn main() -> ExitCode {
         [cmd, target, path, out] if cmd == "gen" && target == "ts" => gen_ts(path, out),
         [cmd, path] if cmd == "facts" => facts(path),
         [cmd, path, rest @ ..] if cmd == "verify" && !rest.is_empty() => verify(path, rest),
-        [cmd, path, name] if cmd == "smt" => smt(path, name, "relaxed"),
-        [cmd, path, name, mode] if cmd == "smt" => smt(path, name, mode),
+        [cmd, path, name] if cmd == "smt" => smt(path, name, "relaxed", 3),
+        [cmd, path, name, mode] if cmd == "smt" => smt(path, name, mode, 3),
+        [cmd, path, name, mode, flag, n] if cmd == "smt" && flag == "--bound" => match n.parse() {
+            Ok(n) if n > 0 => smt(path, name, mode, n),
+            _ => {
+                eprintln!("error: --bound takes a positive number");
+                ExitCode::from(2)
+            }
+        },
         [cmd, paths @ ..] if cmd == "check" && !paths.is_empty() => check(paths),
         _ => {
             eprintln!("{USAGE}");
@@ -232,47 +239,45 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
     let queries = vow_logic::consistency(p, vow_logic::Options { bound });
     let opts = RenderOptions { color: color() };
     let (mut ok, mut problems, mut unknown) = (0, 0, 0);
-    let mut verdicts = Vec::new();
-    for q in &queries {
-        match q.solve(&solver) {
-            Ok(v) => verdicts.push(v),
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::from(2);
-            }
-        }
-    }
-    // what is still unknown may have an example that only calls Std's
-    // text functions on strings whose real results are known
-    let undecided: Vec<usize> = (0..queries.len())
-        .filter(|&i| matches!(verdicts[i], Verdict::Unknown { .. }) && queries[i].witness.is_some())
-        .collect();
+    // an example with one entry per collection is as real as any, and far
+    // quicker to find: ask that first, then the full bound for the rest
+    let mut verdicts: Vec<Option<Verdict>> = vec![None; queries.len()];
     let mut real = vec![false; queries.len()];
-    if !undecided.is_empty() {
-        match real_table(
-            p,
-            undecided
-                .iter()
-                .filter_map(|&i| queries[i].witness.as_ref()),
-        ) {
-            Ok(table) => {
-                for &i in &undecided {
-                    match queries[i].solve_real(&solver, &table) {
-                        Ok(true) => {
-                            verdicts[i] = Verdict::Example;
-                            real[i] = true;
-                        }
-                        Ok(false) => {}
-                        Err(e) => {
-                            eprintln!("error: {e}");
-                            return ExitCode::from(2);
-                        }
-                    }
+    if bound > 1 {
+        let small = vow_logic::consistency(p, vow_logic::Options { bound: 1 });
+        if small.len() == queries.len() {
+            let all: Vec<usize> = (0..small.len()).collect();
+            let (vs, rs) = match answer(p, &small, &all, &solver) {
+                Ok(x) => x,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            for (i, (v, r)) in vs.into_iter().zip(rs).enumerate() {
+                if matches!(v, Verdict::Example | Verdict::Proven) {
+                    verdicts[i] = Some(v);
+                    real[i] = r;
                 }
             }
-            Err(e) => eprintln!("note: no real results to try ({e})"),
         }
     }
+    let rest: Vec<usize> = (0..queries.len())
+        .filter(|&i| verdicts[i].is_none())
+        .collect();
+    match answer(p, &queries, &rest, &solver) {
+        Ok((vs, rs)) => {
+            for ((i, v), r) in rest.iter().zip(vs).zip(rs) {
+                verdicts[*i] = Some(v);
+                real[*i] = r;
+            }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    }
+    let verdicts: Vec<Verdict> = verdicts.into_iter().map(|v| v.expect("answered")).collect();
     for ((q, verdict), real) in queries.iter().zip(verdicts).zip(real) {
         let what = describe(p, &q.question);
         if real {
@@ -373,16 +378,59 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
     }
 }
 
+/// Answer the questions at `which`: the solver first, then, for what is
+/// still unknown, an example from the real results of Std's text
+/// functions. Each verdict comes with whether it is such a real example.
+fn answer(
+    p: &vow_hir::Program,
+    queries: &[vow_logic::Query],
+    which: &[usize],
+    solver: &vow_solver::Solver,
+) -> Result<(Vec<vow_logic::Verdict>, Vec<bool>), vow_solver::NotFound> {
+    use vow_logic::Verdict;
+    let mut verdicts = Vec::new();
+    for &i in which {
+        verdicts.push(queries[i].solve(solver)?);
+    }
+    let mut real = vec![false; which.len()];
+    // what is still unknown may have an example that only calls Std's
+    // text functions on strings whose real results are known
+    let undecided: Vec<usize> = (0..which.len())
+        .filter(|&k| {
+            matches!(verdicts[k], Verdict::Unknown { .. }) && queries[which[k]].witness.is_some()
+        })
+        .collect();
+    if !undecided.is_empty() {
+        match real_table(
+            p,
+            undecided
+                .iter()
+                .filter_map(|&k| queries[which[k]].witness.as_ref()),
+        ) {
+            Ok(table) => {
+                for &k in &undecided {
+                    if queries[which[k]].solve_real(solver, &table)? {
+                        verdicts[k] = Verdict::Example;
+                        real[k] = true;
+                    }
+                }
+            }
+            Err(e) => eprintln!("note: no real results to try ({e})"),
+        }
+    }
+    Ok((verdicts, real))
+}
+
 /// Print the queries about one module (`Todos`) or declaration
 /// (`Todos.add`), for looking at what the solver is asked.
-fn smt(path: &str, name: &str, mode: &str) -> ExitCode {
+fn smt(path: &str, name: &str, mode: &str, bound: usize) -> ExitCode {
     use vow_logic::Question as Q;
     let Some((_, checked)) = load_checked(path) else {
         return ExitCode::FAILURE;
     };
     let p = &checked.program;
     let mut found = false;
-    for q in vow_logic::consistency(p, vow_logic::Options::default()) {
+    for q in vow_logic::consistency(p, vow_logic::Options { bound }) {
         let subject = match &q.question {
             Q::RulesHold(m) => p.module(*m).name.clone(),
             Q::ActionSucceeds(a) | Q::FailsLineFires(a, _) | Q::LemmaFalse(a) => {
