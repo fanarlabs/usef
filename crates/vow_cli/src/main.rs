@@ -3,6 +3,8 @@
 
 use std::process::ExitCode;
 
+mod report;
+
 use vow_diagnostics::{RenderOptions, render_all, render_in};
 use vow_span::SourceFile;
 
@@ -835,7 +837,6 @@ fn thousands(n: &str) -> String {
 
 /// Prove each implementation file against the project's contracts.
 fn verify(path: &str, rest: &[String]) -> ExitCode {
-    use vow_verify::Verdict;
     let mut bound = 3;
     let mut bounded_only = false;
     let mut files = Vec::new();
@@ -867,8 +868,12 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     let opts = RenderOptions { color: color() };
+    let st = report::Style::for_stream(std::io::IsTerminal::is_terminal(&std::io::stdout()));
+    let started = std::time::Instant::now();
     let mut sources = vow_span::SourceMap::new();
-    let (mut proven, mut broken, mut other, mut unverified) = (0, 0, 0, 0);
+    let mut tally = report::Tally::default();
+    // implementation files that could not be read or checked
+    let mut failed = 0;
     // each assumption the results take on trust, and the operations that do
     let mut assumed: Vec<(String, Vec<String>)> = Vec::new();
     for f in &files {
@@ -885,11 +890,11 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
             eprint!("{}", render_in(d, &sources, opts));
         }
         let Some(imp) = imp else {
-            other += 1;
+            failed += 1;
             continue;
         };
         if diags.iter().any(|d| d.is_error()) {
-            other += 1;
+            failed += 1;
             continue;
         }
         let result = vow_verify::verify(
@@ -901,6 +906,7 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
             vow_verify::Options {
                 bound,
                 unbounded: !bounded_only,
+                progress: Some(report::progress),
             },
         );
         let (reports, diags) = match result {
@@ -912,8 +918,14 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
         };
         for d in &diags {
             eprint!("{}", render_in(d, &sources, opts));
-            other += 1;
+            failed += 1;
         }
+        let width = reports
+            .iter()
+            .map(|r| r.name.chars().count())
+            .max()
+            .unwrap_or(0);
+        print!("{}", report::file_heading(st, f));
         for r in &reports {
             for a in &r.assumes {
                 match assumed.iter_mut().find(|(x, _)| x == a) {
@@ -921,61 +933,16 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
                     None => assumed.push((a.clone(), vec![r.name.clone()])),
                 }
             }
-            match &r.verdict {
-                Verdict::Proven {
-                    bound,
-                    bounded,
-                    unexamined,
-                } => {
-                    let states = if bounded.is_empty() && unexamined.is_empty() {
-                        "every state".to_string()
-                    } else {
-                        format!("every state with up to {bound} entries per collection")
-                    };
-                    proven += 1;
-                    println!("proven: {} ({states})", r.name);
-                    for u in bounded {
-                        println!("  only up to {bound} entries: {u}");
-                    }
-                    for u in unexamined {
-                        println!("  not reached with up to {bound} entries: {u}");
-                    }
-                }
-                Verdict::Counterexample { broken: b, trace } => {
-                    broken += 1;
-                    println!("counterexample: {}", r.name);
-                    for x in b {
-                        println!("  breaks: {x}");
-                    }
-                    for t in trace {
-                        println!("    {t}");
-                    }
-                }
-                Verdict::Unknown { reason } => {
-                    other += 1;
-                    println!("unknown: {}: {reason}", r.name);
-                }
-                Verdict::NotVerified { reason } => {
-                    unverified += 1;
-                    println!("not verified: {}: {reason}", r.name);
-                }
-            }
+            print!("{}", report::action(st, r, width, &mut tally));
         }
     }
-    if !assumed.is_empty() {
-        // not proven by anything: the results hold only if these do
-        println!("trusted, not proven:");
-        for (a, ops) in &assumed {
-            println!("  trust \"{a}\" ({})", ops.join(", "));
-        }
-    }
-    println!(
-        "{proven} proven, {broken} with a counterexample, {other} unknown or unreadable, {unverified} not verified"
-    );
+    // not proven by anything: the results hold only if these do
+    print!("{}", report::trusted(st, &assumed));
+    print!("{}", report::summary(st, &tally, failed, started.elapsed()));
     // anything short of a proof is not a pass
-    if broken > 0 || other > 0 || unverified > 0 {
-        ExitCode::FAILURE
-    } else {
+    if tally.passed() && failed == 0 {
         ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
