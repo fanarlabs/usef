@@ -1,0 +1,53 @@
+module Tips
+
+use Session
+use Payments
+use Postgres
+use Std/Money
+
+// A tip the signed-in user gave, charged through Payments. The id comes
+// from the client and doubles as the payment's idempotency key, so a
+// retried request charges at most once.
+pub type Tip {
+  id     : Id
+  from   : Session.UserId
+  amount : Money.Amount
+}
+
+pub error NotSignedIn     {}
+pub error AlreadyGiven    { id: Id }
+pub error Declined        { reason: Payments.Reason }
+pub error PaymentTimedOut {}
+
+state tips : Map<Id, Tip>
+
+store tips in Postgres.table("tips") {
+  key    = id("id")
+  id     = key
+  from   = id("from_id")
+  amount = decimal("amount")
+}
+
+rule keyIsId = tips.all { (k, t) -> k == t.id }
+
+pub action give(id: Id, amount: Money.Amount)
+  -> tip: Tip
+  errors NotSignedIn | AlreadyGiven | Declined | PaymentTimedOut
+{
+  user    : Session.UserId? = Session.user()
+  outcome : Payments.Outcome = Payments.charge(id, amount)
+
+  fails {
+    NotSignedIn()      when user == null
+    AlreadyGiven(id)   when id in before.tips
+    Declined(outcome.reason) when outcome is Payments.Outcome.Declined
+    PaymentTimedOut()  when outcome is Payments.Outcome.Timeout
+  }
+  changes { tips[id] }
+  then {
+    tip.id     == id
+    tip.from   == user
+    tip.amount == amount
+    after.tips[id] == tip
+  }
+}

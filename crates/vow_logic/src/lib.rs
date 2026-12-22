@@ -434,7 +434,7 @@ fn size_candidates(p: &Program, m: ModuleId) -> Vec<u64> {
 }
 
 /// Every expression in `e`, outermost first.
-fn walk(e: &hir::Expr, f: &mut dyn FnMut(&hir::Expr)) {
+pub fn walk(e: &hir::Expr, f: &mut dyn FnMut(&hir::Expr)) {
     f(e);
     let mut go = |x: &hir::Expr| walk(x, f);
     match &e.kind {
@@ -733,17 +733,19 @@ fn action_query(
     }
     for l in &a.locals {
         let x = match l.calls {
-            Some(_) => {
-                // the result of calling another action: only its type is
-                // known here
-                e.approx
-                    .insert(format!("the result of the call in `{}`", l.name));
+            Some(c) => {
+                // the result of calling another module's action: its type,
+                // and the callee's own contract about it
                 let x = e.declare_value(&format!("{name}.{}", l.name), &l.ty);
                 let inv = e.inv(&l.ty, x.clone(), &env);
                 e.assume(
                     label(p, id, l.span, format!("the type of `{}`", l.name)),
                     inv,
                 );
+                if !call_contract(&mut e, p, id, c, l, x.clone(), &env) {
+                    e.approx
+                        .insert(format!("the result of the call in `{}`", l.name));
+                }
                 x
             }
             None => {
@@ -846,6 +848,76 @@ fn each_root(e: &hir::Expr) -> Option<DefId> {
 /// The after state of every state of the acting module: unchanged where
 /// `changes` doesn't name it, otherwise changed only at the places it
 /// names. Then its type and the module's rules hold after.
+/// What the callee's contract says about a call local: its state after
+/// (its `changes` and `then`), with its parameters bound to the call's
+/// arguments and its result to `x`. `false` when this version can't say it
+/// (a callee that can fail, or a call that isn't a plain one).
+fn call_contract(
+    e: &mut Enc,
+    p: &Program,
+    caller: DefId,
+    c: DefId,
+    l: &hir::Local,
+    x: Sx,
+    env: &Env,
+) -> bool {
+    let DefKind::Action(ca) = &p.def(c).kind else {
+        return false;
+    };
+    let ExprKind::Call { args, .. } = &l.expr.kind else {
+        return false;
+    };
+    if ca.fails.as_ref().is_some_and(|f| !f.is_empty()) || args.len() != ca.params.len() {
+        return false;
+    }
+    let mut cenv = Env::new(c.module, StateView::Before);
+    for (prm, a0) in ca.params.iter().zip(args) {
+        let v = e.ex_as(a0, &prm.ty, env);
+        cenv.bind(&prm.name, v, prm.ty.clone());
+    }
+    if let Some(r) = &ca.result {
+        cenv.bind(&r.name, x, r.ty.clone());
+    }
+    let saved = e.acting;
+    e.acting = Some(c.module);
+    let states: Vec<DefId> = defs(p, c.module)
+        .filter(|(_, d)| matches!(d.kind, DefKind::State(_)))
+        .map(|(id, _)| id)
+        .collect();
+    for s in &states {
+        e.state(*s, StateView::Before);
+    }
+    for n in ca.needs.iter().flatten() {
+        let v = e.ex(n, &cenv);
+        e.assume(
+            label(
+                p,
+                caller,
+                l.span,
+                format!("`{}`'s needs", p.qualified_name(c)),
+            ),
+            v,
+        );
+    }
+    frame(e, p, c, ca, &states, &cenv);
+    let mut aenv = cenv.clone();
+    aenv.view = StateView::After;
+    for t in ca.then.iter().flatten() {
+        let v = e.ex(t, &aenv);
+        e.assume(
+            label(
+                p,
+                caller,
+                l.span,
+                format!("`{}`'s then", p.qualified_name(c)),
+            ),
+            v,
+        );
+    }
+    e.acting = saved;
+    true
+}
+
 fn frame(e: &mut Enc, p: &Program, id: DefId, a: &hir::ActionDef, states: &[DefId], env: &Env) {
     let name = &p.def(id).name;
     let changes = a.changes.as_deref().unwrap_or(&[]);

@@ -90,6 +90,11 @@ fn shop() {
 }
 
 #[test]
+fn tips() {
+    golden("tips");
+}
+
+#[test]
 fn output_is_deterministic() {
     let a = generate("shop");
     let b = generate("shop");

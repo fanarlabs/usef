@@ -292,7 +292,13 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
             continue;
         }
         if real {
-            println!("ok: {what}: a real example, from the real results of Std's text functions");
+            if q.witness.as_ref().is_some_and(|w| w.calls.is_empty()) {
+                println!("ok: {what}: a real example, its decimals checked exactly");
+            } else {
+                println!(
+                    "ok: {what}: a real example, from the real results of Std's text functions"
+                );
+            }
         }
         if let Q::LemmaFalse(l) = &q.question {
             // the question is whether the lemma can be false
@@ -440,7 +446,19 @@ fn answer(
                     }
                 }
             }
-            Err(e) => eprintln!("note: no real results to try ({e})"),
+            Err(e) => {
+                eprintln!("note: no real results to try ({e})");
+                // a question that calls no text function needs no table
+                for &k in &undecided {
+                    let q = &queries[which[k]];
+                    if q.witness.as_ref().is_some_and(|w| w.calls.is_empty())
+                        && q.solve_real(solver, &[])?
+                    {
+                        verdicts[k] = Verdict::Example;
+                        real[k] = true;
+                    }
+                }
+            }
         }
     }
     Ok((verdicts, real))

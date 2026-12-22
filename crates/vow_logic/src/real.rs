@@ -30,7 +30,7 @@ pub struct Witness {
     /// Every Id one of a few plain names.
     pub(crate) pool: String,
     /// Each call of a function in the table: its name and arguments.
-    pub(crate) calls: Vec<(String, Vec<Sx>)>,
+    pub calls: Vec<(String, Vec<Sx>)>,
     /// What is still encoded loosely, as `Query::approx`.
     pub(crate) approx: Vec<String>,
     /// The string and whole-number literals the query uses.

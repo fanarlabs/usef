@@ -168,7 +168,7 @@ impl Run<'_, '_> {
     }
 
     /// A storage call: other requests may have run since the last one.
-    fn new_step(&mut self, span: Span) {
+    pub(super) fn new_step(&mut self, span: Span) {
         let line = self.line(span);
         let hint = format!("line{line}");
         let mut modules = Vec::new();

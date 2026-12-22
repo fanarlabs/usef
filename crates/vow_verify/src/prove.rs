@@ -279,6 +279,8 @@ struct PathResult {
     reach_script: (String, String),
     counts: bool,
     approx: Vec<String>,
+    /// Facts under which `.scale` is exact, when it is the one loose part.
+    exact_scales: Option<String>,
     /// Counts made outside quantifiers (without a bound), whose values
     /// say how big a state an example needs.
     ground_counts: Vec<Sx>,
@@ -411,12 +413,6 @@ impl Verifier<'_> {
         };
         let m = self.def.module;
         let (mut run, mut env, states) = self.begin(decisions, pass, &act.params)?;
-        if act.locals.iter().any(|l| l.calls.is_some()) {
-            return Err(vec![run.error(
-                self.method.span,
-                "actions that call other modules' actions are checked in a later version".into(),
-            )]);
-        }
         run.env = env.clone();
 
         // the body
@@ -438,9 +434,52 @@ impl Verifier<'_> {
                 run.e.set_state(s, StateView::Before, t);
             }
         }
-        // the contract's locals, `needs` and `on`, at that step
+        // the contract's locals, `needs` and `on`, at that step; a call
+        // local is what the code's own call gave
+        let mut call_locals: Vec<(String, DefId, usize)> = Vec::new();
         for l in &act.locals {
-            let v = run.e.ex_as(&l.expr, &l.ty, &env);
+            let Some(c) = l.calls else {
+                let v = run.e.ex_as(&l.expr, &l.ty, &env);
+                env.bind(&l.name, v, l.ty.clone());
+                continue;
+            };
+            let made: Vec<usize> = (0..run.calls.len())
+                .filter(|&i| run.calls[i].def == c)
+                .collect();
+            let callee = p.qualified_name(c);
+            if made.len() > 1 {
+                let at = line_of(self.source, run.calls[made[1]].span);
+                run.goal(
+                    format!(
+                        "the code calls `{callee}` again at line {at}; the contract calls it once"
+                    ),
+                    a("false"),
+                );
+            }
+            let v = match made.first() {
+                Some(&i) => {
+                    // with the contract's arguments, as they are at this step
+                    if let hir::ExprKind::Call { args, .. } = &l.expr.kind
+                        && let DefKind::Action(ca) = &p.def(c).kind
+                    {
+                        let mut same = Vec::new();
+                        for ((a0, prm), x) in args.iter().zip(&ca.params).zip(&run.calls[i].args) {
+                            let want = run.e.ex_as(a0, &prm.ty, &env);
+                            same.push(eq(x.clone(), want));
+                        }
+                        let at = line_of(self.source, run.calls[i].span);
+                        run.goal(
+                            format!(
+                                "the call to `{callee}` at line {at} has the contract's arguments"
+                            ),
+                            and(same),
+                        );
+                    }
+                    run.calls[i].result.clone()
+                }
+                None => run.e.fresh_value(&l.name, &l.ty),
+            };
+            call_locals.push((l.name.clone(), c, made.len()));
             env.bind(&l.name, v, l.ty.clone());
         }
         for c in act.needs.iter().flatten() {
@@ -474,6 +513,14 @@ impl Verifier<'_> {
                         a("false"),
                     );
                 }
+                if again && let Some(c) = run.calls.iter().find(|c| c.in_loop) {
+                    let at = line_of(self.source, c.span);
+                    let callee = p.qualified_name(c.def);
+                    run.goal(
+                        format!("the code calls `{callee}` at line {at} and then tries again, so it may call it twice; the contract calls it once"),
+                        a("false"),
+                    );
+                }
                 if again && let Some(at) = run.unknown {
                     let u = run.line(at);
                     run.goal(
@@ -503,6 +550,28 @@ impl Verifier<'_> {
             let x = run.e.ex(f, &env);
             let some = run.e.is_some(&f.ty, x.clone());
             fires.push((some, x, f.ty.clone(), f.span));
+        }
+        // a call happens exactly when every `fails` line that doesn't use
+        // its result has passed
+        for (name, c, made) in &call_locals {
+            let before: Vec<Sx> = fails
+                .iter()
+                .zip(&fires)
+                .filter(|(f, _)| !uses_var(f, name))
+                .map(|(_, (some, ..))| some.clone())
+                .collect();
+            let callee = p.qualified_name(*c);
+            if *made > 0 {
+                run.goal(
+                    format!("`{callee}` is called only once the `fails` lines that don't use `{name}` have passed"),
+                    not(or(before)),
+                );
+            } else {
+                run.goal(
+                    format!("`{callee}` is called whenever the `fails` lines that don't use `{name}` pass"),
+                    or(before),
+                );
+            }
         }
         let what;
         match ret {
@@ -731,6 +800,7 @@ impl Verifier<'_> {
             numbers: Vec::new(),
             written: Vec::new(),
             typed: Vec::new(),
+            calls: Vec::new(),
         };
 
         // inputs: the contract's parameters, named as the code names them
@@ -829,6 +899,11 @@ impl Verifier<'_> {
         let (relaxed, _) = run.e.script(Mode::Relaxed);
         let (full, _) = run.e.script(Mode::Full);
         let approx = run.e.loose();
+        let exact_scales = run.e.exact_scales().map(|xs| {
+            xs.iter()
+                .map(|x| format!("(assert {x})\n"))
+                .collect::<String>()
+        });
         Ok(PathResult {
             taken: run.taken.clone(),
             script_pooled: finish(pooled),
@@ -840,6 +915,7 @@ impl Verifier<'_> {
             reach_script: reach,
             counts: run.e.counts,
             approx,
+            exact_scales,
             ground_counts: run.e.ground_counts().to_vec(),
             numbers: run.numbers.clone(),
             what,
@@ -983,6 +1059,18 @@ struct Run<'v, 'a> {
     /// Values whose type's facts are goals already (records the code
     /// built), so they hold wherever the path keeps its contract.
     typed: Vec<Sx>,
+    /// Calls to another module's action, in order.
+    calls: Vec<Called>,
+}
+
+/// A call the code made to another module's action.
+struct Called {
+    def: DefId,
+    args: Vec<Sx>,
+    result: Sx,
+    span: Span,
+    /// Made inside `while (true)`, so trying again makes it again.
+    in_loop: bool,
 }
 
 impl<'a> Run<'_, 'a> {
@@ -1491,6 +1579,11 @@ impl<'a> Run<'_, 'a> {
             },
             V::Place(st) if name == "name" => V::Table(st),
             V::Found(st, f, m) if name == "size" => V::T(self.count_matching(st, &m, f.as_ref()), Ty::Int),
+            V::Ok(inner) => match name {
+                "ok" => V::T(a("true"), Ty::Bool),
+                "value" => *inner,
+                _ => self.fail(span, format!("a result has no `{name}`")),
+            },
             V::Outcome(t) => match name {
                 "ok" => V::T(a("true"), Ty::Bool),
                 "value" => V::OutcomeVal(t),
@@ -1562,6 +1655,24 @@ impl<'a> Run<'_, 'a> {
     }
 
     fn select(&mut self, ty: &Ty, x: Sx, name: &str, span: Span) -> Option<(Sx, Ty)> {
+        // a field of one variant: read where the value is that variant
+        if let Some(def) = self.variants_of(ty)
+            && let DefKind::Type(td) = &self.v.p.def(def).kind
+            && let TypeBody::Variants(vs) = &td.body
+            && let Some(v) = vs
+                .iter()
+                .find(|v| v.fields.iter().flatten().any(|f| f.name == name))
+        {
+            let tag = v.name.clone();
+            let is = self.is_variant(x.clone(), ty, &tag)?;
+            let line = self.line(span);
+            self.goal(
+                format!("`.{name}` at line {line} is read where the value is `{tag}`"),
+                is,
+            );
+            let (s, fty) = self.e.select_field(ty, x, name)?;
+            return Some((s, fty));
+        }
         let fty = field_ty(self.v.p, &self.e.base(ty), name);
         let Some(fty) = fty else {
             self.fail(span, format!("no field `{name}` here"));
@@ -2375,11 +2486,88 @@ impl<'a> Run<'_, 'a> {
                 }
                 V::T(x, f.ret.clone())
             }
+            DefKind::Action(ca) if via_ctx && m != self.v.def.module => {
+                self.call_action(def, ca, args, span)
+            }
             DefKind::Action(_) => self.fail(
                 span,
-                "calling another module's action is checked in a later version",
+                "an action is called through `ctx`: `ctx.Module.action(..)`",
             ),
             _ => self.fail(span, format!("`{name}` isn't a function or an error")),
+        }
+    }
+
+    /// A call to another module's action: one step, like a storage call
+    /// (other requests may run around it), whose result is known by its
+    /// type. Its `needs` are goals at the call.
+    fn call_action(&mut self, def: DefId, ca: &hir::ActionDef, args: &[ir::Expr], span: Span) -> V {
+        let p = self.v.p;
+        let callee = p.qualified_name(def);
+        if let Some((_, at)) = &self.committed {
+            let line = self.line(*at);
+            return self.fail(
+                span,
+                format!("after the transaction at line {line} commits, the action returns: call `{callee}` before it"),
+            );
+        }
+        if self.each.is_some() {
+            return self.fail(span, format!("`{callee}` is called once, not in a `for`"));
+        }
+        if ca.fails.as_ref().is_some_and(|f| !f.is_empty()) {
+            return self.fail(
+                span,
+                format!("calling `{callee}`, which can fail, is checked in a later version"),
+            );
+        }
+        if ca.params.len() != args.len() {
+            return self.fail(
+                span,
+                format!("`{callee}` takes {} argument(s)", ca.params.len()),
+            );
+        }
+        let mut xs = Vec::new();
+        let mut cenv = vow_logic::enc::Env::new(def.module, StateView::Before);
+        for (a0, prm) in args.iter().zip(&ca.params) {
+            let v = self.eval(a0, Some(&prm.ty), false);
+            let x = self.term_of(v, &prm.ty, a0.span, "an argument");
+            cenv.bind(&prm.name, x.clone(), prm.ty.clone());
+            xs.push(x);
+        }
+        for n in ca.needs.iter().flatten() {
+            let x = self.e.ex(n, &cenv);
+            let line = self.line(span);
+            self.goal(
+                format!("`{callee}`'s needs hold at the call at line {line}"),
+                x,
+            );
+        }
+        if let Some(t) = &p.def(def).trust {
+            self.v.assumed.borrow_mut().insert(format!("{callee}: {t}"));
+        }
+        self.new_step(span);
+        let (rty, x) = match &ca.result {
+            Some(r) => {
+                let x = self
+                    .e
+                    .fresh_value(&format!("{}.{}", p.def(def).name, r.name), &r.ty);
+                let env = self.env.clone();
+                let inv = self.e.inv(&r.ty, x.clone(), &env);
+                self.e.assume(None, inv);
+                (Some(r.ty.clone()), x)
+            }
+            None => (None, a("true")),
+        };
+        self.calls.push(Called {
+            def,
+            args: xs,
+            result: x.clone(),
+            span,
+            in_loop: self.loop_mark.is_some(),
+        });
+        self.show(span, format!("`{callee}` gives"), Some(x.clone()));
+        match rty {
+            Some(t) => V::Ok(Box::new(V::T(x, t))),
+            None => V::Ok(Box::new(V::Undef)),
         }
     }
 
@@ -3125,6 +3313,21 @@ fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solv
                     }
                     continue;
                 }
+                // loose only in `.scale`: an example whose numbers have at
+                // most 12 places is a real one
+                if r.approx.len() == 1
+                    && r.approx[0] == vow_logic::enc::SCALE_LOOSE
+                    && let Some(exact) = &r.exact_scales
+                {
+                    let at = script.rfind("(check-sat)").unwrap_or(script.len());
+                    let again = format!("{}{exact}{}{extra}", &script[..at], &script[at..]);
+                    let text = solver.run(&again)?;
+                    if vow_solver::parse_answer(&text) == A::Sat
+                        && (r.lazy.is_empty() || ids_ok(&text, r.lazy.len()))
+                    {
+                        return Ok(breaks(r, &values_after(&text)));
+                    }
+                }
                 if !r.approx.is_empty() {
                     return Ok(Answer::Unknown(format!(
                         "a counterexample may exist, but it leans on parts encoded loosely: {}",
@@ -3491,4 +3694,15 @@ fn map_pretty(v: &Sx) -> Option<String> {
         .map(|(k, v)| if v == "true" { k } else { format!("{k}: {v}") })
         .collect();
     Some(format!("{{{}}}", shown.join(", ")))
+}
+
+/// Whether an expression names a variable.
+fn uses_var(e: &hir::Expr, name: &str) -> bool {
+    let mut found = false;
+    vow_logic::walk(e, &mut |x| {
+        if matches!(&x.kind, hir::ExprKind::Var(n) if n == name) {
+            found = true;
+        }
+    });
+    found
 }
