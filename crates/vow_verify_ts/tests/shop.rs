@@ -1,4 +1,5 @@
-//! The shop implementation: `cancel` and the read `open` are proven, and
+//! The shop implementation: `place`, `cancel` and the read `open` are
+//! proven, and
 //! each planted bug is caught. These run Z3, and are skipped when it isn't
 //! installed.
 
@@ -11,6 +12,15 @@ use vow_verify::{Options, Verdict};
 const IMPL: &str = include_str!("../../../tests/codegen/shop/impl/shop.ts");
 
 fn verify(code: &str) -> Option<Vec<(String, Verdict)>> {
+    let (all, diags) = verify_with_problems(code)?;
+    assert!(diags.is_empty(), "{diags:?}");
+    Some(all)
+}
+
+/// The verdicts, and the places the verifier couldn't read.
+type Verdicts = Vec<(String, Verdict)>;
+
+fn verify_with_problems(code: &str) -> Option<(Verdicts, Vec<String>)> {
     let solver = vow_solver::Solver::z3(Duration::from_secs(20));
     if let Err(e) = solver.version() {
         assert!(std::env::var_os("VOW_REQUIRE_Z3").is_none(), "{e}");
@@ -33,8 +43,11 @@ fn verify(code: &str) -> Option<Vec<(String, Verdict)>> {
         Options::default(),
     )
     .unwrap();
-    assert!(diags.is_empty(), "{diags:?}");
-    Some(reports.into_iter().map(|r| (r.name, r.verdict)).collect())
+    let diags = diags.iter().map(|d| format!("{d:?}")).collect();
+    Some((
+        reports.into_iter().map(|r| (r.name, r.verdict)).collect(),
+        diags,
+    ))
 }
 
 fn verdict<'a>(all: &'a [(String, Verdict)], name: &str) -> &'a Verdict {
@@ -120,10 +133,77 @@ fn a_read_without_its_check_is_caught() {
 }
 
 #[test]
-fn code_that_only_throws_is_never_a_pass() {
+fn place_is_proven() {
     let Some(all) = verify(IMPL) else { return };
+    let v = verdict(&all, "Shop.place");
+    assert!(matches!(v, Verdict::Proven { .. }), "{v:?}");
+}
+
+#[test]
+fn placing_without_checking_prices_is_caught() {
+    let code = plant(
+        "    if (missing !== null) {",
+        "    if (false && missing !== null) {",
+    );
+    breaks(&code, "Shop.place", "UnknownSku");
+}
+
+#[test]
+fn placing_for_someone_else_is_caught() {
+    let code = plant("owner: user, lines", "owner: \"someone\" as $.Id, lines");
+    breaks(&code, "Shop.place", "order.owner == user");
+}
+
+#[test]
+fn placing_a_cancelled_order_is_caught() {
+    let code = plant(
+        "lines, tags, status: { _tag: \"Open\" }",
+        "lines, tags, status: { _tag: \"Cancelled\", reason: \"x\" as Shop.Label }",
+    );
+    breaks(&code, "Shop.place", "order.status == Status.Open");
+}
+
+#[test]
+fn reporting_an_unknown_sku_without_a_check_is_caught() {
+    let code = plant(
+        "        const t = await ctx.Postgres.transaction(rows, [], new Map());\n        if (t.ok && t.value._tag === \"Committed\") return $.err(Shop.UnknownSku(missing.sku));",
+        "        return $.err(Shop.UnknownSku(missing.sku));",
+    );
+    breaks(&code, "Shop.place", "UnknownSku");
+}
+
+#[test]
+fn code_that_only_throws_is_never_a_pass() {
+    let start = IMPL.find("  async place(").unwrap();
+    let end = IMPL[start..].find("\n  },\n").unwrap() + start;
+    let code = format!(
+        "{}  async place(ctx, lines, tags) {{\n    throw new $.Defect(\"not written\");\n{}",
+        &IMPL[..start],
+        &IMPL[end + 1..]
+    );
+    let Some(all) = verify(&code) else { return };
     assert!(matches!(
         verdict(&all, "Shop.place"),
         Verdict::NotVerified { .. }
     ));
+}
+
+/// A JavaScript Map finds an object key by identity, so `rows.get` with a
+/// ref built again finds nothing: the verifier refuses it and asks for
+/// `$.get`, which finds by value. (The node tests caught this one.)
+#[test]
+fn a_map_lookup_by_identity_is_refused() {
+    let code = plant(
+        "$.get(rows, prices.ref(l.sku))",
+        "rows.get(prices.ref(l.sku))",
+    );
+    let Some((all, problems)) = verify_with_problems(&code) else {
+        return;
+    };
+    assert!(
+        problems.iter().any(|p| p.contains("$.get(rows, ref)")),
+        "{problems:?}"
+    );
+    let v = all.iter().find(|(n, _)| n == "Shop.place").map(|(_, v)| v);
+    assert!(!matches!(v, Some(Verdict::Proven { .. })), "{v:?}");
 }

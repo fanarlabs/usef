@@ -24,7 +24,7 @@ export interface Api {
 export function api(deps: ApiDeps): Api {
   return {
     async "Shop.place"(raw) {
-      const input = $.record({ lines: $.list(Shop.parseLine), tags: $.set(Shop.parseLabel) })(raw, "input");
+      const input = $.record({ lines: Shop.parseCart, tags: $.set(Shop.parseLabel) })(raw, "input");
       if (!input.ok) return input;
       return deps.impl.Shop.place(deps.ctx, input.value.lines, input.value.tags);
     },

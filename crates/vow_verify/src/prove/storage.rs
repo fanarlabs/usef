@@ -88,7 +88,7 @@ impl Run<'_, '_> {
             },
             "values" => match args.first().map(|x| self.eval(x, None, false)) {
                 Some(V::Rows(None)) => V::Items(Vec::new(), super::ItemsKind::Of(vt), None),
-                Some(V::Rows(Some(rows))) if rows.st == st => self.rows_items(&rows),
+                Some(V::Rows(Some(rows))) => self.rows_items(st, &rows, span),
                 _ => self.fail(
                     span,
                     "`values` takes the rows a `for` over what `search` found read",

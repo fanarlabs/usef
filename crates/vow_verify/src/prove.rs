@@ -1210,7 +1210,7 @@ impl<'a> Run<'_, 'a> {
                     other => other,
                 }
             }
-            StmtKind::ForOf { name, iter, body } => self.for_found(name, iter, body, s.span),
+            StmtKind::ForOf { name, iter, body } => self.for_each(name, iter, body, s.span),
             StmtKind::Throw(_) => {
                 self.show(s.span, "stops with a defect".into(), None);
                 Flow::Throw(s.span)
@@ -1537,6 +1537,12 @@ impl<'a> Run<'_, 'a> {
                         None => V::Undef,
                     };
                 }
+                if name == "length" && matches!(b, Ty::List(_)) {
+                    return V::T(app("seq.len", vec![x]), Ty::Int);
+                }
+                if name == "size" && matches!(b, Ty::Set(_)) {
+                    return self.fail(span, "a set's `size` is checked in a later version");
+                }
                 if name == "length" && matches!(b, Ty::String | Ty::Id) {
                     return self.fail(
                         span,
@@ -1779,6 +1785,7 @@ impl<'a> Run<'_, 'a> {
         // fields copied from a value of this very type, which has its
         // facts already
         let mut copied: Vec<String> = Vec::new();
+        let mut typed: Vec<String> = Vec::new();
         for p in props {
             match p {
                 Prop::Spread(x) => {
@@ -1808,6 +1815,11 @@ impl<'a> Run<'_, 'a> {
                         continue;
                     };
                     let v = self.eval(value, Some(&ft), false);
+                    // a variable (or its field) of exactly this type has
+                    // the type's facts already
+                    if matches!(&v, V::T(_, t) if *t == ft) && names_a_value(value) {
+                        typed.push(name.clone());
+                    }
                     let x = self.term_of(v, &ft, value.span, &format!("field `{name}`"));
                     vals.insert(name.clone(), x);
                     copied.retain(|f| f != name);
@@ -1827,6 +1839,36 @@ impl<'a> Run<'_, 'a> {
         };
         if !copied.is_empty() {
             return self.copy_record(def, &ty, &fields, &copied, args_e, &vals, span);
+        }
+        if !typed.is_empty() {
+            // the other fields' facts, and the rules
+            let c = hir::Expr {
+                kind: hir::ExprKind::Construct {
+                    def,
+                    variant: None,
+                    args: args_e,
+                },
+                ty: ty.clone(),
+                span: Span::at(0),
+            };
+            let env = self.env.clone();
+            let x = self.e.ex(&c, &env);
+            let mut parts: Vec<Sx> = fields
+                .iter()
+                .filter(|(f, _)| !typed.contains(f))
+                .map(|(f, ft)| self.e.inv(ft, vals[f].clone(), &env))
+                .collect();
+            parts.push(self.e.record_rules(&ty, x.clone()));
+            let line = self.line(span);
+            self.goal(
+                format!(
+                    "the `{}` built at line {line} meets its type's facts and rules",
+                    type_name(self.v.p, &ty)
+                ),
+                and(parts),
+            );
+            self.typed.push(x.clone());
+            return V::T(x, ty);
         }
         let c = hir::Expr {
             kind: hir::ExprKind::Construct {
@@ -2051,11 +2093,17 @@ impl<'a> Run<'_, 'a> {
                 "calls other than `ctx.X.f(..)`, `$.f(..)` and `Module.f(..)`",
             );
         };
-        if name == "set"
-            && let ExprKind::Var(n) = &expr.kind
+        if let ExprKind::Var(n) = &expr.kind
             && matches!(self.lookup(n), Some(V::Rows(_)))
         {
-            return self.rows_set(n, args, span);
+            return match name.as_str() {
+                "set" => self.rows_set(n, args, span),
+                "get" => self.fail(
+                    span,
+                    "a JavaScript Map finds a ref by identity, not by value, so `rows.get(store.ref(k))` finds nothing: look it up with `$.get(rows, ref)`",
+                ),
+                _ => self.fail(span, format!("the rows read have `set`, not `{name}`; look a row up with `$.get(rows, ref)`")),
+            };
         }
         let recv = self.eval(expr, None, effects);
         match recv {
@@ -2080,6 +2128,14 @@ impl<'a> Run<'_, 'a> {
             V::Ns(Alias::Runtime) => self.runtime(name, args, want, span),
             V::Items(items, kind, binder) => {
                 self.items_method(items, kind, binder, name, args, span)
+            }
+            V::T(x, t) if matches!(self.e.base(&t), Ty::List(_) | Ty::Set(_)) => {
+                match self.items_of_term(x, &t) {
+                    Some((items, kind, binder)) => {
+                        self.items_method(items, kind, binder, name, args, span)
+                    }
+                    None => V::Undef,
+                }
             }
             _ => self.fail(
                 span,
@@ -2328,6 +2384,16 @@ impl<'a> Run<'_, 'a> {
     }
 
     fn runtime(&mut self, name: &str, args: &[ir::Expr], want: Option<&Ty>, span: Span) -> V {
+        if name == "get"
+            && let Some(ir::Expr {
+                kind: ExprKind::Var(n),
+                ..
+            }) = args.first()
+            && matches!(self.lookup(n), Some(V::Rows(_)))
+        {
+            let n = n.clone();
+            return self.rows_get(&n, &args[1..], span);
+        }
         match name {
             "ok" | "err" => {
                 let v = match args.first() {
@@ -2500,6 +2566,27 @@ impl<'a> Run<'_, 'a> {
                     ),
                 }
             }
+            "find" => {
+                let ItemsKind::Of(t) = kind.clone() else {
+                    return self.fail(span, "`.find` on entries is checked in a later version");
+                };
+                let Some(preds) = self.apply_each(&items, &kind, binder.as_ref(), &f, span) else {
+                    return V::Undef;
+                };
+                let opt = Ty::Optional(Box::new(t));
+                match &binder {
+                    None => {
+                        // the first in order that matches
+                        let mut acc = self.e.none(&opt);
+                        for (it, p) in items.iter().zip(&preds).rev() {
+                            let some = self.e.some(&opt, it.elem.clone());
+                            acc = ite(and(vec![it.guard.clone(), p.clone()]), some, acc);
+                        }
+                        V::T(acc, opt)
+                    }
+                    Some((var, sort)) => self.find_unbounded(&items[0], &preds[0], var, sort, opt),
+                }
+            }
             "map" => {
                 let Some(vals) = self.apply_values(&items, &kind, binder.as_ref(), &f, span) else {
                     return V::Undef;
@@ -2521,6 +2608,39 @@ impl<'a> Run<'_, 'a> {
                 format!("the verifier doesn't read `.{name}` on a collection yet"),
             ),
         }
+    }
+
+    /// `.find` with no bound: a value that is none when no element
+    /// matches, and otherwise the element at the first index that does.
+    fn find_unbounded(&mut self, it: &Item, p: &Sx, var: &Sx, sort: &Sx, opt: Ty) -> V {
+        let r = self.e.fresh_value("find", &opt);
+        let hit = and(vec![it.guard.clone(), p.clone()]);
+        let any = self.e.exists(var, sort, hit.clone());
+        let some = self.e.is_some(&opt, r.clone());
+        self.e.assume(None, eq(some.clone(), any));
+        if *sort == a("Int") {
+            let j = self.e.bound_var("j");
+            let hit_j = read::replace_atom(&hit, var, &j);
+            let earlier = and(vec![
+                app("<=", vec![a("0"), j.clone()]),
+                app("<", vec![j.clone(), var.clone()]),
+            ]);
+            let none_before = self.e.forall(&j, sort, sx::implies(earlier, not(hit_j)));
+            let val = self.e.val(&opt, r.clone());
+            let at = self.e.exists(
+                var,
+                sort,
+                and(vec![hit, eq(it.elem.clone(), val), none_before]),
+            );
+            self.e.assume(None, sx::implies(some, at));
+        } else {
+            let val = self.e.val(&opt, r.clone());
+            let at = self
+                .e
+                .exists(var, sort, and(vec![hit, eq(it.elem.clone(), val)]));
+            self.e.assume(None, sx::implies(some, at));
+        }
+        V::T(r, opt)
     }
 
     /// A one-parameter function applied to each item, as values.
@@ -2844,6 +2964,20 @@ fn visit(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr)) {
 
 /// `x === null` or `x == null` (true: null when the test holds), and
 /// `!==`/`!=` (false), on a plain variable.
+/// Whether an expression names a value the code holds: a variable, or a
+/// field of one.
+fn names_a_value(e: &ir::Expr) -> bool {
+    match &e.kind {
+        ExprKind::Var(_) => true,
+        ExprKind::Field {
+            expr,
+            optional: false,
+            ..
+        } => names_a_value(expr),
+        _ => false,
+    }
+}
+
 /// Whether `text` has `word` as a whole word.
 fn mentions_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(i, _)| {
