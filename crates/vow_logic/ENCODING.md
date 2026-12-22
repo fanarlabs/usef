@@ -84,6 +84,10 @@ An `Id` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. Z3 is slow on that check 
 - `eventually(c, d)` is about later states, so any state now can still meet it: it is a free flag.
 - Calling another action in a local: only the type of its result is known (loose).
 
+## Real results
+
+`real.rs`. A query that calls Std's text functions also keeps a second form (`Query::witness`): the same assertions without the trusted lemmas about those functions, and the list of its calls of them. Given a table of real results (`real::Call`), each call becomes a fresh constant held to one row of the table: `(or (and (= arg "A") (= r "a")) ...)`. The solver then sees no function at all, only strings, and any model is real. The first 8 rows a call are tried first, then 32, then all: a smaller search is far faster and its examples are as real. `.scale` is made exact by asking every scaled number to have at most 12 places. Unsat here means nothing.
+
 ## Actions
 
 "Can it succeed" holds: the types and rules before, the inputs' and locals' types and values, `needs` (and `on` for an auto action), no `fails` line firing, the result's type, the frame, `then`, and the types and rules after.

@@ -232,15 +232,52 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
     let queries = vow_logic::consistency(p, vow_logic::Options { bound });
     let opts = RenderOptions { color: color() };
     let (mut ok, mut problems, mut unknown) = (0, 0, 0);
+    let mut verdicts = Vec::new();
     for q in &queries {
-        let what = describe(p, &q.question);
-        let verdict = match q.solve(&solver) {
-            Ok(v) => v,
+        match q.solve(&solver) {
+            Ok(v) => verdicts.push(v),
             Err(e) => {
                 eprintln!("error: {e}");
                 return ExitCode::from(2);
             }
-        };
+        }
+    }
+    // what is still unknown may have an example that only calls Std's
+    // text functions on strings whose real results are known
+    let undecided: Vec<usize> = (0..queries.len())
+        .filter(|&i| matches!(verdicts[i], Verdict::Unknown { .. }) && queries[i].witness.is_some())
+        .collect();
+    let mut real = vec![false; queries.len()];
+    if !undecided.is_empty() {
+        match real_table(
+            p,
+            undecided
+                .iter()
+                .filter_map(|&i| queries[i].witness.as_ref()),
+        ) {
+            Ok(table) => {
+                for &i in &undecided {
+                    match queries[i].solve_real(&solver, &table) {
+                        Ok(true) => {
+                            verdicts[i] = Verdict::Example;
+                            real[i] = true;
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            eprintln!("error: {e}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+            }
+            Err(e) => eprintln!("note: no real results to try ({e})"),
+        }
+    }
+    for ((q, verdict), real) in queries.iter().zip(verdicts).zip(real) {
+        let what = describe(p, &q.question);
+        if real {
+            println!("ok: {what}: a real example, from the real results of Std's text functions");
+        }
         if let Q::LemmaFalse(l) = &q.question {
             // the question is whether the lemma can be false
             match verdict {
@@ -421,6 +458,152 @@ fn gen_ts(path: &str, out: &str) -> ExitCode {
     }
     eprintln!("wrote {} file(s) to {out}", files.len());
     ExitCode::SUCCESS
+}
+
+/// The real results of Std's text functions on the candidate strings,
+/// run with node on the runtime the build ships (see `vow_logic::real`).
+fn real_table<'w>(
+    p: &vow_hir::Program,
+    witnesses: impl IntoIterator<Item = &'w vow_logic::real::Witness>,
+) -> Result<Vec<vow_logic::real::Call>, String> {
+    use vow_logic::real::{self, Kind, Value};
+    let fns = real::real_functions(p);
+    let (mut texts, ints) = real::candidates(p, witnesses, std::time::Duration::from_secs(2));
+    let mut table: Vec<real::Call> = Vec::new();
+    // twice: the second time on what the first returned, too
+    for round in 0..2 {
+        let jobs = real::jobs(&fns, &texts, &ints);
+        let jobs: Vec<_> = jobs
+            .into_iter()
+            .filter(|(f, args)| !table.iter().any(|c| &c.fun == f && &c.args == args))
+            .collect();
+        let results = run_real(&jobs)?;
+        for ((fun, args), result) in jobs.into_iter().zip(results) {
+            let Some(result) = result else { continue };
+            let kind = fns.iter().find(|f| f.name == fun).map(|f| f.result);
+            let fits = matches!(
+                (&result, kind),
+                (Value::Text(_), Some(Kind::Text))
+                    | (Value::Int(_), Some(Kind::Int))
+                    | (Value::Bool(_), Some(Kind::Bool))
+            );
+            if fits {
+                table.push(real::Call { fun, args, result });
+            }
+        }
+        if round == 0 {
+            let more: std::collections::BTreeSet<String> = table
+                .iter()
+                .filter_map(|c| match &c.result {
+                    Value::Text(s) if !texts.contains(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            texts.extend(more);
+        }
+    }
+    Ok(table)
+}
+
+/// Calls each Std function with node: `None` where it threw.
+fn run_real(
+    jobs: &[(String, Vec<vow_logic::real::Value>)],
+) -> Result<Vec<Option<vow_logic::real::Value>>, String> {
+    use vow_logic::real::Value;
+    const EVAL: &str = r#"import * as $ from "./runtime.ts";
+import { readFileSync } from "node:fs";
+const dec = (x: string): unknown =>
+  x.startsWith("t:")
+    ? String.fromCodePoint(...x.slice(2).split(",").filter((h) => h !== "").map((h) => parseInt(h, 16)))
+    : x.startsWith("i:")
+      ? BigInt(x.slice(2))
+      : x === "b:1";
+const enc = (v: unknown): string =>
+  typeof v === "string"
+    ? "t:" + [...v].map((c) => c.codePointAt(0)!.toString(16)).join(",")
+    : typeof v === "bigint" || typeof v === "number"
+      ? "i:" + String(v)
+      : typeof v === "boolean"
+        ? "b:" + (v ? "1" : "0")
+        : "x:";
+const out: string[] = [];
+for (const line of readFileSync(process.argv[2]!, "utf8").split("\n")) {
+  if (line === "") continue;
+  const [fun, ...args] = line.split("\t");
+  const [m, f] = fun!.split(".");
+  try {
+    out.push(enc((($.Std as any)[m!][f!] as (...a: unknown[]) => unknown)(...args.map(dec))));
+  } catch {
+    out.push("x:");
+  }
+}
+process.stdout.write(out.join("\n") + "\n");
+"#;
+    let enc = |v: &Value| match v {
+        Value::Text(s) => format!(
+            "t:{}",
+            s.chars()
+                .map(|c| format!("{:x}", c as u32))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Value::Int(n) => format!("i:{n}"),
+        Value::Bool(b) => format!("b:{}", u8::from(*b)),
+    };
+    let dec = |x: &str| -> Option<Value> {
+        if let Some(t) = x.strip_prefix("t:") {
+            let s: Option<String> = t
+                .split(',')
+                .filter(|h| !h.is_empty())
+                .map(|h| u32::from_str_radix(h, 16).ok().and_then(char::from_u32))
+                .collect();
+            s.map(Value::Text)
+        } else if let Some(n) = x.strip_prefix("i:") {
+            n.parse().ok().map(Value::Int)
+        } else {
+            x.strip_prefix("b:").map(|b| Value::Bool(b == "1"))
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("vow-real-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut input = String::new();
+    for (f, args) in jobs {
+        input.push_str(f);
+        for a in args {
+            input.push('\t');
+            input.push_str(&enc(a));
+        }
+        input.push('\n');
+    }
+    let wrote = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join("runtime.ts"), vow_codegen_ts::RUNTIME))
+        .and_then(|()| std::fs::write(dir.join("eval.ts"), EVAL))
+        .and_then(|()| std::fs::write(dir.join("jobs.txt"), input));
+    if let Err(e) = wrote {
+        return Err(format!("cannot write {}: {e}", dir.display()));
+    }
+    let out = std::process::Command::new("node")
+        .args(["--experimental-transform-types", "--no-warnings"])
+        .arg(dir.join("eval.ts"))
+        .arg(dir.join("jobs.txt"))
+        .output();
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = match out {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => return Err(String::from_utf8_lossy(&o.stderr).into_owned()),
+        Err(e) => return Err(format!("cannot run node (22.7 or later is needed): {e}")),
+    };
+    let lines: Vec<Option<Value>> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(dec)
+        .collect();
+    if lines.len() != jobs.len() {
+        return Err("node answered a different number of calls".into());
+    }
+    Ok(lines)
 }
 
 /// Run every trusted fact the build can run, and list the ones it can't.

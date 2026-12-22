@@ -66,7 +66,7 @@ impl LemmaFact {
 
 /// Each opaque application in `x`, with whether its arguments mention a
 /// variable bound around it.
-fn applications(
+pub(crate) fn applications(
     x: &Sx,
     funs: &BTreeSet<String>,
     bound: &mut Vec<String>,
@@ -122,7 +122,7 @@ fn applications(
     }
 }
 
-fn head(x: &Sx) -> Option<&str> {
+pub(crate) fn head(x: &Sx) -> Option<&str> {
     match x {
         Sx::L(xs) => match xs.first() {
             Some(Sx::A(f)) => Some(f),
@@ -134,7 +134,7 @@ fn head(x: &Sx) -> Option<&str> {
 
 /// A function's name as the lemmas compare it: `Text.split` for
 /// `|Text.split|` and for a generic instance `|Text.split<Int>|`.
-fn plain(f: &str) -> String {
+pub(crate) fn plain(f: &str) -> String {
     let f = f.trim_start_matches('|').trim_end_matches('|');
     f.split('<').next().unwrap_or(f).to_string()
 }
