@@ -46,6 +46,9 @@ pub struct Options {
     pub bound: usize,
     /// Try to prove each path for collections of every size first.
     pub unbounded: bool,
+    /// Told how far each operation has got: its name, the paths
+    /// answered, and how many there are.
+    pub progress: Option<fn(&str, usize, usize)>,
 }
 
 impl Default for Options {
@@ -53,6 +56,7 @@ impl Default for Options {
         Options {
             bound: 3,
             unbounded: true,
+            progress: None,
         }
     }
 }
@@ -68,6 +72,8 @@ pub struct Report {
     /// What the verdict takes on trust beyond the contract's own `trust`
     /// lines: assumptions about the runtime and the world, one line each.
     pub assumes: Vec<String>,
+    /// How long checking it took.
+    pub elapsed: std::time::Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +155,7 @@ pub fn verify(
             continue;
         };
         let mut assumes: Vec<String> = Vec::new();
+        let started = std::time::Instant::now();
         let verdict = match &p.def(def).kind {
             DefKind::Fn(f) if f.body.is_none() => Verdict::NotVerified {
                 reason: "an opaque function has no definition to check against".into(),
@@ -194,6 +201,7 @@ pub fn verify(
             span: method.span,
             verdict,
             assumes,
+            elapsed: started.elapsed(),
         });
     }
     Ok((reports, diags))
@@ -299,6 +307,10 @@ struct Show {
 }
 
 impl Verifier<'_> {
+    fn name(&self) -> String {
+        self.p.qualified_name(self.def)
+    }
+
     fn run(
         &self,
         solver: &vow_solver::Solver,
@@ -338,19 +350,33 @@ impl Verifier<'_> {
         }
         let mut unexamined = Vec::new();
         let mut bounded = Vec::new();
-        for r in &paths {
-            // for every size first; the bounded check then looks for a
-            // counterexample, or a proof up to the bound
-            let mut size = None;
-            if self.opts.unbounded
-                && let Ok(u) = self.path(&r.taken, Pass::Unbounded)
-            {
-                match prove_unbounded(solver, &u)? {
-                    None => continue,
-                    Some(n) => size = n,
+        // the encodings without a bound, then every path's questions at
+        // once (as many solvers as there are cores); the answers are then
+        // read in path order, as if asked one by one
+        let unbounded: Vec<Option<PathResult>> = paths
+            .iter()
+            .map(|r| {
+                if self.opts.unbounded {
+                    self.path(&r.taken, Pass::Unbounded).ok()
+                } else {
+                    None
                 }
+            })
+            .collect();
+        let (name, total, report) = (self.name(), paths.len(), self.opts.progress);
+        let checked = check_paths(solver, &paths, &unbounded, &|done| {
+            if let Some(f) = report {
+                f(&name, done, total);
             }
-            let answer = solve(solver, r)?;
+        })?;
+        if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
+            eprintln!("{name}: every path checked");
+        }
+        for (r, outcome) in paths.iter().zip(checked) {
+            let (size, answer) = match outcome {
+                Checked::Proven => continue,
+                Checked::Answered { size, answer } => (size, answer),
+            };
             // the example without a bound may need a bigger state than
             // the bounded check has: replay the path, exactly, on one
             // that big; only a confirmed example is reported
@@ -864,9 +890,26 @@ impl Verifier<'_> {
         for c in &path_conds {
             run.e.assume(None, c.clone());
         }
+        // A replay (a pinned state) reads only the relaxed script, and
+        // only when nothing is encoded loosely and no id is pooled (see
+        // [`replay`]): build no more than it reads.
+        let replay_only = run.e.pinned.is_some();
+        let unused = replay_only
+            && (!run.e.lazy.is_empty() || {
+                run.e.extra_terms = run.goals.iter().map(|(_, x)| x.clone()).collect();
+                !run.e.loose().is_empty()
+            });
+        let script = |e: &vow_logic::enc::Enc, mode: Mode| -> String {
+            let used = matches!(mode, Mode::Relaxed) || !replay_only;
+            if used && !unused {
+                e.script(mode).0
+            } else {
+                String::new()
+            }
+        };
         // relaxed: "unreachable" is then final, and a path it can't rule
         // out is simply checked
-        let reach = (run.e.script(Mode::Pooled).0, run.e.script(Mode::Relaxed).0);
+        let reach = (script(&run.e, Mode::Pooled), script(&run.e, Mode::Relaxed));
         let mut goals = Vec::new();
         let mut flags = Vec::new();
         for (i, (text, x)) in run.goals.iter().enumerate() {
@@ -895,9 +938,9 @@ impl Verifier<'_> {
         };
         // the goals decide which trusted lemmas are needed too
         run.e.extra_terms = run.goals.iter().map(|(_, x)| x.clone()).collect();
-        let (pooled, _) = run.e.script(Mode::Pooled);
-        let (relaxed, _) = run.e.script(Mode::Relaxed);
-        let (full, _) = run.e.script(Mode::Full);
+        let pooled = script(&run.e, Mode::Pooled);
+        let relaxed = script(&run.e, Mode::Relaxed);
+        let full = script(&run.e, Mode::Full);
         let approx = run.e.loose();
         let exact_scales = run.e.exact_scales().map(|xs| {
             xs.iter()
@@ -3231,26 +3274,117 @@ enum Answer {
     Unknown(String),
 }
 
+/// What the questions about one path settled.
+enum Checked {
+    /// It holds for collections of every size.
+    Proven,
+    /// The bounded check's answer, and the size of state the example
+    /// without a bound needed, when it gave one.
+    Answered { size: Option<usize>, answer: Answer },
+}
+
+/// Ask every path's questions, several paths at once. Each path asks
+/// without a bound first; when that hasn't answered within a second, the
+/// bounded check starts beside it, and is stopped if the first proves the
+/// path. The answers are those that asking one by one gives.
+fn check_paths(
+    solver: &vow_solver::Solver,
+    paths: &[PathResult],
+    unbounded: &[Option<PathResult>],
+    progress: &(dyn Fn(usize) + Sync),
+) -> Result<Vec<Checked>, vow_solver::NotFound> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let results: Vec<Mutex<Option<Result<Checked, vow_solver::NotFound>>>> =
+        paths.iter().map(|_| Mutex::new(None)).collect();
+    let workers = vow_solver::slots::count().min(paths.len()).max(1);
+    progress(0);
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            sc.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= paths.len() {
+                        break;
+                    }
+                    let c = check_path(solver, &paths[i], unbounded[i].as_ref());
+                    *results[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+                    progress(done.fetch_add(1, Ordering::Relaxed) + 1);
+                }
+            });
+        }
+    });
+    results
+        .into_iter()
+        .map(|m| {
+            m.into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .expect("every path checked")
+        })
+        .collect()
+}
+
+fn check_path(
+    solver: &vow_solver::Solver,
+    r: &PathResult,
+    u: Option<&PathResult>,
+) -> Result<Checked, vow_solver::NotFound> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
+    let Some(u) = u else {
+        return Ok(Checked::Answered {
+            size: None,
+            answer: solve(solver, r)?,
+        });
+    };
+    std::thread::scope(|sc| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        sc.spawn(move || {
+            let _ = tx.send(prove_unbounded(solver, u));
+        });
+        let first = match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+            Ok(x) => Some(x?),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => unreachable!("the sender answers"),
+        };
+        if let Some(found) = first {
+            return Ok(match found {
+                None => Checked::Proven,
+                Some(size) => Checked::Answered {
+                    size,
+                    answer: solve(solver, r)?,
+                },
+            });
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let bounded_solver = solver.with_cancel(stop.clone());
+        let (btx, brx) = std::sync::mpsc::channel();
+        sc.spawn(move || {
+            let _ = btx.send(solve(&bounded_solver, r));
+        });
+        let found = rx.recv().expect("the sender answers")?;
+        match found {
+            None => {
+                stop.store(true, Ordering::Relaxed);
+                Ok(Checked::Proven)
+            }
+            Some(size) => Ok(Checked::Answered {
+                size,
+                answer: brx.recv().expect("the sender answers")?,
+            }),
+        }
+    })
+}
+
 fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solver::NotFound> {
     use vow_solver::Answer as A;
     // a path no state reaches keeps everything; say so when the bound
     // may be why
     let t0 = std::time::Instant::now();
     let quick = solver.with_timeout(solver.timeout().min(std::time::Duration::from_secs(5)));
-    let reach = match quick.check(&r.reach_script.0)? {
-        A::Sat => A::Sat,
-        _ => quick.check(&r.reach_script.1)?,
-    };
-    if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
-        eprintln!("{}: reach {:?} in {:?}", r.what, reach, t0.elapsed());
-    }
-    if let A::Unsat { .. } = reach {
-        return Ok(if r.counts {
-            Answer::Unreachable
-        } else {
-            Answer::Holds
-        });
-    }
     let mut extra = String::new();
     if !r.lazy.is_empty() {
         let ids: Vec<String> = r
@@ -3283,9 +3417,7 @@ fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solv
         ]
     };
     let mut last = String::from("the solver couldn't decide");
-    for (i, (kind, script)) in attempts.iter().enumerate() {
-        let s = if *kind == Try::Pooled { &quick } else { solver };
-        let text = s.run(&format!("{script}{extra}"))?;
+    let debug = |i: usize, script: &str, text: &str| {
         if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
             let _ = std::fs::write(
                 std::env::temp_dir()
@@ -3299,19 +3431,22 @@ fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solv
                 t0.elapsed()
             );
         }
-        match vow_solver::parse_answer(&text) {
-            A::Unsat { .. } if *kind == Try::Pooled => {}
-            A::Unsat { .. } => return Ok(Answer::Holds),
+    };
+    // what one attempt's answer settles: `None` to go on to the next
+    let judge = |kind: &Try,
+                 script: &str,
+                 text: &str,
+                 last: &mut String|
+     -> Result<Option<Answer>, vow_solver::NotFound> {
+        Ok(match vow_solver::parse_answer(text) {
+            A::Unsat { .. } if *kind == Try::Pooled => None,
+            A::Unsat { .. } => Some(Answer::Holds),
             A::Sat => {
-                if !r.lazy.is_empty() && !ids_ok(&text, r.lazy.len()) {
+                if !r.lazy.is_empty() && !ids_ok(text, r.lazy.len()) {
                     if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
-                        eprintln!(
-                            "{}: attempt {i}: ids don't fit ({} flags)",
-                            r.what,
-                            r.lazy.len()
-                        );
+                        eprintln!("{}: ids don't fit ({} flags)", r.what, r.lazy.len());
                     }
-                    continue;
+                    return Ok(None);
                 }
                 // loose only in `.scale`: an example whose numbers have at
                 // most 12 places is a real one
@@ -3325,21 +3460,127 @@ fn solve(solver: &vow_solver::Solver, r: &PathResult) -> Result<Answer, vow_solv
                     if vow_solver::parse_answer(&text) == A::Sat
                         && (r.lazy.is_empty() || ids_ok(&text, r.lazy.len()))
                     {
-                        return Ok(breaks(r, &values_after(&text)));
+                        return Ok(Some(breaks(r, &values_after(&text))));
                     }
                 }
                 if !r.approx.is_empty() {
-                    return Ok(Answer::Unknown(format!(
+                    return Ok(Some(Answer::Unknown(format!(
                         "a counterexample may exist, but it leans on parts encoded loosely: {}",
                         r.approx.join("; ")
-                    )));
+                    ))));
                 }
-                return Ok(breaks(r, &values_after(&text)));
+                Some(breaks(r, &values_after(text)))
             }
-            A::Unknown { reason } => last = reason,
+            A::Unknown { reason } => {
+                *last = reason;
+                None
+            }
+        })
+    };
+    // Everything side by side: the two reach checks and the attempts. The
+    // answer is the one asking them in turn gives, only sooner.
+    //
+    // Reach first: the path is reached unless the first check says "sat"
+    // or, failing that, the second says "unsat". A path no state reaches
+    // keeps everything; say so (when the bound may be why) and nothing
+    // else counts.
+    //
+    // Then the attempts: an attempt's answer is taken once every attempt
+    // before it has answered without settling the path. A full "unsat"
+    // settles it at once: then no model of the others fits its ids, so none
+    // of them can settle it otherwise.
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let jobs: Vec<(&vow_solver::Solver, String)> = [
+        (&quick, r.reach_script.0.clone()),
+        (&quick, r.reach_script.1.clone()),
+    ]
+    .into_iter()
+    .chain(attempts.iter().map(|(kind, script)| {
+        // plain names are only worth a quick look
+        let base = if *kind == Try::Pooled { &quick } else { solver };
+        (base, format!("{script}{extra}"))
+    }))
+    .collect();
+    let stops: Vec<Arc<AtomicBool>> = jobs
+        .iter()
+        .map(|_| Arc::new(AtomicBool::new(false)))
+        .collect();
+    let stop_all = || {
+        for s in &stops {
+            s.store(true, Ordering::Relaxed);
         }
-    }
-    Ok(Answer::Unknown(last))
+    };
+    let unreached = || {
+        if r.counts {
+            Answer::Unreachable
+        } else {
+            Answer::Holds
+        }
+    };
+    std::thread::scope(|sc| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (i, (base, input)) in jobs.iter().enumerate() {
+            let tx = tx.clone();
+            let s = base.with_cancel(stops[i].clone());
+            sc.spawn(move || {
+                let _ = tx.send((i, s.run(input)));
+            });
+        }
+        drop(tx);
+        // the threads are joined when the scope ends: stop them first
+        let answer = (|| {
+            let mut reach: [Option<A>; 2] = [None, None];
+            // per attempt: not answered yet, or what its answer settles
+            let mut settled: Vec<Option<Option<Answer>>> = attempts.iter().map(|_| None).collect();
+            // what the attempts settle, once they do
+            let mut found: Option<Answer> = None;
+            while let Ok((i, text)) = rx.recv() {
+                let text = text?;
+                if i < 2 {
+                    reach[i] = Some(vow_solver::parse_answer(&text));
+                } else {
+                    let (kind, script) = &attempts[i - 2];
+                    debug(i - 2, script, &text);
+                    if *kind == Try::Full
+                        && matches!(vow_solver::parse_answer(&text), A::Unsat { .. })
+                    {
+                        found = Some(Answer::Holds);
+                    } else if found.is_none() {
+                        settled[i - 2] = Some(judge(kind, script, &text, &mut last)?);
+                        let first = settled
+                            .iter()
+                            .position(|s| !matches!(s, Some(None)))
+                            .filter(|&j| settled[j].is_some());
+                        if let Some(Some(Some(a))) = first.map(|j| settled[j].take()) {
+                            found = Some(a);
+                        }
+                        if settled.iter().all(|s| matches!(s, Some(None))) {
+                            found = Some(Answer::Unknown(last.clone()));
+                        }
+                    }
+                }
+                let reached = match &reach {
+                    [Some(A::Sat), _] => Some(true),
+                    [Some(_), Some(second)] => Some(!matches!(second, A::Unsat { .. })),
+                    _ => None,
+                };
+                match reached {
+                    Some(false) => {
+                        if std::env::var_os("VOW_DEBUG_VERIFY").is_some() {
+                            eprintln!("{}: not reached ({:?})", r.what, t0.elapsed());
+                        }
+                        return Ok(unreached());
+                    }
+                    Some(true) if found.is_some() => return Ok(found.take().unwrap()),
+                    _ => {}
+                }
+            }
+            Ok(found.unwrap_or(Answer::Unknown(last)))
+        })();
+        stop_all();
+        answer
+    })
 }
 
 /// Whether a path holds for collections of every size. Only "no

@@ -18,6 +18,18 @@
 
 So the answer is "proven" for every state only when every path passed the first pass. Otherwise it says which paths hold only up to N entries, or weren't reached, and never claims more.
 
+## Speed
+
+The questions are the same as when they are asked one at a time, and so are the answers; only the waiting is shorter.
+
+- **Paths in parallel.** An action's paths are checked side by side, one Z3 process per core at most (`VOW_JOBS` sets another number). A process waiting for a core hasn't started its clock, so a time limit means what it means for a query run alone.
+- **Passes overlap.** When the pass for every size hasn't answered within a second, the bounded pass starts beside it. If the first pass proves the path, the bounded one is stopped; otherwise its answer is used as before.
+- **Attempts in parallel.** A path's bounded pass asks whether the path is reached and then up to three versions of its question (plain names, the relaxation, everything in full). They run at once and are read in that order: an answer counts only once every one before it has answered without settling the path. A full "no example" settles it at once, since then none of the others can have an example that fits its ids. Whether the path is reached is still known before any answer is given.
+- **Replays build only what they read.** A replay is refused when anything in it is encoded loosely or ids are pooled, so those are checked before its queries are written out, and only the relaxed query is written when it will be asked.
+- **Answers are cached.** Each "example" or "no example" Z3 gives is kept under `~/.cache/vow/z3` (`$XDG_CACHE_HOME` if set, or the folder `VOW_CACHE` names; `VOW_CACHE=off` turns it off), keyed by the Z3 version and the exact query, and an entry is used only if its stored query matches byte for byte. "Couldn't decide" is never kept, so a time-out is always asked again.
+
+On a terminal, `vow verify` shows each action's progress as it runs (`⋯ Shop.place  5/14 paths  12s`). `VOW_DEBUG_VERIFY=1` prints each query's answer and time, and writes the queries to the temporary folder.
+
 ## Other requests, and storage
 
 Storage is an ordinary external module (`Postgres`), and the verifier uses one rule for every external module: other requests may run between any two calls. So each call to the storage module (`get`, `search`, `transaction`) is a step of its own, where the module's states are new: all that is known about them is their types and their module's rules, and that a new id from `$.newId()` is still unused.

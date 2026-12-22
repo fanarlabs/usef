@@ -8,8 +8,10 @@
 //! Z3's C library, a crash or runaway in the solver can't take the
 //! compiler down, and a second solver (cvc5) can be added the same way.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// What the solver said about one `(check-sat)`.
@@ -46,13 +48,19 @@ impl std::fmt::Display for NotFound {
 pub struct Solver {
     program: String,
     timeout: Duration,
+    /// Set to stop the solver early.
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Solver {
     /// Z3 from `VOW_Z3` or the `PATH`, with a time limit per check.
     pub fn z3(timeout: Duration) -> Solver {
         let program = std::env::var("VOW_Z3").unwrap_or_else(|_| "z3".to_string());
-        Solver { program, timeout }
+        Solver {
+            program,
+            timeout,
+            cancel: None,
+        }
     }
 
     /// The same solver with another time limit.
@@ -60,6 +68,7 @@ impl Solver {
         Solver {
             program: self.program.clone(),
             timeout,
+            cancel: self.cancel.clone(),
         }
     }
 
@@ -86,13 +95,29 @@ impl Solver {
     }
 
     /// Run a script and return what the solver printed.
+    ///
+    /// An answer of `sat` or `unsat` is kept in the answer cache (see
+    /// [`cache`]): the same script on the same solver gets the same answer,
+    /// so a run over code that hasn't changed asks the solver nothing.
+    /// At most [`slots::count`] solvers run at once, so each has a core of
+    /// its own and its time limit means the same as when run alone. A
+    /// solver whose `cancel` flag is set is stopped, and answers `unknown`.
     pub fn run(&self, script: &str) -> Result<String, NotFound> {
+        let cached = cache::Cache::open(self);
+        if let Some(c) = &cached
+            && let Some(out) = c.get(script)
+        {
+            return Ok(out);
+        }
+        let Some(_slot) = slots::acquire(self.cancel.as_deref()) else {
+            return Ok("unknown\n".into());
+        };
         let secs = self.timeout.as_secs().max(1);
         let mut child = Command::new(&self.program)
             .args(["-in", "-smt2", &format!("-T:{}", secs + 2)])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|e| NotFound {
                 tried: self.program.clone(),
@@ -106,11 +131,199 @@ impl Solver {
             let _ = stdin.write_all(script.as_bytes());
         }
         drop(child.stdin.take());
-        let out = child.wait_with_output().map_err(|e| NotFound {
-            tried: self.program.clone(),
-            error: e.to_string(),
-        })?;
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            buf
+        });
+        let mut cancelled = false;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {}
+                Err(e) => {
+                    return Err(NotFound {
+                        tried: self.program.clone(),
+                        error: e.to_string(),
+                    });
+                }
+            }
+            if self
+                .cancel
+                .as_deref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                cancelled = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let out = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
+        if cancelled {
+            return Ok("unknown\n".into());
+        }
+        if let Some(c) = &cached
+            && matches!(parse_answer(&out), Answer::Sat | Answer::Unsat { .. })
+        {
+            c.put(script, &out);
+        }
+        Ok(out)
+    }
+
+    /// The same solver, stopped (answering `unknown`) once `flag` is set.
+    pub fn with_cancel(&self, flag: Arc<AtomicBool>) -> Solver {
+        Solver {
+            cancel: Some(flag),
+            ..self.clone()
+        }
+    }
+}
+
+/// How many solvers may run at once: `VOW_JOBS`, or one per core.
+pub mod slots {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Condvar, Mutex, OnceLock};
+    use std::time::Duration;
+
+    pub fn count() -> usize {
+        static N: OnceLock<usize> = OnceLock::new();
+        *N.get_or_init(|| {
+            std::env::var("VOW_JOBS")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .filter(|&n| n > 0)
+                .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+        })
+    }
+
+    fn state() -> &'static (Mutex<usize>, Condvar) {
+        static S: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+        S.get_or_init(|| (Mutex::new(0), Condvar::new()))
+    }
+
+    /// A place to run one solver, held until dropped.
+    #[derive(Debug)]
+    pub struct Slot;
+
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            let (m, c) = state();
+            *m.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            c.notify_all();
+        }
+    }
+
+    /// Wait for a free place; `None` when `cancel` is set first.
+    pub fn acquire(cancel: Option<&AtomicBool>) -> Option<Slot> {
+        let (m, c) = state();
+        let mut used = m.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
+                return None;
+            }
+            if *used < count() {
+                *used += 1;
+                return Some(Slot);
+            }
+            used = c
+                .wait_timeout(used, Duration::from_millis(20))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+/// Answers already found, kept on disk. A script's answer is a function
+/// of the script and the solver's version, so a kept answer is exactly
+/// the one the solver would give. Each entry holds its whole script and
+/// is used only when the script matches it byte for byte.
+///
+/// The folder is `VOW_CACHE`, or `vow/z3` under the user's cache folder;
+/// `VOW_CACHE=off` turns it off.
+pub mod cache {
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+
+    #[derive(Debug)]
+    pub struct Cache {
+        dir: PathBuf,
+        version: String,
+    }
+
+    fn dir() -> Option<PathBuf> {
+        match std::env::var("VOW_CACHE") {
+            Ok(v) if v == "off" || v == "0" || v.is_empty() => None,
+            Ok(v) => Some(PathBuf::from(v)),
+            Err(_) => {
+                let base = std::env::var_os("XDG_CACHE_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache"))
+                    })?;
+                Some(base.join("vow").join("z3"))
+            }
+        }
+    }
+
+    impl Cache {
+        pub fn open(solver: &super::Solver) -> Option<Cache> {
+            let dir = dir()?;
+            // the version of each solver program, asked once
+            static VERSIONS: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+            let versions = VERSIONS.get_or_init(Default::default);
+            let version = {
+                let mut v = versions.lock().unwrap_or_else(|e| e.into_inner());
+                v.entry(solver.program.clone())
+                    .or_insert_with(|| solver.version().ok().filter(|s| !s.is_empty()))
+                    .clone()?
+            };
+            Some(Cache { dir, version })
+        }
+
+        #[cfg(test)]
+        pub(crate) fn at(dir: PathBuf, version: &str) -> Cache {
+            Cache {
+                dir,
+                version: version.to_string(),
+            }
+        }
+
+        fn path(&self, script: &str) -> PathBuf {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.version.hash(&mut h);
+            script.hash(&mut h);
+            let a = h.finish();
+            script.len().hash(&mut h);
+            let b = h.finish();
+            self.dir.join(format!("{a:016x}{b:016x}"))
+        }
+
+        fn key(&self, script: &str) -> String {
+            format!("vow-cache 1\n{}\n{}\n{script}", self.version, script.len())
+        }
+
+        pub fn get(&self, script: &str) -> Option<String> {
+            let text = std::fs::read_to_string(self.path(script)).ok()?;
+            let key = self.key(script);
+            text.strip_prefix(&key).map(str::to_string)
+        }
+
+        pub fn put(&self, script: &str, out: &str) {
+            if std::fs::create_dir_all(&self.dir).is_err() {
+                return;
+            }
+            let path = self.path(script);
+            let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+            let text = format!("{}{out}", self.key(script));
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
     }
 }
 
@@ -173,6 +386,27 @@ pub fn parse_answer(text: &str) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_answers_only_their_own_script() {
+        let dir = std::env::temp_dir().join(format!("vow-cache-test-{}", std::process::id()));
+        let c = cache::Cache::at(dir.clone(), "Z3 version 4.13.0");
+        assert_eq!(c.get("(check-sat)\n"), None);
+        c.put("(check-sat)\n", "unsat\n");
+        assert_eq!(c.get("(check-sat)\n").as_deref(), Some("unsat\n"));
+        // another script, or another solver version, is never served it
+        assert_eq!(c.get("(check-sat) \n"), None);
+        let other = cache::Cache::at(dir.clone(), "Z3 version 4.14.0");
+        assert_eq!(other.get("(check-sat)\n"), None);
+        // an entry whose text isn't its script's is ignored
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let path = e.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, text.replace("(check-sat)", "(check-sat!)")).unwrap();
+        }
+        assert_eq!(c.get("(check-sat)\n"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reads_answers() {
