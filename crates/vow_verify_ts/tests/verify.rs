@@ -70,6 +70,13 @@ fn plant(from: &str, to: &str) -> String {
     IMPL.replace(from, to)
 }
 
+/// Plant a bug in `add` only: replace the first match after its start.
+fn plant_in_add(from: &str, to: &str) -> String {
+    let at = IMPL.find("  async add(ctx, title) {").unwrap();
+    let i = at + IMPL[at..].find(from).expect(from);
+    format!("{}{to}{}", &IMPL[..i], &IMPL[i + from.len()..])
+}
+
 /// The operation has a counterexample breaking something that mentions
 /// `what`.
 fn breaks(code: &str, op: &str, what: &str) {
@@ -77,7 +84,13 @@ fn breaks(code: &str, op: &str, what: &str) {
     match verdict(&all, op) {
         Verdict::Counterexample { broken, trace } => {
             assert!(broken.iter().any(|b| b.contains(what)), "{op}: {broken:?}");
-            assert!(trace.iter().any(|t| t.starts_with("input")), "{trace:?}");
+            // the trace starts from the inputs, or from what a read saw
+            assert!(
+                trace
+                    .iter()
+                    .any(|t| t.starts_with("input") || t.contains("gives")),
+                "{trace:?}"
+            );
         }
         other => panic!("{op}: expected a counterexample, got {other:?}"),
     }
@@ -101,30 +114,114 @@ fn the_todo_implementation_is_proven_for_every_state() {
     let Some(all) = verify(IMPL) else { return };
     // `TooMany` included: it needs 100 todos, which only the proof for
     // every size reaches
-    for op in ["add", "complete", "remove", "purge", "restore"] {
+    for op in ["mine", "add", "complete", "remove", "purge", "restore"] {
         let v = verdict(&all, &format!("Todos.{op}"));
         assert!(proven_for_every_state(v), "{op}: {v:?}");
     }
-    assert!(matches!(
-        verdict(&all, "Todos.mine"),
-        Verdict::NotVerified { .. }
-    ));
+}
+
+// ---- reads: `mine` returns exactly the todos the definition says, at
+// one moment, though other requests run between its calls
+
+const MINE_RESULT: &str = "the result holds exactly the values `mine` says";
+
+#[test]
+fn a_read_that_returns_other_users_todos_is_caught() {
+    // searching every row (and checking that search) hands back every
+    // user's todos
+    // `mine` comes first in the file
+    let code = IMPL
+        .replacen(
+            "const found = await ctx.Postgres.search(s.place.name, mine);",
+            "const found = await ctx.Postgres.search(s.place.name, null);",
+            1,
+        )
+        .replacen(
+            "filter: mine, found }], new Map());",
+            "filter: null, found }], new Map());",
+            1,
+        );
+    breaks(&code, "Todos.mine", MINE_RESULT);
 }
 
 #[test]
-fn a_leaky_read_is_never_a_pass() {
-    // `mine` hands back every user's todos; reads aren't proven yet, so
-    // the answer must say so rather than look clean
+fn a_read_that_drops_todos_is_caught() {
     let code = plant(
-        "return rows.filter((t) => t.owner === user);",
-        "return rows;",
+        "return s.values(rows);",
+        "return s.values(rows).filter((t) => !t.done);",
     );
-    let Some(all) = verify(&code) else { return };
-    assert!(
-        matches!(verdict(&all, "Todos.mine"), Verdict::NotVerified { .. }),
-        "{:?}",
-        verdict(&all, "Todos.mine")
+    breaks(&code, "Todos.mine", MINE_RESULT);
+}
+
+#[test]
+fn a_read_that_searches_the_wrong_column_is_caught() {
+    // the open todos of everyone: some of them aren't the user's, and
+    // the user's done ones are missing
+    let code = IMPL.replacen(
+        "const mine = s.where.owner(user);",
+        "const mine = s.where.done(false);",
+        1,
     );
+    breaks(&code, "Todos.mine", MINE_RESULT);
+}
+
+#[test]
+fn a_read_without_its_check_mixes_moments() {
+    // each get may see another moment: without the read-only transaction
+    // the rows read needn't be the todos at any one moment
+    let code = plant(
+        "      const t = await ctx.Postgres.transaction(rows, [{ table: s.place.name, filter: mine, found }], new Map());\n      if (t.ok && t.value._tag === \"Committed\") return s.values(rows);",
+        "      return s.values(rows);",
+    );
+    breaks(&code, "Todos.mine", MINE_RESULT);
+}
+
+#[test]
+fn a_read_that_checks_only_the_search_is_caught() {
+    // the search is checked, but not the rows read: one may have changed
+    let code = plant(
+        "await ctx.Postgres.transaction(rows, [",
+        "await ctx.Postgres.transaction(new Map(), [",
+    );
+    breaks(&code, "Todos.mine", MINE_RESULT);
+}
+
+#[test]
+fn a_read_built_some_other_way_is_never_a_pass() {
+    // the old `mine`: rows pushed into an array, then filtered; the
+    // verifier can't read it, and says so instead of passing it
+    let start = IMPL.find("  async mine(ctx) {").unwrap();
+    let end = IMPL.find("  async add(ctx, title) {").unwrap();
+    let old = "  async mine(ctx) {
+    const user = await ctx.Session.user();
+    const s = Todos.todosStore(ctx.Postgres);
+    const rows = [];
+    for (const r of await ctx.Postgres.search(s.place.name, null)) {
+      const row = await ctx.Postgres.get(r);
+      if (row !== null) rows.push(s.value(row));
+    }
+    return rows.filter((t) => t.owner === user);
+  },
+
+";
+    let code = format!("{}{old}{}", &IMPL[..start], &IMPL[end..]);
+    let Some(solver) = solver() else { return };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/todo");
+    let (project, _) = vow_project::Project::load(&dir);
+    let checked = vow_check::check(&project);
+    let (imp, _) = vow_verify_ts::parse(FileId(0), &code);
+    let contract = |f: FileId, s: vow_span::Span| project.files.get(f).slice(s).to_string();
+    let (reports, diags) = vow_verify::verify(
+        &checked.program,
+        &imp.unwrap(),
+        &code,
+        &contract,
+        &solver,
+        Options::default(),
+    )
+    .unwrap();
+    assert!(!diags.is_empty());
+    assert!(reports.iter().all(|r| r.name != "Todos.mine"));
 }
 
 #[test]
@@ -198,7 +295,7 @@ fn an_off_by_one_limit_is_caught_with_100_todos() {
 #[test]
 fn counting_the_wrong_todos_is_caught_with_100_todos() {
     // 100 finished todos: the code counts only unfinished ones
-    let code = plant("s.where.owner(user)", "s.where.done(false)");
+    let code = plant_in_add("s.where.owner(user)", "s.where.done(false)");
     let Some(all) = verify(&code) else { return };
     match verdict(&all, "Todos.add") {
         Verdict::Counterexample { trace, .. } => {
@@ -217,7 +314,7 @@ fn counting_the_wrong_todos_is_caught_with_100_todos() {
 fn a_count_without_its_scan_lets_a_101st_todo_in() {
     // another request adds the 100th todo between the search and the
     // commit: without the scan, the transaction doesn't notice
-    let code = plant("[{ table: s.place.name, filter: mine, found }]", "[]");
+    let code = plant_in_add("[{ table: s.place.name, filter: mine, found }]", "[]");
     let Some(all) = verify(&code) else { return };
     match verdict(&all, "Todos.add") {
         Verdict::Counterexample { broken, trace } => {

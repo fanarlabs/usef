@@ -147,3 +147,36 @@ test("complete after a remove in between finds nothing", async () => {
   db.between = async () => { await api["Todos.remove"]({ id: r.value.id }); };
   assert.deepEqual(await api["Todos.complete"]({ id: r.value.id }), { ok: false, error: { _tag: "Todos.NotFound", id: r.value.id } });
 });
+
+test("mine returns only the signed-in user's todos", async () => {
+  const db = new MemoryPostgres();
+  const ana = app("ana", db).api;
+  const bo = app("bo", db).api;
+  assert.ok((await ana["Todos.add"]({ title: "a" })).ok);
+  assert.ok((await bo["Todos.add"]({ title: "b" })).ok);
+  const mine = await ana["Todos.mine"](undefined);
+  assert.ok(mine.ok);
+  assert.deepEqual(mine.value.map((t) => t.title), ["a"]);
+  const nobody = await app(null, db).api["Todos.mine"](undefined);
+  assert.deepEqual(nobody, { ok: true, value: [] });
+});
+
+test("mine never mixes moments: a change between its reads makes it look again", async () => {
+  const { api, db } = app("ana");
+  const a = await api["Todos.add"]({ title: "a" });
+  assert.ok((await api["Todos.add"]({ title: "b" })).ok);
+  assert.ok(a.ok);
+  // search, get a, then a is completed before get b
+  db.between = async () => {
+    db.between = async () => {
+      db.between = async () => { await api["Todos.complete"]({ id: a.value.id }); };
+    };
+  };
+  const before = db.transactions;
+  const mine = await api["Todos.mine"](undefined);
+  assert.ok(mine.ok);
+  const got = new Map(mine.value.map((t) => [t.title, t.done]));
+  assert.deepEqual(got, new Map([["a", true], ["b", false]]));
+  // complete's commit, the read's check that failed, and the one that held
+  assert.equal(db.transactions - before, 3);
+});

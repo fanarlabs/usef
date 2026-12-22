@@ -87,6 +87,7 @@ A state kept in a storage module has no interface of its own: the implementation
 | `ref(key)` | where the value at a key is kept: `{ table, key: cell }` |
 | `row(key, value)` | the row a value is saved as: each column's name and cell, written with the module's `write` |
 | `value(row)` | the value a row holds, read with the module's `read` and then checked like input at the door (`$.stored`): a cell that is missing, or a value that breaks its type, is a `Defect` |
+| `values(rows)` | the values of the rows in a map of reads (`ref` to row or null), skipping the nulls, in no particular order; for a read that fetched each row a search found |
 | `keyOf(ref)` | the key a ref holds, checked the same way |
 | `where.<column>(v)` | a filter for `search` and for a transaction's scans |
 

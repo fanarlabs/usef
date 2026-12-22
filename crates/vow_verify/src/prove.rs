@@ -15,6 +15,9 @@
 //!   `changes` says, every `then` line holds with the result `v`, and the
 //!   state after has its types and meets its module's rules.
 //!
+//! A read (`pub fn` with a body) returns exactly what its definition
+//! says, at one step (see `prove/read.rs`).
+//!
 //! Each path is asked twice: first with collections of every size (a
 //! proof there holds for every state), then with collections bounded as
 //! in the logic core, which gives real counterexamples and proofs up to
@@ -31,6 +34,7 @@ use vow_span::{FileId, Span};
 
 use crate::ir::{self, BinOp, ExprKind, Pattern, Prop, StmtKind, UnOp};
 
+mod read;
 mod storage;
 
 /// The code can't be verified as written.
@@ -85,8 +89,9 @@ pub enum Verdict {
     },
     /// Neither could be settled.
     Unknown { reason: String },
-    /// Not checked in this version (reads, for now). Never a pass: the
-    /// code may still break its contract.
+    /// Not checked in this version (an opaque read, or a rule about
+    /// another module's changing state). Never a pass: the code may still
+    /// break its contract.
     NotVerified { reason: String },
 }
 
@@ -145,7 +150,10 @@ pub fn verify(
         };
         let mut assumes: Vec<String> = Vec::new();
         let verdict = match &p.def(def).kind {
-            DefKind::Action(_) => {
+            DefKind::Fn(f) if f.body.is_none() => Verdict::NotVerified {
+                reason: "an opaque function has no definition to check against".into(),
+            },
+            DefKind::Action(_) | DefKind::Fn(_) => {
                 let v = Verifier {
                     p,
                     imp,
@@ -168,9 +176,6 @@ pub fn verify(
                     }
                 }
             }
-            DefKind::Fn(_) => Verdict::NotVerified {
-                reason: "reads (`pub fn`) are not verified yet, so nothing shows it returns what the contract says".into(),
-            },
             _ => {
                 diags.push(
                     Diagnostic::error(
@@ -388,105 +393,13 @@ impl Verifier<'_> {
     /// Run the body along the decisions given (and `true` past them).
     fn path(&self, decisions: &[bool], pass: Pass) -> Result<PathResult, Vec<Diagnostic>> {
         let p = self.p;
-        let DefKind::Action(act) = &p.def(self.def).kind else {
-            unreachable!()
+        let act = match &p.def(self.def).kind {
+            DefKind::Action(act) => act,
+            DefKind::Fn(f) => return self.read_path(f, decisions, pass),
+            _ => unreachable!(),
         };
         let m = self.def.module;
-        let mut e = match pass {
-            Pass::Bounded => Enc::new(p, self.opts.bound),
-            Pass::Unbounded => Enc::new_unbounded(p),
-            Pass::Pinned(n) => Enc::new_pinned(p, n),
-        };
-        e.acting = Some(m);
-        let mut env = Env::new(m, StateView::Before);
-        let name = p.qualified_name(self.def);
-
-        // the module's states, before
-        let states: Vec<DefId> = (0..p.module(m).defs.len())
-            .map(|i| DefId {
-                module: m,
-                index: i as u32,
-            })
-            .filter(|d| matches!(p.def(*d).kind, DefKind::State(_)))
-            .collect();
-        let mut stores = HashMap::new();
-        for s in &states {
-            let t = e.state(*s, StateView::Before);
-            stores.insert(*s, t);
-        }
-        let (providers, stored) = storage::stored_states(p, m);
-
-        let mut run = Run {
-            v: self,
-            e,
-            env: Env::new(m, StateView::Before),
-            vars: Vec::new(),
-            ctx: self.method.params.first().cloned().unwrap_or_default(),
-            decisions: decisions.to_vec(),
-            taken: Vec::new(),
-            path: Vec::new(),
-            goals: Vec::new(),
-            shows: Vec::new(),
-            stores,
-            fresh: 0,
-            diags: Vec::new(),
-            providers,
-            stored,
-            step: None,
-            committed: None,
-            unknown: None,
-            loop_mark: None,
-            new_ids: Vec::new(),
-            numbers: Vec::new(),
-        };
-
-        // inputs: the contract's parameters, named as the code names them
-        if self.method.params.len() != act.params.len() + 1 {
-            return Err(vec![run.error(
-                self.method.span,
-                format!("`{name}` takes ctx and {} parameter(s)", act.params.len()),
-            )]);
-        }
-        for (prm, code_name) in act.params.iter().zip(&self.method.params[1..]) {
-            let x = run
-                .e
-                .declare_value(&format!("{name}.{}", prm.name), &prm.ty);
-            let inv = run.e.inv(&prm.ty, x.clone(), &env);
-            let l = run.e.label(self.def, format!("the type of `{}`", prm.name));
-            run.e.assume(Some(l), inv);
-            env.bind(&prm.name, x.clone(), prm.ty.clone());
-            run.vars.push(Var {
-                name: code_name.clone(),
-                val: V::T(x.clone(), prm.ty.clone()),
-                mutable: false,
-            });
-            run.shows.push(Show {
-                line: 0,
-                text: format!("input `{}`", prm.name),
-                term: Some(x),
-                entries: Vec::new(),
-            });
-        }
-        for s in &states {
-            // a state kept in a storage module is read anew at each call
-            if run.stored.contains(s) {
-                continue;
-            }
-            let t = run.stores[s].clone();
-            let entries: Vec<(Sx, Sx, Sx)> = run
-                .e
-                .entries_of(&t)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(p, k, v)| (p, k, v.unwrap_or(a("true"))))
-                .collect();
-            run.shows.push(Show {
-                line: 0,
-                text: format!("state `{}` when the request starts", p.def(*s).name),
-                term: if entries.is_empty() { Some(t) } else { None },
-                entries,
-            });
-        }
+        let (mut run, mut env, states) = self.begin(decisions, pass, &act.params)?;
         if act.locals.iter().any(|l| l.calls.is_some()) {
             return Err(vec![run.error(
                 self.method.span,
@@ -725,6 +638,115 @@ impl Verifier<'_> {
         self.finish(run, what)
     }
 
+    /// A run at the start of the body: the encoder for the pass, the
+    /// inputs named as the code names them, and the module's states.
+    fn begin(
+        &self,
+        decisions: &[bool],
+        pass: Pass,
+        params: &[hir::Param],
+    ) -> Result<(Run<'_, '_>, Env, Vec<DefId>), Vec<Diagnostic>> {
+        let p = self.p;
+        let m = self.def.module;
+        let mut e = match pass {
+            Pass::Bounded => Enc::new(p, self.opts.bound),
+            Pass::Unbounded => Enc::new_unbounded(p),
+            Pass::Pinned(n) => Enc::new_pinned(p, n),
+        };
+        e.acting = Some(m);
+        let mut env = Env::new(m, StateView::Before);
+        let name = p.qualified_name(self.def);
+
+        // the module's states, before
+        let states: Vec<DefId> = (0..p.module(m).defs.len())
+            .map(|i| DefId {
+                module: m,
+                index: i as u32,
+            })
+            .filter(|d| matches!(p.def(*d).kind, DefKind::State(_)))
+            .collect();
+        let mut stores = HashMap::new();
+        for s in &states {
+            let t = e.state(*s, StateView::Before);
+            stores.insert(*s, t);
+        }
+        let (providers, stored) = storage::stored_states(p, m);
+
+        let mut run = Run {
+            v: self,
+            e,
+            env: Env::new(m, StateView::Before),
+            vars: Vec::new(),
+            ctx: self.method.params.first().cloned().unwrap_or_default(),
+            decisions: decisions.to_vec(),
+            taken: Vec::new(),
+            path: Vec::new(),
+            goals: Vec::new(),
+            shows: Vec::new(),
+            stores,
+            fresh: 0,
+            diags: Vec::new(),
+            providers,
+            stored,
+            step: None,
+            committed: None,
+            unknown: None,
+            loop_mark: None,
+            each: None,
+            new_ids: Vec::new(),
+            numbers: Vec::new(),
+        };
+
+        // inputs: the contract's parameters, named as the code names them
+        if self.method.params.len() != params.len() + 1 {
+            return Err(vec![run.error(
+                self.method.span,
+                format!("`{name}` takes ctx and {} parameter(s)", params.len()),
+            )]);
+        }
+        for (prm, code_name) in params.iter().zip(&self.method.params[1..]) {
+            let x = run
+                .e
+                .declare_value(&format!("{name}.{}", prm.name), &prm.ty);
+            let inv = run.e.inv(&prm.ty, x.clone(), &env);
+            let l = run.e.label(self.def, format!("the type of `{}`", prm.name));
+            run.e.assume(Some(l), inv);
+            env.bind(&prm.name, x.clone(), prm.ty.clone());
+            run.vars.push(Var {
+                name: code_name.clone(),
+                val: V::T(x.clone(), prm.ty.clone()),
+                mutable: false,
+            });
+            run.shows.push(Show {
+                line: 0,
+                text: format!("input `{}`", prm.name),
+                term: Some(x),
+                entries: Vec::new(),
+            });
+        }
+        for s in &states {
+            // a state kept in a storage module is read anew at each call
+            if run.stored.contains(s) {
+                continue;
+            }
+            let t = run.stores[s].clone();
+            let entries: Vec<(Sx, Sx, Sx)> = run
+                .e
+                .entries_of(&t)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(p, k, v)| (p, k, v.unwrap_or(a("true"))))
+                .collect();
+            run.shows.push(Show {
+                line: 0,
+                text: format!("state `{}` when the request starts", p.def(*s).name),
+                term: if entries.is_empty() { Some(t) } else { None },
+                entries,
+            });
+        }
+        Ok((run, env, states))
+    }
+
     /// The queries for a path that has run.
     fn finish(&self, mut run: Run<'_, '_>, what: String) -> Result<PathResult, Vec<Diagnostic>> {
         if !run.diags.is_empty() {
@@ -848,6 +870,9 @@ enum V {
     Outcome(&'static str),
     OutcomeVal(&'static str),
     Tag(&'static str),
+    /// `new Map()` for a transaction's reads: empty, or filled by a `for`
+    /// over what `search` found.
+    Rows(Option<Box<read::Rows>>),
 }
 
 #[derive(Clone, Debug)]
@@ -908,6 +933,8 @@ struct Run<'v, 'a> {
     unknown: Option<Span>,
     /// Inside a `while (true)`: how many variables were declared outside.
     loop_mark: Option<usize>,
+    /// Inside a `for` over what `search` found: the ref it is at.
+    each: Option<read::Each>,
     /// Ids from `$.newId()`, unused at every step.
     new_ids: Vec<Sx>,
     /// The whole numbers the code writes, as sizes worth a replay.
@@ -1139,13 +1166,7 @@ impl<'a> Run<'_, 'a> {
                     other => other,
                 }
             }
-            StmtKind::ForOf { .. } => {
-                self.fail(
-                    s.span,
-                    "`for` loops in actions are checked in a later version",
-                );
-                Flow::Continue
-            }
+            StmtKind::ForOf { name, iter, body } => self.for_found(name, iter, body, s.span),
             StmtKind::Throw(_) => {
                 self.show(s.span, "stops with a defect".into(), None);
                 Flow::Throw(s.span)
@@ -1320,7 +1341,19 @@ impl<'a> Run<'_, 'a> {
             ExprKind::Call { callee, args, .. } => self.call(callee, args, want, effects, span),
             ExprKind::Await(inner) => self.eval(inner, want, effects),
             ExprKind::Object(props) => self.object(props, want, span),
+            ExprKind::Array(xs) if xs.is_empty() => {
+                let t = match want.map(|w| self.e.base(w)) {
+                    Some(Ty::List(t)) | Some(Ty::Set(t)) => *t,
+                    _ => Ty::Error,
+                };
+                V::Items(Vec::new(), ItemsKind::Of(t), None)
+            }
             ExprKind::Array(_) => self.fail(span, "array literals"),
+            ExprKind::New { callee, args }
+                if args.is_empty() && matches!(&callee.kind, ExprKind::Var(n) if n == "Map") =>
+            {
+                V::Rows(None)
+            }
             ExprKind::New { .. } => self.fail(
                 span,
                 "`new` here (a transaction's reads and writes are `new Map([[ref, row]])`)",
@@ -1757,6 +1790,12 @@ impl<'a> Run<'_, 'a> {
                 "calls other than `ctx.X.f(..)`, `$.f(..)` and `Module.f(..)`",
             );
         };
+        if name == "set"
+            && let ExprKind::Var(n) = &expr.kind
+            && matches!(self.lookup(n), Some(V::Rows(_)))
+        {
+            return self.rows_set(n, args, span);
+        }
         let recv = self.eval(expr, None, effects);
         match recv {
             V::CtxMod(m) if self.providers.contains(&m) => {

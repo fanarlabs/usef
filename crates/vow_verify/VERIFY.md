@@ -36,6 +36,22 @@ A path without a committed transaction changed nothing, so it is checked at its 
 
 An automatic action's `on` facts must hold where its transaction commits; on a path that commits nothing they decide whether anything was due: where they don't hold, doing nothing is right.
 
+## Reads
+
+A read (`pub fn` with a body) must return exactly what its definition says, at one step: as if the whole read ran there, between other requests. The step is where a transaction it made committed, or else its last storage call. A read that makes no storage call is checked against the state it started with.
+
+A read that needs many rows searches, then gets each row found, and every `get` is a step of its own. So the rows it got needn't be the state at any one moment. The pattern the verifier reads:
+
+    const found = await ctx.Postgres.search(s.place.name, s.where.owner(user));
+    const rows = new Map<Postgres.Ref, Postgres.Row | null>();
+    for (const r of found) rows.set(r, await ctx.Postgres.get(r));
+    const t = await ctx.Postgres.transaction(rows, [{ table, filter, found }], new Map());
+    if (t.ok && t.value._tag === "Committed") return s.values(rows);
+
+The `for` body runs once, for any one ref the search found. Each row its `get` gave is any value of the row's type: what the other requests left at that moment. The read-only transaction commits only where the search still finds the same keys and each of them still holds the row read for it. There `s.values(rows)` is the found values exactly. On a conflict, or an unknown outcome (with no writes, nothing changed either way), the read looks again.
+
+The goal: the result has the same elements as the definition. A map's values have no order, so a list from `m.values` is compared without one. Each element comes from a key on both sides, and both sides must have the same keys with the same values there. Without a bound this is one quantified statement. With one, each listed element must be on the other side at the same key.
+
 A rule that reads another module's state through a function, such as one comparing a stored time with `Clock.now()`, can break while nobody acts: one action can't keep it. Such a rule isn't checked after an action, and the action is reported "not verified", naming the rule.
 
 ## What is assumed on entry
@@ -57,9 +73,10 @@ A counterexample is reported only when the solver's model is exact for the encod
 
 ## The TypeScript subset
 
-- `const`/`let` locals (with optional type annotations), assignment, `if`/`else`, `return`, `while (true)`, `throw`.
+- `const`/`let` locals (with optional type annotations), assignment, `if`/`else`, `return`, `while (true)`, `throw`, `[]`.
+- In a read, `for (const r of found)` over what `search` found, whose body fills a map of reads: `rows.set(r, await ctx.Postgres.get(r))`. Branches, checks and returns inside it, and other loops, are not read yet.
 - `await` on `ctx` calls: the storage module's `get`, `search` and `transaction` (reads and writes as `new Map([[ref, row]])`, scans as `[{ table, filter, found }]`), and other modules' queries such as `ctx.Clock.now()`.
-- The store block's conversions: `todosStore(ctx.Postgres)` and its `place.name`, `ref`, `row`, `value`, `keyOf` and `where.<column>`; a transaction's result through `r.ok && r.value._tag === "Committed"`.
+- The store block's conversions: `todosStore(ctx.Postgres)` and its `place.name`, `ref`, `row`, `value`, `values`, `keyOf` and `where.<column>`; a transaction's result through `r.ok && r.value._tag === "Committed"`.
 - Result objects through the runtime: `$.ok(v)`, `$.err(e)`, error constructors such as `Todos.NotFound(...)`.
 - Record literals and spreads, field access, optional chaining, `??`, `!`, `as T`.
 - `===`/`!==` on primitives, `== null` (after `if (x === null) return ..`, `x` is known to hold a value, as in TypeScript), `&&`, `||`, `!`, `+ - *`, comparisons on numbers.
@@ -79,7 +96,7 @@ None of these is proven, so the report lists each one an action relies on under 
 
 - A replay builds its big state from copies of one value, so a counterexample that needs many different entries at once is not found; the answer then stays a bounded proof, named as such. Replays go up to 300 entries.
 - Without a bound, sums, `.find`, `.sortedBy` and counting a set built by `map` aren't stated yet; a path that needs them falls back to the bounded pass.
-- Reads (`pub fn`) are not verified yet. Each one is reported as "not verified" and makes `vow verify` fail, so a read that leaks data can never come back clean.
-- Calls to other modules' actions, helper functions, `for` loops and a second transaction after a commit are not read yet.
+- A read's result is compared with its definition when both are a collection found by key (like a map's values, filtered), or a single value. An ordered result (`.sortedBy`) is reported as unreadable, never as proven. An opaque read (no body) is reported "not verified".
+- Calls to other modules' actions, helper functions, `for` loops in actions and a second transaction after a commit are not read yet.
 - When the check without a bound runs out of time, a replay is still tried at the sizes the code's own numbers name (a limit of 100 gives a replay on 100 entries), so a counterexample such as the 101st todo let in by a missing scan is still found and confirmed.
 - Number overflow is not modelled.

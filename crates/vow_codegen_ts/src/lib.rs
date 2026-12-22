@@ -644,6 +644,46 @@ impl<'a> Emit<'a> {
             p("Row"),
             p("Name"),
         );
+        // the value a row holds, which `value` and `values` share
+        let fields: Vec<Field> = match (&st.shape, &value_ty) {
+            (StoreShape::Records { .. }, Some(Type::Named { path, args })) => {
+                self.g.fields(path, args).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        if let Some(v) = &value_ty {
+            let vt = self.ty(v);
+            let vp = self.parser(v);
+            let vw = self.encoder(v);
+            let read = |n: &str, ty: &Type| -> String {
+                let r = format!("db.read(columns.{n}, cell(row, columns.{n}))");
+                if matches!(ty, Type::Optional(_)) {
+                    r
+                } else {
+                    format!("$.present({r}, `${{at}}.${{columns.{n}.name}}`)")
+                }
+            };
+            let body = match &st.shape {
+                StoreShape::Records { .. } => {
+                    let mut parts = Vec::new();
+                    for f in &fields {
+                        let n = ident(&f.name);
+                        if st.key_fields.contains(&f.name) {
+                            parts.push(format!("{n}: {}", read("key", &Type::Id)));
+                        } else if has(&f.name) {
+                            parts.push(format!("{n}: {}", read(&f.name, &f.ty)));
+                        }
+                    }
+                    format!("{{\n      {},\n    }}", parts.join(",\n      "))
+                }
+                _ => read("value", v),
+            };
+            let _ = writeln!(
+                self.out,
+                "  /** The value a row holds, checked like input at the door. */\n  const value = (row: {}): {vt} =>\n    $.stored({vp}, {vw}, {body} as unknown as {vt}, at);",
+                p("Row")
+            );
+        }
         self.line("  return {");
         self.line("    place,");
         self.line("    columns,");
@@ -662,13 +702,7 @@ impl<'a> Emit<'a> {
                 p("Ref")
             );
         }
-        // the row a value is saved as, and the value a row holds
-        let fields: Vec<Field> = match (&st.shape, &value_ty) {
-            (StoreShape::Records { .. }, Some(Type::Named { path, args })) => {
-                self.g.fields(path, args).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
+        // the row a value is saved as
         if let Some(k) = &key_ty {
             let kt = self.ty(k);
             let mut cells = vec!["[columns.key.name, db.write(columns.key, k)]".to_string()];
@@ -700,36 +734,17 @@ impl<'a> Emit<'a> {
         }
         if let Some(v) = &value_ty {
             let vt = self.ty(v);
-            let vp = self.parser(v);
-            let vw = self.encoder(v);
-            let read = |n: &str, ty: &Type| -> String {
-                let r = format!("db.read(columns.{n}, cell(row, columns.{n}))");
-                if matches!(ty, Type::Optional(_)) {
-                    r
-                } else {
-                    format!("$.present({r}, `${{at}}.${{columns.{n}.name}}`)")
-                }
-            };
-            let body = match &st.shape {
-                StoreShape::Records { .. } => {
-                    let mut parts = Vec::new();
-                    for f in &fields {
-                        let n = ident(&f.name);
-                        if st.key_fields.contains(&f.name) {
-                            parts.push(format!("{n}: {}", read("key", &Type::Id)));
-                        } else if has(&f.name) {
-                            parts.push(format!("{n}: {}", read(&f.name, &f.ty)));
-                        }
-                    }
-                    format!("{{\n        {},\n      }}", parts.join(",\n        "))
-                }
-                _ => read("value", v),
-            };
-            let _ = writeln!(
-                self.out,
-                "    /** The value a row holds, checked like input at the door. */\n    value: (row: {}): {vt} =>\n      $.stored({vp}, {vw}, {body} as unknown as {vt}, at),",
-                p("Row")
+            self.line(
+                "    /** The value a row holds, checked like input at the door. */\n    value,",
             );
+            if key_ty.is_some() {
+                let _ = writeln!(
+                    self.out,
+                    "    /** The values of the rows read that are there, in no particular order. */\n    values: (rows: ReadonlyMap<{}, {} | null>): ReadonlyArray<{vt}> =>\n      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),",
+                    p("Ref"),
+                    p("Row")
+                );
+            }
         }
         // filters for search, one per column
         let filter = p("Filter");

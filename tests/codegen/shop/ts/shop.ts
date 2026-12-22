@@ -125,6 +125,9 @@ export function pricesStore(db: Postgres.Api) {
   const at = "prices";
   /** The cell a row has for a column; a missing one is a defect. */
   const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
+  /** The value a row holds, checked like input at the door. */
+  const value = (row: Postgres.Row): Money.Amount =>
+    $.stored(Money.parseAmount, Money.wireAmount, $.present(db.read(columns.value, cell(row, columns.value)), `${at}.${columns.value.name}`) as unknown as Money.Amount, at);
   return {
     place,
     columns,
@@ -138,8 +141,10 @@ export function pricesStore(db: Postgres.Api) {
       [columns.value.name, db.write(columns.value, v)],
     ]),
     /** The value a row holds, checked like input at the door. */
-    value: (row: Postgres.Row): Money.Amount =>
-      $.stored(Money.parseAmount, Money.wireAmount, $.present(db.read(columns.value, cell(row, columns.value)), `${at}.${columns.value.name}`) as unknown as Money.Amount, at),
+    value,
+    /** The values of the rows read that are there, in no particular order. */
+    values: (rows: ReadonlyMap<Postgres.Ref, Postgres.Row | null>): ReadonlyArray<Money.Amount> =>
+      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),
     /** The rows whose column holds a value, for search. */
     where: {
       key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),
@@ -164,6 +169,15 @@ export function ordersStore(db: Postgres.Api) {
   const at = "orders";
   /** The cell a row has for a column; a missing one is a defect. */
   const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
+  /** The value a row holds, checked like input at the door. */
+  const value = (row: Postgres.Row): Order =>
+    $.stored(parseOrder, wireOrder, {
+      id: $.present(db.read(columns.key, cell(row, columns.key)), `${at}.${columns.key.name}`),
+      owner: $.present(db.read(columns.owner, cell(row, columns.owner)), `${at}.${columns.owner.name}`),
+      lines: $.present(db.read(columns.lines, cell(row, columns.lines)), `${at}.${columns.lines.name}`),
+      tags: $.present(db.read(columns.tags, cell(row, columns.tags)), `${at}.${columns.tags.name}`),
+      status: $.present(db.read(columns.status, cell(row, columns.status)), `${at}.${columns.status.name}`),
+    } as unknown as Order, at);
   return {
     place,
     columns,
@@ -180,14 +194,10 @@ export function ordersStore(db: Postgres.Api) {
       [columns.status.name, db.write(columns.status, v.status)],
     ]),
     /** The value a row holds, checked like input at the door. */
-    value: (row: Postgres.Row): Order =>
-      $.stored(parseOrder, wireOrder, {
-        id: $.present(db.read(columns.key, cell(row, columns.key)), `${at}.${columns.key.name}`),
-        owner: $.present(db.read(columns.owner, cell(row, columns.owner)), `${at}.${columns.owner.name}`),
-        lines: $.present(db.read(columns.lines, cell(row, columns.lines)), `${at}.${columns.lines.name}`),
-        tags: $.present(db.read(columns.tags, cell(row, columns.tags)), `${at}.${columns.tags.name}`),
-        status: $.present(db.read(columns.status, cell(row, columns.status)), `${at}.${columns.status.name}`),
-      } as unknown as Order, at),
+    value,
+    /** The values of the rows read that are there, in no particular order. */
+    values: (rows: ReadonlyMap<Postgres.Ref, Postgres.Row | null>): ReadonlyArray<Order> =>
+      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),
     /** The rows whose column holds a value, for search. */
     where: {
       key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),

@@ -86,6 +86,14 @@ impl Run<'_, '_> {
                 }
                 _ => self.fail(span, "`value` takes a row the storage module gave"),
             },
+            "values" => match args.first().map(|x| self.eval(x, None, false)) {
+                Some(V::Rows(None)) => V::Items(Vec::new(), super::ItemsKind::Of(vt), None),
+                Some(V::Rows(Some(rows))) if rows.st == st => self.rows_items(&rows),
+                _ => self.fail(
+                    span,
+                    "`values` takes the rows a `for` over what `search` found read",
+                ),
+            },
             "keyOf" => match args.first().map(|x| self.eval(x, None, false)) {
                 Some(V::Ref(s2, k)) if s2 == st => V::T(k, kt),
                 _ => self.fail(span, "`keyOf` takes a ref"),
@@ -119,10 +127,17 @@ impl Run<'_, '_> {
                 let Some(V::Ref(st, k)) = args.first().map(|x| self.eval(x, None, false)) else {
                     return self.fail(span, "`get` takes a ref: `todosStore(..).ref(key)`");
                 };
+                if self.each.is_some() {
+                    return self.get_each(st, k, span);
+                }
                 self.new_step(span);
                 let m = self.stores[&st].clone();
                 V::MaybeRow(st, k.clone(), app("select", vec![m, k]))
             }
+            "search" | "transaction" if self.each.is_some() => self.fail(
+                span,
+                format!("inside a `for` over what `search` found, the verifier reads only `get` (`{name}` is checked in a later version)"),
+            ),
             "search" => {
                 let (Some(t), Some(f)) = (args.first(), args.get(1)) else {
                     return self.fail(span, "`search` takes a table and a filter");
@@ -207,7 +222,13 @@ impl Run<'_, '_> {
     }
 
     /// Whether the entry at `k` of `m` is there and meets the filter.
-    fn matches(&mut self, st: DefId, m: &Sx, k: &Sx, filter: Option<&(String, Sx)>) -> Sx {
+    pub(super) fn matches(
+        &mut self,
+        st: DefId,
+        m: &Sx,
+        k: &Sx,
+        filter: Option<&(String, Sx)>,
+    ) -> Sx {
         let vt = self.value_ty(st);
         let opt = Ty::Optional(Box::new(vt.clone()));
         let sel = app("select", vec![m.clone(), k.clone()]);
@@ -263,8 +284,26 @@ impl Run<'_, '_> {
         let (Some(r0), Some(s0), Some(w0)) = (args.first(), args.get(1), args.get(2)) else {
             return self.fail(span, "`transaction` takes reads, scans and writes");
         };
-        let Some(reads) = self.pairs(r0) else {
-            return V::Undef;
+        // the reads: written out, or filled by a `for` over a search
+        let mut keyed = None;
+        let reads = if matches!(r0.kind, ExprKind::New { .. }) {
+            match self.pairs(r0) {
+                Some(r) => r,
+                None => return V::Undef,
+            }
+        } else {
+            match self.eval(r0, None, false) {
+                V::Rows(rows) => {
+                    keyed = rows;
+                    Vec::new()
+                }
+                _ => {
+                    return self.fail(
+                        r0.span,
+                        "the reads are `new Map([[ref, row]])`, or a map filled by a `for` over what `search` found",
+                    );
+                }
+            }
         };
         let Some(scans) = self.scans(s0) else {
             return V::Undef;
@@ -292,7 +331,11 @@ impl Run<'_, '_> {
                 format!("the transaction at line {line} ends with an unknown outcome"),
                 None,
             );
-            self.unknown = Some(span);
+            // one that writes nothing changed nothing either way, so the
+            // request may simply look again
+            if !writes.is_empty() {
+                self.unknown = Some(span);
+            }
             return V::Outcome("Unknown");
         }
 
@@ -307,6 +350,9 @@ impl Run<'_, '_> {
                 Some(Read::Option(o)) => eq(now, o),
             };
             self.e.assume(None, x);
+        }
+        if let Some(rows) = &keyed {
+            self.assume_rows(rows);
         }
         for (st, filter, found_filter, found_state) in scans {
             let now = self.stores[&st].clone();
