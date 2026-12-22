@@ -20,8 +20,34 @@ export const impl: Shop.Api = {
     }
   },
 
-  async place(_ctx, _lines, _tags) {
-    throw new $.Defect("place is written once loops in actions are verified");
+  async place(ctx, lines, tags) {
+    const user = await ctx.Session.user();
+    if (user === null) return $.err(Shop.NotSignedIn());
+    if (lines.length === 0) return $.err(Shop.EmptyCart());
+    const prices = Shop.pricesStore(ctx.Postgres);
+    const orders = Shop.ordersStore(ctx.Postgres);
+    while (true) {
+      // each line's price, each read at its own moment; the transaction
+      // below holds only if they are all still as read
+      const rows = new Map<Postgres.Ref, Postgres.Row | null>();
+      for (const line of lines) {
+        const ref = prices.ref(line.sku);
+        rows.set(ref, await ctx.Postgres.get(ref));
+      }
+      const missing = lines.find((l) => $.get(rows, prices.ref(l.sku)) === null) ?? null;
+      if (missing !== null) {
+        // the price was missing at one moment: check that moment holds
+        const t = await ctx.Postgres.transaction(rows, [], new Map());
+        if (t.ok && t.value._tag === "Committed") return $.err(Shop.UnknownSku(missing.sku));
+      } else {
+        const order: Shop.Order = { id: $.newId(), owner: user, lines, tags, status: { _tag: "Open" } };
+        const ref = orders.ref(order.id);
+        rows.set(ref, null);
+        const r = await ctx.Postgres.transaction(rows, [], new Map([[ref, orders.row(order.id, order)]]));
+        if (r.ok && r.value._tag === "Committed") return $.ok(order);
+        if (r.ok && r.value._tag === "Unknown") throw new $.Defect("Postgres lost the connection during COMMIT");
+      }
+    }
   },
 
   async cancel(ctx, id, reason) {

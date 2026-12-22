@@ -52,6 +52,20 @@ The `for` body runs once, for any one ref the search found. Each row its `get` g
 
 The goal: the result has the same elements as the definition. A map's values have no order, so a list from `m.values` is compared without one. Each element comes from a key on both sides, and both sides must have the same keys with the same values there. Without a bound this is one quantified statement. With one, each listed element must be on the other side at the same key.
 
+## Loops in actions
+
+An action may read a row per input element the same way, with a `for` over an input list or set: shop's `place` gets each line's price, then commits only where every price it read is still there.
+
+    for (const line of lines) {
+      const ref = prices.ref(line.sku);
+      rows.set(ref, await ctx.Postgres.get(ref));
+    }
+    const missing = lines.find((l) => $.get(rows, prices.ref(l.sku)) === null) ?? null;
+
+With a bound, the list's elements are listed and each gets its own case; without one, the body is read once for any element. A row is looked up with `$.get(rows, ref)`, which finds a key by value. `rows.get(ref)` is refused: a JavaScript `Map` finds an object key by identity, so a ref built again finds nothing (the node tests caught exactly this). `.find` and `.any` over an input list work at any size: `find` gives the first matching element, stated with a first index.
+
+A record built from the code's own values, such as `{ id, owner: user, lines, tags, status }`, needs only the facts of the fields that aren't already of the field's type, plus the type's rules (`distinctSkus` here, which follows from the input's own type `Cart`).
+
 A rule that reads another module's state through a function, such as one comparing a stored time with `Clock.now()`, can break while nobody acts: one action can't keep it. Such a rule isn't checked after an action, and the action is reported "not verified", naming the rule.
 
 ## What is assumed on entry
@@ -76,14 +90,14 @@ A counterexample is reported only when the solver's model is exact for the encod
 ## The TypeScript subset
 
 - `const`/`let` locals (with optional type annotations), assignment, `if`/`else`, `return`, `while (true)`, `throw`, `[]`.
-- In a read, `for (const r of found)` over what `search` found, whose body fills a map of reads: `rows.set(r, await ctx.Postgres.get(r))`. Branches, checks and returns inside it, and other loops, are not read yet.
+- `for (const r of found)` over what `search` found, or `for (const x of list)` over an input list or set, whose body fills a map of reads: `rows.set(ref, await ctx.Postgres.get(ref))`, looked up with `$.get(rows, ref)`. Branches, checks and returns inside it are not read yet.
 - `await` on `ctx` calls: the storage module's `get`, `search` and `transaction` (reads and writes as `new Map([[ref, row]])`, scans as `[{ table, filter, found }]`), and other modules' queries such as `ctx.Clock.now()`.
 - The store block's conversions: `todosStore(ctx.Postgres)` and its `place.name`, `ref`, `row`, `value`, `values`, `keyOf` and `where.<column>`; a transaction's result through `r.ok && r.value._tag === "Committed"`.
 - Result objects through the runtime: `$.ok(v)`, `$.err(e)`, error constructors such as `Todos.NotFound(...)`.
 - Record literals and spreads, field access, optional chaining, `??`, `!`, `as T`.
 - Variants of contract types: `{ _tag: "Cancelled", reason }` builds one, and `x._tag === "Open"` tests one.
 - `===`/`!==` on primitives, `== null` (after `if (x === null) return ..`, `x` is known to hold a value, as in TypeScript), `&&`, `||`, `!`, `+ - *`, comparisons on numbers.
-- Collection helpers over state entries: `$.count`, `$.any`, `$.all`, `.filter`, `.some`, `.every`, `.map`.
+- Collection helpers over state entries and input lists: `$.count`, `$.any`, `$.all`, `.filter`, `.some`, `.every`, `.map`, `.find`, `.length`.
 
 Rejected on purpose, because their JavaScript meaning differs from the contract's: `==` with anything but `null`, `===` on records, `/`, string `.length` and string `<`/`>`, and writes used as values.
 
@@ -99,8 +113,9 @@ None of these is proven, so the report lists each one an action relies on under 
 
 - Counterexamples involving Std text types such as `Text.Nfc` (shop's `Label`) are often out of reach in time: the solver must find strings for which the trusted text lemmas hold. Such a bug is answered "unknown", never "proven".
 - A replay builds its big state from copies of one value, so a counterexample that needs many different entries at once is not found; the answer then stays a bounded proof, named as such. Replays go up to 300 entries.
-- Without a bound, sums, `.find`, `.sortedBy` and counting a set built by `map` aren't stated yet; a path that needs them falls back to the bounded pass.
+- Without a bound, sums, `.sortedBy` and counting a set built by `map` aren't stated yet; a path that needs them falls back to the bounded pass.
 - A read's result is compared with its definition when both are a collection found by key (like a map's values, filtered), or a single value. An ordered result (`.sortedBy`) is reported as unreadable, never as proven. An opaque read (no body) is reported "not verified".
-- Calls to other modules' actions, helper functions, `for` loops in actions and a second transaction after a commit are not read yet.
+- Calls to other modules' actions, helper functions and a second transaction after a commit are not read yet.
+- Shop's `place` is proven up to 3 entries; without a bound its paths run out of time, mostly on `Money` amounts and `Label` text in the order's facts.
 - When the check without a bound runs out of time, a replay is still tried at the sizes the code's own numbers name (a limit of 100 gives a replay on 100 entries), so a counterexample such as the 101st todo let in by a missing scan is still found and confirmed.
 - Number overflow is not modelled.

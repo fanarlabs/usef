@@ -3,6 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import * as $ from "./shop/ts/runtime.js";
 import * as Shop from "./shop/ts/shop.js";
 import { api } from "./shop/ts/api.js";
@@ -66,4 +67,53 @@ test("open lists the open orders at one moment, though a cancel runs between its
   const open = await ana["Shop.open"](undefined);
   assert.ok(open.ok);
   assert.deepEqual(open.value.map((o) => o.id), ["o2"]);
+});
+
+function price(db: MemoryPostgres, sku: string, amount: string) {
+  const s = Shop.pricesStore(db);
+  db.rows.push([s.ref(sku as Shop.Sku), s.row(sku as Shop.Sku, amount as never)]);
+}
+
+const apple = { sku: "apple", qty: 2, price: "1.50" };
+const pear = { sku: "pear", qty: 1, price: "0.80" };
+
+test("place saves an open order for the signed-in user, and open lists it", async () => {
+  const db = new MemoryPostgres();
+  price(db, "apple", "1.50");
+  price(db, "pear", "0.80");
+  const ana = app("ana", db);
+  const placed = await ana["Shop.place"]({ lines: [apple, pear], tags: ["gift"] });
+  assert.ok(placed.ok, inspect(placed));
+  assert.equal(placed.value.owner, "ana");
+  assert.deepEqual(placed.value.status, { _tag: "Open" });
+  const open = await ana["Shop.open"](undefined);
+  assert.ok(open.ok);
+  assert.deepEqual(open.value.map((o) => o.id), [placed.value.id]);
+});
+
+test("place refuses a signed-out user, an empty cart and an unknown SKU", async () => {
+  const db = new MemoryPostgres();
+  price(db, "apple", "1.50");
+  assert.deepEqual(await app(null, db)["Shop.place"]({ lines: [apple], tags: [] }), { ok: false, error: { _tag: "Shop.NotSignedIn" } });
+  const ana = app("ana", db);
+  assert.deepEqual(await ana["Shop.place"]({ lines: [], tags: [] }), { ok: false, error: { _tag: "Shop.EmptyCart" } });
+  assert.deepEqual(await ana["Shop.place"]({ lines: [apple, pear], tags: [] }), { ok: false, error: { _tag: "Shop.UnknownSku", sku: "pear" } });
+  assert.equal(db.rows.length, 1);
+});
+
+test("place rejects a cart with the same SKU twice at the door", async () => {
+  const db = new MemoryPostgres();
+  price(db, "apple", "1.50");
+  const r = await app("ana", db)["Shop.place"]({ lines: [apple, apple], tags: [] });
+  assert.equal(r.ok, false);
+  assert.equal(db.rows.length, 1);
+});
+
+test("place tries again after a conflict, and saves one order", async () => {
+  const db = new MemoryPostgres();
+  price(db, "apple", "1.50");
+  db.next.push("Conflict");
+  const placed = await app("ana", db)["Shop.place"]({ lines: [apple], tags: [] });
+  assert.ok(placed.ok);
+  assert.equal(db.rows.length, 2);
 });

@@ -1211,6 +1211,34 @@ impl<'a> Enc<'a> {
         r
     }
 
+    /// A record type's rules alone, about the value `x`, without its
+    /// fields' own facts.
+    pub fn record_rules(&mut self, ty: &Ty, x: Sx) -> Sx {
+        let Ty::Named { def, args } = self.base(ty) else {
+            return tru();
+        };
+        let DefKind::Type(t) = &self.p.def(def).kind else {
+            return tru();
+        };
+        let TypeBody::Record { fields, rules } = &t.body else {
+            return tru();
+        };
+        let fields: Vec<(String, Ty)> = fields
+            .iter()
+            .map(|f| (f.name.clone(), f.ty.subst(&args)))
+            .collect();
+        let rules: Vec<hir::Expr> = rules.iter().map(|r| r.expr.clone()).collect();
+        let mut renv = Env::new(def.module, StateView::Before);
+        renv.targs = args.clone();
+        for (f, t) in &fields {
+            if let Some((sel, _)) = self.select_field(ty, x.clone(), f) {
+                renv.bind(f, sel, t.clone());
+            }
+        }
+        let out: Vec<Sx> = rules.iter().map(|r| self.ex(r, &renv)).collect();
+        and(out)
+    }
+
     fn inv_inner(&mut self, ty: &Ty, x: Sx, env: &Env) -> Sx {
         match ty {
             Ty::Id => {

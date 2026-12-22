@@ -46,6 +46,19 @@ export interface Line {
 export const parseLine: $.Parser<Line> = $.record({ sku: parseSku, qty: parseQty, price: Money.parseAmount });
 export const wireLine: $.Wire<Line> = $.wire.record({ sku: wireSku, qty: wireQty, price: Money.wireAmount });
 
+export type Cart = $.Brand<ReadonlyArray<Line>, "Shop.Cart">;
+function checkCart(it: ReadonlyArray<Line>): string | null {
+  if (!($.isDistinct($.map(it, ((l: Line) => l.sku))))) return "it.map { l -> l.sku }.isDistinct()";
+  return null;
+}
+/** Check a value: the Cart it is, or what it breaks. */
+export function makeCart(it: ReadonlyArray<Line>, at = "value"): $.Result<Cart, $.Invalid> {
+  const bad = checkCart(it);
+  return bad === null ? $.ok(it as Cart) : $.invalid(at, bad);
+}
+export const parseCart: $.Parser<Cart> = $.refine($.list(parseLine), makeCart);
+export const wireCart: $.Wire<Cart> = $.wire.list(wireLine);
+
 export type Status =
   | { readonly _tag: "Open" }
   | { readonly _tag: "Paid"; readonly at: $.Time }
@@ -229,7 +242,7 @@ export interface Api {
   /** reads state */
   open(ctx: { readonly Postgres: Postgres.Api }): Promise<ReadonlyArray<Order>>;
   /** action */
-  place(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }, lines: ReadonlyArray<Line>, tags: ReadonlySet<Label>): Promise<$.Result<Order, NotSignedIn | EmptyCart | UnknownSku>>;
+  place(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }, lines: Cart, tags: ReadonlySet<Label>): Promise<$.Result<Order, NotSignedIn | EmptyCart | UnknownSku>>;
   /** action */
   cancel(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }, id: $.Id, reason: Label): Promise<$.Result<void, NotSignedIn | NotOpen | NotYours>>;
 }

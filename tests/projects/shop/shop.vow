@@ -16,6 +16,9 @@ pub type Line {
   price : Money.Amount
 }
 
+// A cart: no SKU twice, as an order needs
+pub type Cart = List<Line> { it.map { l -> l.sku }.isDistinct() }
+
 pub type Status {
   Open
   Paid { at: Time }
@@ -72,7 +75,7 @@ pub fn summary(o: Order, label: Label, n: Number.Nat): String =
 pub fn open(): List<Order> =
   orders.values.filter { it.status is Status.Open }
 
-pub action place(lines: List<Line>, tags: Set<Label>)
+pub action place(lines: Cart, tags: Set<Label>)
   -> order: Order
   errors NotSignedIn | EmptyCart | UnknownSku
 {
