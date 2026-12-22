@@ -52,7 +52,7 @@ None of these is proven, so the report lists each one an action relies on under 
 
 - External reads (`Clock.now()`, the session) return the same value within one request.
 - `$.newId()` returns an id that is valid and not yet used in any id-keyed state. This is a trust: it holds for random 128-bit ids but is not proven.
-- One request at a time: no interleaving with other requests.
+- One request at a time: no interleaving with other requests. Until other requests are modelled, `vow verify` reports every action's proof as "not verified: proven for one request at a time" and fails, because a proof that ignores concurrent requests isn't a pass.
 
 ## Limits of this first slice
 
