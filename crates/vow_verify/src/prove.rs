@@ -323,6 +323,17 @@ impl Verifier<'_> {
             }
         }
         paths.sort_by(|a, b| a.taken.cmp(&b.taken));
+        // code that only ever stops keeps every contract, and does nothing
+        if paths
+            .iter()
+            .all(|r| r.what.starts_with("the path that stops"))
+        {
+            return Ok(Ok(Verdict::NotVerified {
+                reason:
+                    "every path stops with a defect, so the code never does what the contract says"
+                        .into(),
+            }));
+        }
         let mut unexamined = Vec::new();
         let mut bounded = Vec::new();
         for r in &paths {
@@ -581,7 +592,30 @@ impl Verifier<'_> {
                         DefKind::State(d) => d.ty.clone(),
                         _ => continue,
                     };
-                    let inv = run.e.inv(&ty, now, &aenv);
+                    // a stored state had its type at the commit step, so
+                    // only what the transaction wrote can break it
+                    let inv = if run.stored.contains(s) && run.committed.is_some() {
+                        let kt = run.key_ty(*s);
+                        let vt = run.value_ty(*s);
+                        let writes: Vec<(Sx, Option<Sx>)> = run
+                            .written
+                            .iter()
+                            .filter(|(st, _, _)| st == s)
+                            .map(|(_, k, v)| (k.clone(), v.clone()))
+                            .collect();
+                        let mut parts = Vec::new();
+                        for (k, v) in writes {
+                            parts.push(run.e.inv(&kt, k, &aenv));
+                            if let Some(v) = v
+                                && !run.typed.contains(&v)
+                            {
+                                parts.push(run.e.inv(&vt, v, &aenv));
+                            }
+                        }
+                        and(parts)
+                    } else {
+                        run.e.inv(&ty, now, &aenv)
+                    };
                     run.goal(
                         format!("every value in `{}` has its type after", p.def(*s).name),
                         inv,
@@ -695,6 +729,8 @@ impl Verifier<'_> {
             each: None,
             new_ids: Vec::new(),
             numbers: Vec::new(),
+            written: Vec::new(),
+            typed: Vec::new(),
         };
 
         // inputs: the contract's parameters, named as the code names them
@@ -873,6 +909,8 @@ enum V {
     /// `new Map()` for a transaction's reads: empty, or filled by a `for`
     /// over what `search` found.
     Rows(Option<Box<read::Rows>>),
+    /// `x._tag` of a contract variant value: the value and its type.
+    VariantTag(Sx, Ty),
 }
 
 #[derive(Clone, Debug)]
@@ -939,6 +977,12 @@ struct Run<'v, 'a> {
     new_ids: Vec<Sx>,
     /// The whole numbers the code writes, as sizes worth a replay.
     numbers: Vec<usize>,
+    /// What committed transactions wrote: state, key, value (none to
+    /// delete).
+    written: Vec<(DefId, Sx, Option<Sx>)>,
+    /// Values whose type's facts are goals already (records the code
+    /// built), so they hold wherever the path keeps its contract.
+    typed: Vec<Sx>,
 }
 
 impl<'a> Run<'_, 'a> {
@@ -1453,6 +1497,7 @@ impl<'a> Run<'_, 'a> {
                 _ => self.fail(span, format!("a transaction's result has no `{name}`")),
             },
             V::OutcomeVal(t) if name == "_tag" => V::Tag(t),
+            V::T(x, t) if name == "_tag" && self.variants_of(&t).is_some() => V::VariantTag(x, t),
             V::MaybeRow(..) | V::Row(..) => self.fail(
                 span,
                 "a row is read through the store: `todosStore(..).value(row)`, after `row === null`",
@@ -1595,6 +1640,21 @@ impl<'a> Run<'_, 'a> {
                 let l = self.eval(lhs, None, false);
                 let r = self.eval(rhs, None, false);
                 let x = match (l, r) {
+                    (V::VariantTag(x, t), _) | (_, V::VariantTag(x, t)) => {
+                        let lit = match (&lhs.kind, &rhs.kind) {
+                            (ExprKind::String(x), _) | (_, ExprKind::String(x)) => x.clone(),
+                            _ => return self.fail(span, "compare `_tag` with a string"),
+                        };
+                        match self.is_variant(x, &t, &lit) {
+                            Some(x) => x,
+                            None => {
+                                return self.fail(
+                                    span,
+                                    format!("`{}` has no variant `{lit}`", type_name(self.v.p, &t)),
+                                );
+                            }
+                        }
+                    }
                     (V::Tag(t), _) | (_, V::Tag(t)) => {
                         let lit = match (&lhs.kind, &rhs.kind) {
                             (ExprKind::String(x), _) | (_, ExprKind::String(x)) => x.clone(),
@@ -1700,6 +1760,11 @@ impl<'a> Run<'_, 'a> {
         let Ty::Named { def, args } = self.e.base(&want) else {
             return self.fail(span, "an object literal must build a contract record");
         };
+        if let DefKind::Type(t) = &self.v.p.def(def).kind
+            && let TypeBody::Variants(vs) = &t.body
+        {
+            return self.variant_object(def, &args, vs, props, span);
+        }
         let fields: Vec<(String, Ty)> = match &self.v.p.def(def).kind {
             DefKind::Type(t) => match &t.body {
                 TypeBody::Record { fields, .. } => fields
@@ -1711,6 +1776,9 @@ impl<'a> Run<'_, 'a> {
             _ => return self.fail(span, "an object literal must build a contract record"),
         };
         let mut vals: HashMap<String, Sx> = HashMap::new();
+        // fields copied from a value of this very type, which has its
+        // facts already
+        let mut copied: Vec<String> = Vec::new();
         for p in props {
             match p {
                 Prop::Spread(x) => {
@@ -1720,10 +1788,14 @@ impl<'a> Run<'_, 'a> {
                         self.fail(x.span, "a spread needs a record");
                         continue;
                     };
+                    let same = self.e.base(&t) == self.e.base(&want);
                     for (f, ft) in &fields {
                         if let Some((s, st)) = self.select(&t, term.clone(), f, x.span) {
                             let s = self.e.coerce(s, &st, ft);
                             vals.insert(f.clone(), s);
+                            if same && !copied.contains(f) {
+                                copied.push(f.clone());
+                            }
                         }
                     }
                 }
@@ -1738,6 +1810,7 @@ impl<'a> Run<'_, 'a> {
                     let v = self.eval(value, Some(&ft), false);
                     let x = self.term_of(v, &ft, value.span, &format!("field `{name}`"));
                     vals.insert(name.clone(), x);
+                    copied.retain(|f| f != name);
                 }
             }
         }
@@ -1752,6 +1825,9 @@ impl<'a> Run<'_, 'a> {
             def,
             args: args.clone(),
         };
+        if !copied.is_empty() {
+            return self.copy_record(def, &ty, &fields, &copied, args_e, &vals, span);
+        }
         let c = hir::Expr {
             kind: hir::ExprKind::Construct {
                 def,
@@ -1773,7 +1849,192 @@ impl<'a> Run<'_, 'a> {
             ),
             inv,
         );
+        self.typed.push(x.clone());
         V::T(x, ty)
+    }
+
+    /// `{ ...old, f: v }`: a record of the type of `old`, so the fields
+    /// copied keep their facts, and only the new fields' facts and the
+    /// rules that read them are goals.
+    #[allow(clippy::too_many_arguments)]
+    fn copy_record(
+        &mut self,
+        def: DefId,
+        ty: &Ty,
+        fields: &[(String, Ty)],
+        copied: &[String],
+        args_e: Vec<hir::Expr>,
+        vals: &HashMap<String, Sx>,
+        span: Span,
+    ) -> V {
+        let c = hir::Expr {
+            kind: hir::ExprKind::Construct {
+                def,
+                variant: None,
+                args: args_e,
+            },
+            ty: ty.clone(),
+            span: Span::at(0),
+        };
+        let env = self.env.clone();
+        let x = self.e.ex(&c, &env);
+        let changed: Vec<&(String, Ty)> =
+            fields.iter().filter(|(f, _)| !copied.contains(f)).collect();
+        // a rule that reads a new field is checked as a whole
+        let file = self.v.p.module(def.module).file;
+        let rules_read_new = match &self.v.p.def(def).kind {
+            DefKind::Type(t) => match &t.body {
+                TypeBody::Record { rules, .. } => rules.iter().any(|r| {
+                    let text = (self.v.contract)(file, r.span);
+                    changed.iter().any(|(f, _)| mentions_word(&text, f))
+                }),
+                _ => true,
+            },
+            _ => true,
+        };
+        let inv = if rules_read_new {
+            self.e.inv(ty, x.clone(), &env)
+        } else {
+            let parts: Vec<Sx> = changed
+                .iter()
+                .map(|(f, ft)| self.e.inv(ft, vals[f].clone(), &env))
+                .collect();
+            and(parts)
+        };
+        let line = self.line(span);
+        self.goal(
+            format!(
+                "the `{}` built at line {line} meets its type's facts and rules",
+                type_name(self.v.p, ty)
+            ),
+            inv,
+        );
+        self.typed.push(x.clone());
+        V::T(x, ty.clone())
+    }
+
+    /// `{ _tag: "Cancelled", reason }`: a variant of a contract type.
+    fn variant_object(
+        &mut self,
+        def: DefId,
+        args: &[Ty],
+        vs: &[hir::Variant],
+        props: &[Prop],
+        span: Span,
+    ) -> V {
+        let tag = props.iter().find_map(|p| match p {
+            Prop::Field { name, value } if name == "_tag" => match &value.kind {
+                ExprKind::String(t) => Some(t.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let Some(tag) = tag else {
+            return self.fail(span, "a variant is built with `_tag: \"Name\"` written out");
+        };
+        let Some(v) = vs.iter().find(|v| v.name == tag) else {
+            return self.fail(
+                span,
+                format!("`{}` has no variant `{tag}`", self.v.p.def(def).name),
+            );
+        };
+        let fields: Vec<(String, Ty)> = v
+            .fields
+            .iter()
+            .flatten()
+            .map(|f| (f.name.clone(), f.ty.subst(args)))
+            .collect();
+        let mut vals: HashMap<String, Sx> = HashMap::new();
+        for p in props {
+            match p {
+                Prop::Field { name, .. } if name == "_tag" => {}
+                Prop::Field { name, value } => {
+                    let Some((_, ft)) = fields.iter().find(|(f, _)| f == name).cloned() else {
+                        self.fail(value.span, format!("`{tag}` has no field `{name}`"));
+                        continue;
+                    };
+                    let v = self.eval(value, Some(&ft), false);
+                    let x = self.term_of(v, &ft, value.span, &format!("field `{name}`"));
+                    vals.insert(name.clone(), x);
+                }
+                Prop::Spread(x) => {
+                    self.fail(
+                        x.span,
+                        "a spread in a variant is checked in a later version",
+                    );
+                }
+            }
+        }
+        let mut args_e = Vec::new();
+        for (f, ft) in &fields {
+            let Some(x) = vals.get(f).cloned() else {
+                return self.fail(span, format!("field `{f}` is missing"));
+            };
+            args_e.push(self.bind(x, ft));
+        }
+        let ty = Ty::Named {
+            def,
+            args: args.to_vec(),
+        };
+        let c = hir::Expr {
+            kind: hir::ExprKind::Construct {
+                def,
+                variant: Some(tag),
+                args: args_e,
+            },
+            ty: ty.clone(),
+            span: Span::at(0),
+        };
+        let env = self.env.clone();
+        let x = self.e.ex(&c, &env);
+        let inv = self.e.inv(&ty, x.clone(), &env);
+        let line = self.line(span);
+        self.goal(
+            format!(
+                "the `{}` built at line {line} meets its type's facts",
+                type_name(self.v.p, &ty)
+            ),
+            inv,
+        );
+        self.typed.push(x.clone());
+        V::T(x, ty)
+    }
+
+    /// The variants of a contract type, if it has them.
+    fn variants_of(&mut self, t: &Ty) -> Option<DefId> {
+        let Ty::Named { def, .. } = self.e.base(t) else {
+            return None;
+        };
+        match &self.v.p.def(def).kind {
+            DefKind::Type(td) if matches!(td.body, TypeBody::Variants(_)) => Some(def),
+            _ => None,
+        }
+    }
+
+    /// Whether `x` is the variant named `tag`.
+    fn is_variant(&mut self, x: Sx, t: &Ty, tag: &str) -> Option<Sx> {
+        let def = self.variants_of(t)?;
+        let DefKind::Type(td) = &self.v.p.def(def).kind else {
+            return None;
+        };
+        let TypeBody::Variants(vs) = &td.body else {
+            return None;
+        };
+        if !vs.iter().any(|v| v.name == tag) {
+            return None;
+        }
+        let var = self.bind(x, t);
+        let e = hir::Expr {
+            kind: hir::ExprKind::Is {
+                expr: Box::new(var),
+                ty: def,
+                variant: tag.to_string(),
+            },
+            ty: Ty::Bool,
+            span: Span::at(0),
+        };
+        let env = self.env.clone();
+        Some(self.e.ex(&e, &env))
     }
 
     fn call(
@@ -2583,6 +2844,14 @@ fn visit(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr)) {
 
 /// `x === null` or `x == null` (true: null when the test holds), and
 /// `!==`/`!=` (false), on a plain variable.
+/// Whether `text` has `word` as a whole word.
+fn mentions_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(i, _)| {
+        let ok = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        ok(text[..i].chars().next_back()) && ok(text[i + word.len()..].chars().next())
+    })
+}
+
 fn null_test(e: &ir::Expr) -> Option<(String, bool)> {
     let ExprKind::Binary { op, lhs, rhs } = &e.kind else {
         return None;

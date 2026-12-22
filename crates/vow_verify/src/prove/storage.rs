@@ -539,6 +539,7 @@ impl Run<'_, '_> {
 
     /// The state after a write at `k`: the value, or none.
     pub(super) fn write_entry(&mut self, st: DefId, k: Sx, new: Option<Sx>, span: Span) {
+        self.written.push((st, k.clone(), new.clone()));
         let ty = match &self.v.p.def(st).kind {
             DefKind::State(d) => d.ty.clone(),
             _ => return,
