@@ -76,6 +76,13 @@ An action may read a row per input element the same way, with a `for` over an in
 
 With a bound, the list's elements are listed and each gets its own case; without one, the body is read once for any element. A row is looked up with `$.get(rows, ref)`, which finds a key by value. `rows.get(ref)` is refused: a JavaScript `Map` finds an object key by identity, so a ref built again finds nothing (the node tests caught exactly this). `.find` and `.any` over an input list work at any size: `find` gives the first matching element, stated with a first index.
 
+Two things in that code are tied to the contract by facts the encoding states for every size (`vow_logic/BUILTIN.md`, each proven there, not assumed):
+
+- The code counts what its search returned (`$.count(orders.values(rows), ...)`), and the contract counts over the whole state (`before.openFor(user)`). Where the transaction confirms the search and the rows, both count the same keys, so they are the same number (SUBSET).
+- `missing` is the first line whose row the loop read as missing, and the contract's `lines.find { it.sku !in before.prices }` is the first line missing from the state. Where the transaction confirms the rows, the same lines match, so they are the same line (FIRST).
+
+Neither fact is about shop: any two counts, and any two finds, are compared the same way. With them shop's `place` is proven for every state, and so is `borrow` in the library example (`tests/projects/library`, at most 2 loans out per reader, the first book not in the catalog reported). Take away what the facts rest on and nothing is proven: counting something else, a limit one too high, a transaction that doesn't confirm the search or the rows, a find for the wrong thing (`crates/vow_verify_ts/tests/library.rs` and `shop.rs` plant each).
+
 A record built from the code's own values, such as `{ id, owner: user, lines, tags, status }`, needs only the facts of the fields that aren't already of the field's type, plus the type's rules (`distinctSkus` here, which follows from the input's own type `Cart`).
 
 A rule that reads another module's state through a function, such as one comparing a stored time with `Clock.now()`, can break while nobody acts: one action can't keep it. Such a rule isn't checked after an action, and the action is reported "not verified", naming the rule.
@@ -141,6 +148,6 @@ None of these is proven, so the report lists each one an action relies on under 
 - Without a bound, sums and sorts over lists are stated (see `vow_logic/ENCODING.md`), but sums over sets and maps, sorting a filtered list and counting a set built by `map` aren't yet; a path that needs them falls back to the bounded pass.
 - A read's result is compared with its definition when both are a collection found by key (like a map's values, filtered), or a single value. An ordered result (`.sortedBy`) is reported as unreadable, never as proven. An opaque read (no body) is reported "not verified".
 - Helper functions and a second transaction after a commit are not read yet. A call to another module's action that can fail (has `fails` lines) is not read yet, and the callee's `then` isn't used: its result is known only by its type.
-- Shop's `place` is proven up to 3 entries; without a bound its paths run out of time, mostly on `Money` amounts and `Label` text in the order's facts.
+- A planted bug in an action like shop's `place` or the library's `borrow` is never proven, but the solver usually can't build the example in time either (many storage steps, each with its own state), so the answer is "unknown" and not a counterexample with a trace.
 - When the check without a bound runs out of time, a replay is still tried at the sizes the code's own numbers name (a limit of 100 gives a replay on 100 entries), so a counterexample such as the 101st todo let in by a missing scan is still found and confirmed.
 - Number overflow is not modelled.

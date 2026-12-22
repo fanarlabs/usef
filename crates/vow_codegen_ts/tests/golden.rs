@@ -95,6 +95,11 @@ fn tips() {
 }
 
 #[test]
+fn library() {
+    golden("library");
+}
+
+#[test]
 fn output_is_deterministic() {
     let a = generate("shop");
     let b = generate("shop");

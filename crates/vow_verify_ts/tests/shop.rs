@@ -141,8 +141,47 @@ fn a_read_without_its_check_is_caught() {
 #[test]
 fn place_is_proven() {
     let Some(all) = verify(IMPL) else { return };
+    // for every state: the count through the search and the first
+    // missing price are tied to the contract's by the built-in facts
+    // (`crates/vow_logic/BUILTIN.md`)
     let v = verdict(&all, "Shop.place");
-    assert!(matches!(v, Verdict::Proven { .. }), "{v:?}");
+    assert!(proven_for_every_state(v), "{v:?}");
+}
+
+/// The built-in facts must not let a wrong count or an unconfirmed search
+/// through: each of these is the right code with one of the things the
+/// proof rests on taken away.
+#[test]
+fn counting_every_order_as_open_is_caught() {
+    let code = plant(
+        "(o) => o.status._tag === \"Open\");\n      for (const line of lines)",
+        "(o) => true);\n      for (const line of lines)",
+    );
+    breaks(&code, "Shop.place", "TooManyOpen");
+}
+
+#[test]
+fn placing_without_confirming_the_search_is_caught() {
+    let code = plant(
+        "[{ table: orders.place.name, filter: mine, found }], new Map([[ref",
+        "[], new Map([[ref",
+    );
+    breaks(&code, "Shop.place", "openPerUser");
+}
+
+#[test]
+fn refusing_on_rows_nobody_confirmed_is_caught() {
+    let code = plant(
+        "} else if (open >= 100) {\n        const t = await ctx.Postgres.transaction(rows, ",
+        "} else if (open >= 100) {\n        const t = await ctx.Postgres.transaction(new Map(), ",
+    );
+    breaks(&code, "Shop.place", "TooManyOpen");
+}
+
+#[test]
+fn finding_a_line_that_has_its_price_is_caught() {
+    let code = plant("=== null) ?? null;", "!== null) ?? null;");
+    breaks(&code, "Shop.place", "UnknownSku");
 }
 
 #[test]

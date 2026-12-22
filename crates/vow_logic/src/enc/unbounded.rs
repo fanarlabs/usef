@@ -44,6 +44,17 @@ pub(crate) struct CountFn {
     key_sort: Sx,
 }
 
+/// One `.find` over a list: its result, and what makes an index a match
+/// and gives its element, over the bound variable `var`.
+#[derive(Clone, Debug)]
+pub(crate) struct FindRec {
+    out: Sx,
+    sort: Sx,
+    var: Sx,
+    hit: Sx,
+    elem: Sx,
+}
+
 /// A write the encoder knows: `named` is `base` with `key` set to `val`.
 #[derive(Clone, Debug)]
 pub(crate) struct KnownStore {
@@ -52,6 +63,9 @@ pub(crate) struct KnownStore {
     key: Sx,
     sort: Sx,
 }
+
+/// The most counts, or finds, the pairwise facts are stated for.
+const MAX_PAIRED: usize = 8;
 
 /// The quantifier that finishes an operation over a collection.
 pub(crate) enum Q {
@@ -364,7 +378,109 @@ impl Enc<'_> {
             eq(out.clone(), self.some(ty, at(&it.elem, &n))),
         ]);
         self.side(ite(any, first, eq(out.clone(), none)));
+        self.register_find(out.clone(), ty, &b.var, hit, it.elem.clone());
         out
+    }
+
+    /// Tell the encoder that `out` is the first element of a list to
+    /// match: `hit` says whether the index `var` is in the list and
+    /// matches, and `elem` is the element there. Two finds whose matches
+    /// agree are then known to agree (see `find_lemmas`).
+    pub fn register_find(&mut self, out: Sx, ty: &Ty, var: &Sx, hit: Sx, elem: Sx) {
+        if !self.unbounded || !self.scopes.is_empty() {
+            return;
+        }
+        let sort = self.sort(ty);
+        self.finds.push(FindRec {
+            out,
+            sort,
+            var: var.clone(),
+            hit,
+            elem,
+        });
+    }
+
+    /// Two counts, one never more than the other when everything it
+    /// counts is counted by the other too (`SUBSET` in `BUILTIN.md`,
+    /// where it is proven by induction). For each ordered pair of counts
+    /// written outside any quantifier, over keys of one sort:
+    ///
+    /// ```text
+    /// count_a <= count_b, or some key d counts in a and not in b
+    /// ```
+    ///
+    /// with `d` a new constant, so the solver has only to look at one
+    /// key. Both ways round give "the same things counted, the same
+    /// count".
+    pub(crate) fn subset_lemmas(&mut self) {
+        let fns = self.count_fns.clone();
+        let ground: Vec<(usize, Vec<Sx>, Sx)> = self
+            .ground_counts
+            .iter()
+            .filter_map(|x| {
+                let Sx::L(parts) = x else { return None };
+                let i = fns.iter().position(|cf| Some(&cf.name) == parts.first())?;
+                Some((i, parts[1..].to_vec(), x.clone()))
+            })
+            .collect();
+        // every pair is one clause; past a few counts the pairs are
+        // noise, and leaving them out only loses facts
+        if ground.len() > MAX_PAIRED {
+            return;
+        }
+        for (i, args_a, a_count) in &ground {
+            for (j, args_b, b_count) in &ground {
+                if a_count == b_count || fns[*i].key_sort != fns[*j].key_sort {
+                    continue;
+                }
+                let d = self.fresh_const("differs", fns[*i].key_sort.clone());
+                let in_a = instantiate(&fns[*i].template, args_a, &d);
+                let in_b = instantiate(&fns[*j].template, args_b, &d);
+                self.side(or(vec![
+                    app("<=", vec![a_count.clone(), b_count.clone()]),
+                    and(vec![in_a, not(in_b)]),
+                ]));
+            }
+        }
+    }
+
+    /// Two finds give the same answer when the same indices match and
+    /// the element at a match is the same (`FIRST` in `BUILTIN.md`, where
+    /// it is proven by induction). For each pair of finds over lists:
+    ///
+    /// ```text
+    /// find_a = find_b, or some index d matches in one only,
+    /// or matches with different elements
+    /// ```
+    ///
+    /// with `d` a new constant.
+    pub(crate) fn find_lemmas(&mut self) {
+        let finds = self.finds.clone();
+        if finds.len() > MAX_PAIRED {
+            return;
+        }
+        for (i, fa) in finds.iter().enumerate() {
+            for fb in &finds[i + 1..] {
+                if fa.sort != fb.sort {
+                    continue;
+                }
+                let d = self.fresh_const("differs", a("Int"));
+                let at = |x: &Sx, var: &Sx| {
+                    let mut m = HashMap::new();
+                    if let Sx::A(v) = var {
+                        m.insert(v.clone(), d.clone());
+                    }
+                    subst(x, &m)
+                };
+                let (hit_a, hit_b) = (at(&fa.hit, &fa.var), at(&fb.hit, &fb.var));
+                let (elem_a, elem_b) = (at(&fa.elem, &fa.var), at(&fb.elem, &fb.var));
+                self.side(or(vec![
+                    eq(fa.out.clone(), fb.out.clone()),
+                    app("xor", vec![hit_a.clone(), hit_b]),
+                    and(vec![hit_a, not(eq(elem_a, elem_b))]),
+                ]));
+            }
+        }
     }
 
     /// Whether a list's elements differ pairwise, closing its scope.
