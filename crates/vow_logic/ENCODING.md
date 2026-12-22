@@ -48,7 +48,12 @@ The verifier (`vow verify`) first tries to prove each path for collections of ev
 - `.count` and `.size` are functions. The condition is kept with the bound variable as a hole, and every other part becomes an argument, so `m.values.count { it.owner == u }` is `count!3(m, u)`, and two counts of the same shape are one function. Its facts: never negative; an element that counts makes it at least 1; and for each write `x = store(y, k, v)` the verifier made, `count(x, ..) = count(y, ..) - [k counted in y] + [k counts in x]`, which holds because the condition reads the map only at the bound key.
 - A value made up inside a quantifier (a part encoded loosely) is a function of the bound variables, never one value for all of them.
 - `Id` is a free predicate plus its length, which is weaker than the regular expression and keeps it out of quantifiers.
-- `.sum`, `.find`, `.sortedBy`, `.isDistinct` on a list and counting a set built by `map` are loose for now.
+- `.sum` over a list is a recursive function per term shape, `sum!n(args, j)`: the sum over the indices below `j` (`define-fun-rec`), applied at the list's length. The solver unfolds it as far as a proof needs.
+- `.find` over a list is a new value with a first matching index: that index matches, no earlier one does.
+- `.isDistinct` over a list is one `forall` over two indices.
+- `.sortedBy { k }` over a list is a new list as long as the source, with index maps both ways (`from!n`, `to!n`, so no `exists`), and `k` non-decreasing over every pair of indices. A sort written twice over the same list and key is one list. That equal elements appear equally often is not stated, which only loses facts.
+- Still loose: sums over sets and maps, sorting a filtered list, and counting a set built by `map`.
+- `VOW_DEBUG_PROOF=<folder>` writes each consistency question's proof query there.
 
 `Enc::new_pinned(p, n)` is the verifier's replay: the same encoding, but each map state before is exactly `n` copies of one value under plain keys, listed as its entries, so operations over it are exact sums and conjunctions; the `Id` check is spelled out; and a count over any other collection is marked loose. An example there is a real one.
 

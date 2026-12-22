@@ -243,6 +243,284 @@ impl Enc<'_> {
         self.count_where(&b.var, &b.sort, cond)
     }
 
+    /// The list a collection over a list index ranges over: the `s` of
+    /// its `i < seq.len s`, when it has one.
+    fn list_of(c: &Coll) -> Option<Sx> {
+        fn find(x: &Sx, i: &Sx) -> Option<Sx> {
+            let Sx::L(xs) = x else { return None };
+            if xs.len() == 3 && xs[0] == a("<") && xs[1] == *i {
+                if let Sx::L(l) = &xs[2]
+                    && l.len() == 2
+                    && l[0] == a("seq.len")
+                {
+                    return Some(l[1].clone());
+                }
+            }
+            xs.iter().find_map(|y| find(y, i))
+        }
+        let b = c.binder.as_ref()?;
+        if b.sort != a("Int") {
+            return None;
+        }
+        find(&c.items[0].guard, &b.var)
+    }
+
+    /// `term` (zero where an element doesn't count) summed over a list's
+    /// indices, closing the collection's scope. Each term shape gets one
+    /// recursive function `sum!n(params, j)`: the sum over the indices
+    /// below `j`, so the sum is `sum!n(params, len)`. The solver unfolds
+    /// it as far as a proof needs, which states it for lists of any
+    /// length.
+    pub(crate) fn sum_list(&mut self, c: &Coll, term: Sx, zero: Sx, ty: &Ty) -> Sx {
+        let b = c.binder.clone().expect("a bound variable");
+        let list = Self::list_of(c);
+        self.end(c);
+        let Some(list) = list else {
+            return self.unknown(ty, "a sum over a set or a map without a bound");
+        };
+        let mut params: Vec<(Sx, Sx)> = Vec::new();
+        let mut locals = vec![b.var.clone()];
+        let Some(template) = self.abstract_term(&term, &b.var, &mut locals, &mut params) else {
+            return self.unknown(ty, "a sum this version can't state");
+        };
+        let ret = self.sort(ty);
+        let key = format!("{ret} {template}");
+        let name = match self.sum_keys.get(&key) {
+            Some(n) => n.clone(),
+            None => {
+                self.fresh += 1;
+                let name = sym(&format!("sum!{}", self.fresh));
+                let vars: Vec<Sx> = (0..params.len()).map(|j| a(format!("p!{j}"))).collect();
+                let j = a("j!");
+                let mut decl: Vec<Sx> = vars
+                    .iter()
+                    .zip(params.iter())
+                    .map(|(v, (_, s))| Sx::L(vec![v.clone(), s.clone()]))
+                    .collect();
+                decl.push(Sx::L(vec![j.clone(), a("Int")]));
+                let prev = app("-", vec![j.clone(), int(1)]);
+                let mut args = vars.clone();
+                args.push(prev.clone());
+                let body = ite(
+                    app("<=", vec![j.clone(), int(0)]),
+                    zero.clone(),
+                    app(
+                        "+",
+                        vec![call(&name, args), instantiate(&template, &vars, &prev)],
+                    ),
+                );
+                self.funs.push(Sx::L(vec![
+                    a("define-fun-rec"),
+                    name.clone(),
+                    Sx::L(decl),
+                    ret,
+                    body,
+                ]));
+                self.sum_keys.insert(key, name.clone());
+                name
+            }
+        };
+        let mut args: Vec<Sx> = params.into_iter().map(|(x, _)| x).collect();
+        args.push(app("seq.len", vec![list]));
+        call(&name, args)
+    }
+
+    /// The first element of a list that meets `p`, closing the
+    /// collection's scope: a new value with the first matching index.
+    pub(crate) fn find_list(&mut self, c: &Coll, p: Sx, ty: &Ty) -> Sx {
+        let b = c.binder.clone().expect("a bound variable");
+        let it = c.items[0].clone();
+        self.end(c);
+        if b.sort != a("Int") || !self.scopes.is_empty() {
+            return self.unknown(ty, "`.find` over a set or a map without a bound");
+        }
+        let hit = and(vec![it.guard.clone(), p.clone()]);
+        let at = |x: &Sx, k: &Sx| {
+            let mut m = HashMap::new();
+            if let Sx::A(v) = &b.var {
+                m.insert(v.clone(), k.clone());
+            }
+            subst(x, &m)
+        };
+        let n = self.fresh_const("found", a("Int"));
+        let sort = self.sort(ty);
+        let out = self.fresh_const("find", sort);
+        let any = exists(&b.var, &b.sort, hit.clone());
+        let none = self.none(ty);
+        let first = and(vec![
+            at(&hit, &n),
+            forall(
+                &b.var,
+                &b.sort,
+                implies(
+                    and(vec![
+                        app("<=", vec![int(0), b.var.clone()]),
+                        app("<", vec![b.var.clone(), n.clone()]),
+                    ]),
+                    not(hit.clone()),
+                ),
+            ),
+            eq(out.clone(), self.some(ty, at(&it.elem, &n))),
+        ]);
+        self.side(ite(any, first, eq(out.clone(), none)));
+        out
+    }
+
+    /// Whether a list's elements differ pairwise, closing its scope.
+    pub(crate) fn distinct_list(&mut self, c: &Coll, ty: &Ty) -> Sx {
+        let b = c.binder.clone().expect("a bound variable");
+        let it = c.items[0].clone();
+        self.end(c);
+        if b.sort != a("Int") {
+            return self.unknown(ty, "`.isDistinct` over a map without a bound");
+        }
+        let j = self.bound_var("j");
+        let at = |x: &Sx| {
+            let mut m = HashMap::new();
+            if let Sx::A(v) = &b.var {
+                m.insert(v.clone(), j.clone());
+            }
+            subst(x, &m)
+        };
+        let body = implies(
+            and(vec![
+                it.guard.clone(),
+                at(&it.guard),
+                app("<", vec![b.var.clone(), j.clone()]),
+            ]),
+            not(eq(it.elem.clone(), at(&it.elem))),
+        );
+        app(
+            "forall",
+            vec![
+                Sx::L(vec![
+                    Sx::L(vec![b.var.clone(), a("Int")]),
+                    Sx::L(vec![j.clone(), a("Int")]),
+                ]),
+                body,
+            ],
+        )
+    }
+
+    /// A list sorted by a key, closing the collection's scope: a new list
+    /// as long as the source, holding only its elements and each of them,
+    /// in order of the key. (That two equal elements appear as often in
+    /// both is not stated, which only loses facts.)
+    pub(crate) fn sorted_list(
+        &mut self,
+        c: Coll,
+        key: &hir::Expr,
+        coll_ty: &Ty,
+        ty: &Ty,
+        env: &Env,
+    ) -> Sx {
+        let b = c.binder.clone().expect("a bound variable");
+        let it = c.items[0].clone();
+        let list = Self::list_of(&c);
+        self.end(&c);
+        let range = |i: &Sx, s: &Sx| {
+            and(vec![
+                app("<=", vec![int(0), i.clone()]),
+                app("<", vec![i.clone(), app("seq.len", vec![s.clone()])]),
+            ])
+        };
+        let plain = list.as_ref().is_some_and(|s| it.guard == range(&b.var, s));
+        let (Some(src), true, true) = (list, plain, self.scopes.is_empty()) else {
+            return self.unknown(ty, "`.sortedBy` of a filtered list without a bound");
+        };
+        let shape = self.apply(
+            key,
+            &Item {
+                guard: tru(),
+                key: None,
+                elem: a("%e"),
+            },
+            coll_ty,
+            env,
+        );
+        let cache = format!("{src} {shape}");
+        if let Some(r) = self.sorted_keys.get(&cache) {
+            return r.clone();
+        }
+        let sort = self.sort(ty);
+        let r = self.fresh_const("sorted", sort);
+        self.sorted_keys.insert(cache, r.clone());
+        self.side(eq(
+            app("seq.len", vec![r.clone()]),
+            app("seq.len", vec![src.clone()]),
+        ));
+        let (i, j) = (self.bound_var("i"), self.bound_var("j"));
+        let nth = |s: &Sx, k: &Sx| app("seq.nth", vec![s.clone(), k.clone()]);
+        // each element comes from the source, and each source element is
+        // somewhere: through index maps, so no `exists` is needed
+        self.fresh += 1;
+        let (from, to) = (
+            sym(&format!("from!{}", self.fresh)),
+            sym(&format!("to!{}", self.fresh)),
+        );
+        for f in [&from, &to] {
+            self.funs.push(app(
+                "declare-fun",
+                vec![f.clone(), Sx::L(vec![a("Int")]), a("Int")],
+            ));
+        }
+        let fi = call(&from, vec![i.clone()]);
+        self.side(quantified(
+            &[(i.clone(), a("Int"))],
+            implies(
+                range(&i, &r),
+                and(vec![range(&fi, &src), eq(nth(&r, &i), nth(&src, &fi))]),
+            ),
+            vec![nth(&r, &i)],
+        ));
+        let tj = call(&to, vec![j.clone()]);
+        self.side(quantified(
+            &[(j.clone(), a("Int"))],
+            implies(
+                range(&j, &src),
+                and(vec![range(&tj, &r), eq(nth(&r, &tj), nth(&src, &j))]),
+            ),
+            vec![nth(&src, &j)],
+        ));
+        // in order: a key is at most every later one's
+        let mark = self.enter(i.clone(), a("Int"));
+        let mark_j = self.enter(j.clone(), a("Int"));
+        let item = |k: Sx| Item {
+            guard: tru(),
+            key: None,
+            elem: nth(&r, &k),
+        };
+        let ki = self.apply(key, &item(i.clone()), coll_ty, env);
+        let kj = self.apply(key, &item(j.clone()), coll_ty, env);
+        self.leave(mark_j);
+        self.leave(mark);
+        let kty = match &key.kind {
+            ExprKind::Lambda { body, .. } => self.ty_of(body, env),
+            _ => Ty::Error,
+        };
+        let le = if matches!(self.base(&kty), Ty::String | Ty::Id) {
+            app("str.<=", vec![ki, kj])
+        } else {
+            app("<=", vec![ki, kj])
+        };
+        let pair = and(vec![
+            app("<=", vec![int(0), i.clone()]),
+            app("<", vec![i.clone(), j.clone()]),
+            app("<", vec![j.clone(), app("seq.len", vec![r.clone()])]),
+        ]);
+        self.side(app(
+            "forall",
+            vec![
+                Sx::L(vec![
+                    Sx::L(vec![i.clone(), a("Int")]),
+                    Sx::L(vec![j.clone(), a("Int")]),
+                ]),
+                implies(pair, le),
+            ],
+        ));
+        r
+    }
+
     /// A collection over a bound variable as a term: a set or map as a
     /// lambda. Closes its scope.
     pub(crate) fn materialize_unbounded(&mut self, c: Coll, ty: &Ty) -> Sx {

@@ -113,7 +113,7 @@ None of these is proven, so the report lists each one an action relies on under 
 
 - Counterexamples involving Std text types such as `Text.Nfc` (shop's `Label`) are often out of reach in time: the solver must find strings for which the trusted text lemmas hold. Such a bug is answered "unknown", never "proven".
 - A replay builds its big state from copies of one value, so a counterexample that needs many different entries at once is not found; the answer then stays a bounded proof, named as such. Replays go up to 300 entries.
-- Without a bound, sums, `.sortedBy` and counting a set built by `map` aren't stated yet; a path that needs them falls back to the bounded pass.
+- Without a bound, sums and sorts over lists are stated (see `vow_logic/ENCODING.md`), but sums over sets and maps, sorting a filtered list and counting a set built by `map` aren't yet; a path that needs them falls back to the bounded pass.
 - A read's result is compared with its definition when both are a collection found by key (like a map's values, filtered), or a single value. An ordered result (`.sortedBy`) is reported as unreadable, never as proven. An opaque read (no body) is reported "not verified".
 - Calls to other modules' actions, helper functions and a second transaction after a commit are not read yet.
 - Shop's `place` is proven up to 3 entries; without a bound its paths run out of time, mostly on `Money` amounts and `Label` text in the order's facts.
