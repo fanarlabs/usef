@@ -7,18 +7,24 @@
 // stops, because retrying could apply the change twice.
 
 import * as $ from "../ts/runtime.js";
+import * as Postgres from "../ts/postgres.js";
 import * as Todos from "../ts/todos.js";
 
 export const impl: Todos.Api = {
   async mine(ctx) {
     const user = await ctx.Session.user();
+    if (user === null) return [];
     const s = Todos.todosStore(ctx.Postgres);
-    const rows = [];
-    for (const r of await ctx.Postgres.search(s.place.name, null)) {
-      const row = await ctx.Postgres.get(r);
-      if (row !== null) rows.push(s.value(row));
+    const mine = s.where.owner(user);
+    while (true) {
+      // each get may see another moment: a read-only transaction then
+      // checks that the search and every row read still hold together
+      const found = await ctx.Postgres.search(s.place.name, mine);
+      const rows = new Map<Postgres.Ref, Postgres.Row | null>();
+      for (const r of found) rows.set(r, await ctx.Postgres.get(r));
+      const t = await ctx.Postgres.transaction(rows, [{ table: s.place.name, filter: mine, found }], new Map());
+      if (t.ok && t.value._tag === "Committed") return s.values(rows);
     }
-    return rows.filter((t) => t.owner === user);
   },
 
   async add(ctx, title) {

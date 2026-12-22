@@ -105,6 +105,16 @@ export function todosStore(db: Postgres.Api) {
   const at = "todos";
   /** The cell a row has for a column; a missing one is a defect. */
   const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
+  /** The value a row holds, checked like input at the door. */
+  const value = (row: Postgres.Row): Todo =>
+    $.stored(parseTodo, wireTodo, {
+      id: $.present(db.read(columns.key, cell(row, columns.key)), `${at}.${columns.key.name}`),
+      owner: $.present(db.read(columns.owner, cell(row, columns.owner)), `${at}.${columns.owner.name}`),
+      title: $.present(db.read(columns.title, cell(row, columns.title)), `${at}.${columns.title.name}`),
+      done: $.present(db.read(columns.done, cell(row, columns.done)), `${at}.${columns.done.name}`),
+      createdAt: $.present(db.read(columns.createdAt, cell(row, columns.createdAt)), `${at}.${columns.createdAt.name}`),
+      completedAt: db.read(columns.completedAt, cell(row, columns.completedAt)),
+    } as unknown as Todo, at);
   return {
     place,
     columns,
@@ -122,15 +132,10 @@ export function todosStore(db: Postgres.Api) {
       [columns.completedAt.name, db.write(columns.completedAt, v.completedAt)],
     ]),
     /** The value a row holds, checked like input at the door. */
-    value: (row: Postgres.Row): Todo =>
-      $.stored(parseTodo, wireTodo, {
-        id: $.present(db.read(columns.key, cell(row, columns.key)), `${at}.${columns.key.name}`),
-        owner: $.present(db.read(columns.owner, cell(row, columns.owner)), `${at}.${columns.owner.name}`),
-        title: $.present(db.read(columns.title, cell(row, columns.title)), `${at}.${columns.title.name}`),
-        done: $.present(db.read(columns.done, cell(row, columns.done)), `${at}.${columns.done.name}`),
-        createdAt: $.present(db.read(columns.createdAt, cell(row, columns.createdAt)), `${at}.${columns.createdAt.name}`),
-        completedAt: db.read(columns.completedAt, cell(row, columns.completedAt)),
-      } as unknown as Todo, at),
+    value,
+    /** The values of the rows read that are there, in no particular order. */
+    values: (rows: ReadonlyMap<Postgres.Ref, Postgres.Row | null>): ReadonlyArray<Todo> =>
+      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),
     /** The rows whose column holds a value, for search. */
     where: {
       key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),

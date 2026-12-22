@@ -83,6 +83,18 @@ struct Entry {
     val: Option<Sx>,
 }
 
+/// A collection's elements as [`Enc::unfold`] gives them: (guard, key,
+/// element) each, and the bound variable (and its sort) without a bound.
+#[derive(Clone, Debug)]
+pub struct Unfolded {
+    pub items: Vec<(Sx, Option<Sx>, Sx)>,
+    pub binder: Option<(Sx, Sx)>,
+    /// Whether the elements come in an order of their own (a list).
+    pub ordered: bool,
+    pub is_set: bool,
+    coll: Coll,
+}
+
 /// A collection, unfolded into its possible elements.
 #[derive(Clone, Debug)]
 pub(crate) struct Coll {
@@ -181,6 +193,8 @@ pub struct Enc<'a> {
     /// so that "no example" may only mean "no small example".
     pub counts: bool,
     counting: bool,
+    /// For the next `coll` only: keep the keys of a map's values.
+    keep_keys: bool,
     /// Datatypes in the order they can be declared.
     dt_order: Vec<usize>,
     depth: u32,
@@ -240,6 +254,7 @@ impl<'a> Enc<'a> {
             scales: Default::default(),
             in_quant: false,
             counts: false,
+            keep_keys: false,
             counting: false,
             dt_order: Vec::new(),
             depth: 0,
@@ -2050,6 +2065,7 @@ impl<'a> Enc<'a> {
 
     /// A collection expression, unfolded.
     pub(crate) fn coll(&mut self, e: &hir::Expr, env: &Env) -> Coll {
+        let keep = std::mem::replace(&mut self.keep_keys, false);
         let ty = self.ty_of(e, env);
         if let ExprKind::Builtin { op, receiver, args } = &e.kind {
             match op {
@@ -2063,7 +2079,7 @@ impl<'a> Enc<'a> {
                         c.is_set = true;
                     }
                     for it in &mut c.items {
-                        if *op == Builtin::Values {
+                        if *op == Builtin::Values && !keep {
                             it.key = None;
                         }
                     }
@@ -2073,6 +2089,7 @@ impl<'a> Enc<'a> {
                 Builtin::Filter => {
                     let r = receiver.as_deref().expect("a receiver");
                     let rt = self.ty_of(r, env);
+                    self.keep_keys = keep;
                     let mut c = self.coll(r, env);
                     for it in &mut c.items {
                         let p = self.apply(&args[0], it, &rt, env);
@@ -2136,6 +2153,33 @@ impl<'a> Enc<'a> {
         let x = self.ex(e, env);
         let x = self.unwrap_opt(&ty, x);
         self.coll_of_term(ty.non_null(), x)
+    }
+
+    /// A collection's elements, each with its key where it comes from a
+    /// map (`m.values.filter {..}` keeps the keys of `m`), for comparing
+    /// with a collection the code built. With no bound, the one element
+    /// stands for every element through a variable, whose scope stays
+    /// open until [`Enc::end_unfolded`].
+    pub fn unfold(&mut self, e: &hir::Expr, env: &Env) -> Unfolded {
+        self.keep_keys = true;
+        let c = self.coll(e, env);
+        self.keep_keys = false;
+        Unfolded {
+            items: c
+                .items
+                .iter()
+                .map(|it| (it.guard.clone(), it.key.clone(), it.elem.clone()))
+                .collect(),
+            binder: c.binder.as_ref().map(|b| (b.var.clone(), b.sort.clone())),
+            ordered: c.ordered.is_some(),
+            is_set: c.is_set,
+            coll: c,
+        }
+    }
+
+    /// Close the scope [`Enc::unfold`] opened.
+    pub fn end_unfolded(&mut self, u: &Unfolded) {
+        self.end(&u.coll);
     }
 
     /// Apply a lambda to one element.
