@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Usef landing page</title>
+<meta name="claude:search" content="Landing page for Usef, a small contract language for backends, in research preview. It explains how a verifier proves that AI-written TypeScript keeps a readable contract, with an interactive race between two requests, real verifier output and an honest list of limits. White, emerald and pale pink, with a grid of 100 todos and a 101st outside it.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Usef proves that the TypeScript your AI wrote keeps a contract you can read. When it finds a way to break it, you see the exact steps. Research preview.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Schibsted+Grotesk:wght@400;500;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#04140d);--ink:light-dark(#04140d,#e9f5ee);--soft:light-dark(#46574e,#a3b8ad);--line:light-dark(#cfdad4,#1f3a2d);
+--green:#00a86b;--greenink:light-dark(#00704a,#3ddc9b);--slot:#008454;
+--pink:light-dark(#ffd6e0,#451525);--pinkink:light-dark(#04140d,#ffe6ec);--red:light-dark(#b0003a,#ff8fab);
+--code:light-dark(#f3f7f5,#0a2118);--night:#04140d;
+--mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:24px;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p,ol,ul,dl,dd,figure,pre{margin:0;padding:0}
+h1,h2,h3{text-wrap:balance}
+h1{font-weight:800;font-size:clamp(42px,6.3vw,84px);line-height:.98;letter-spacing:-.035em}
+h2{font-weight:800;font-size:clamp(32px,4.2vw,54px);line-height:1.04;letter-spacing:-.028em;max-width:18ch}
+h3{font-weight:800;font-size:21px;line-height:1.25;letter-spacing:-.01em}
+p{max-width:62ch;text-wrap:pretty}
+a{color:inherit;text-underline-offset:4px}
+button{font-family:inherit}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+code,pre{font-family:var(--mono);font-variant-ligatures:none}
+p code,li code,dd code{font-size:.88em;overflow-wrap:anywhere}
+pre{overflow-x:auto;font-size:14px;line-height:1.65;tab-size:2}
+.w{width:min(1240px,100% - max(10vw,40px));margin-inline:auto}
+.band{padding-block:clamp(72px,9vw,136px)}
+.lead{font-size:clamp(18px,1.5vw,21px);line-height:1.5;margin-top:22px}
+.head{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px 64px;align-items:end}
+.head .lead{margin:0}
+.small{font-size:14px;line-height:1.5;color:var(--soft)}
+.k{font-weight:600}.c{color:var(--soft)}.g{color:var(--greenink)}.r{color:var(--red)}
+
+/* nav */
+header{position:relative;z-index:2}
+nav{display:flex;align-items:center;gap:28px;padding-block:18px;min-height:80px}
+.logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:25px;letter-spacing:-.03em;text-decoration:none;margin-right:auto}
+.logo svg{width:30px;height:30px}
+nav a:not(.logo){text-decoration:none;font-size:16px;font-weight:500;padding-block:10px}
+nav a:not(.logo):hover{text-decoration:underline}
+
+/* hero */
+.hero{position:relative}
+.hero .w{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,1fr);gap:clamp(40px,6vw,96px);align-items:center;min-height:min(720px,calc(100vh - 80px));padding-bottom:64px}
+.hero::before{content:"";position:absolute;z-index:-1;background:var(--green);inset:-81px 0 0 53%}
+header nav a:not(.logo){color:var(--night)}
+.say{font-weight:600;margin-bottom:24px;font-size:16px}
+.go{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;margin-top:34px}
+.go[hidden]{display:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 24px;border:0;border-radius:6px;background:var(--ink);color:var(--bg);font-size:17px;font-weight:600;line-height:1.2;text-decoration:none;cursor:pointer}
+.btn:hover:not(:disabled){background:var(--greenink)}
+.pic{position:relative;padding:0 0 74px;color:var(--night)}
+.pic .cap{max-width:none;font-weight:600;font-size:16px;margin-bottom:14px;display:flex;justify-content:space-between;gap:12px}
+.slots{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:clamp(4px,.55vw,8px)}
+.slots i{aspect-ratio:1;border-radius:4px;background:var(--slot)}
+.slots i.d{background:#00744a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2375e6b5' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12.5l4 4 8-9'/%3E%3C/svg%3E") center/74% no-repeat}
+.over{position:absolute;left:-92px;bottom:0;display:flex;align-items:flex-end;gap:16px}
+.over b{display:grid;place-items:center;width:clamp(92px,9.4vw,128px);aspect-ratio:1;border-radius:8px;background:#ffd6e0;color:var(--night);font-size:clamp(34px,3.6vw,48px);letter-spacing:-.04em;transform:rotate(-7deg);box-shadow:0 0 0 5px var(--night);animation:drop .7s .35s cubic-bezier(.2,1.3,.4,1) backwards}
+.over span{font-weight:600;font-size:16px;line-height:1.35;padding-bottom:2px;max-width:24ch}
+@keyframes drop{from{transform:translate(70px,-90px) rotate(9deg);opacity:0}}
+
+/* race */
+.race{background:var(--pink);color:var(--pinkink)}
+.race .top{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px 64px;align-items:end;margin-bottom:44px}
+.race h2{max-width:14ch}
+.lab{background:var(--bg);color:var(--ink);border-radius:10px;overflow:hidden}
+.bar{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center;justify-content:space-between;padding:16px clamp(16px,2.4vw,32px);border-bottom:1px solid var(--line)}
+.seg{display:flex;border:1.5px solid var(--ink);border-radius:6px;overflow:hidden}
+.seg button{border:0;background:none;color:inherit;font-size:15px;font-weight:600;padding:0 16px;min-height:44px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.seg button:focus-visible{outline-offset:-5px;outline-color:var(--green)}
+.txt{border:0;background:none;color:inherit;font-size:15px;font-weight:500;text-decoration:underline;text-underline-offset:4px;min-height:44px;padding:0;cursor:pointer}
+.txts{display:flex;flex-wrap:wrap;gap:0 22px}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr) minmax(0,1fr)}
+.lane{padding:clamp(18px,2.4vw,32px);display:flex;flex-direction:column;gap:16px}
+.lane ol{list-style:none;display:grid;gap:10px;min-height:172px;align-content:start}
+.lane li{font-size:16px;line-height:1.4;padding-left:26px;position:relative}
+.lane li::before{content:"";position:absolute;left:2px;top:6px;width:11px;height:11px;border-radius:3px;background:var(--ink)}
+.lane li.ok::before{background:var(--green)}.lane li.bad::before{background:var(--red)}.lane li.no::before{background:none;box-shadow:inset 0 0 0 2.5px var(--ink)}
+.lane .btn{width:100%;margin-top:auto}
+.lane .btn:disabled{background:var(--code);color:var(--soft);cursor:default}
+.db{background:var(--green);color:var(--night);padding:clamp(18px,2.4vw,32px);display:flex;flex-direction:column;transition:background .25s}
+.db.broke{background:#b0003a;color:#fff}
+.db output{font-weight:800;font-size:clamp(96px,11vw,160px);line-height:.9;letter-spacing:-.035em;margin-block:14px 18px;font-variant-numeric:tabular-nums}
+.tail{display:grid;grid-template-columns:repeat(10,minmax(0,1fr)) 8px minmax(0,1fr);gap:4px}
+.tail i{aspect-ratio:1;border-radius:3px;background:#00744a}
+.tail i.e{background:none;box-shadow:inset 0 0 0 2px #00744a}
+.tail i.x{grid-column:12;background:none}
+.broke .tail i{background:#7d0029}.broke .tail i.x{background:#ffd6e0}
+.db p{font-weight:600;line-height:1.4;margin-top:18px;min-height:4.2em}
+.rule{padding:18px clamp(16px,2.4vw,32px);border-top:1px solid var(--line);background:var(--code)}
+.rule pre{font-size:15px;white-space:pre-wrap}
+
+/* orders */
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(36px,6vw,96px);align-items:center}
+.two p+p{margin-top:16px}
+.orders{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:5px}
+.orders i{aspect-ratio:1;border-radius:3px;background:light-dark(#e06a8d,#b83c62)}
+.orders i.o{background:var(--green)}
+.orders i.t{background:var(--green);box-shadow:inset 0 0 0 5px var(--ink)}
+.key{display:grid;grid-template-columns:repeat(3,minmax(0,auto));gap:18px 32px;justify-content:start;margin-top:26px}
+.key b{display:block;font-weight:800;font-size:clamp(34px,3.6vw,48px);line-height:1;letter-spacing:-.04em}
+.key span{font-size:15px;line-height:1.35;display:block;margin-top:6px;max-width:20ch}
+
+/* verifier */
+.dark{background:var(--night);color:#e9f5ee;--ink:#e9f5ee;--soft:#a3b8ad;--red:#ff8fab;--greenink:#3ddc9b;--line:#1f3a2d;--code:#0a2118;--bg:#04140d}
+.find{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:0 56px;margin-top:52px}
+.find>*{border-top:1px solid var(--line);padding-block:20px}
+.find pre{font-size:14.5px}
+.find p{font-size:18px;line-height:1.45}
+.fix{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px 56px;margin-top:64px;align-items:start}
+.fix h3{margin-bottom:14px}
+.box{background:var(--code);border-radius:8px;padding:20px 22px}
+.box pre{margin-inline:-22px}
+.box code{display:block;width:max-content;min-width:100%;padding-inline:22px}
+.del,.add{display:block;margin-inline:-22px;padding-inline:22px}
+.del{background:#451525;color:#ffd6e0}.add{background:#00573a;color:#d5ffeb}
+.note{margin-top:28px}
+
+/* contract */
+.read{margin-top:52px;border-bottom:1px solid var(--line)}
+.read>div{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px 56px;padding-block:24px;border-top:1px solid var(--line);align-items:center}
+.read p{font-size:20px;line-height:1.4;font-weight:500}
+.read pre{font-size:15px}
+
+/* roles */
+.roles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:52px}
+.roles>div{padding:clamp(24px,2.6vw,36px);display:grid;gap:12px;align-content:start}
+.roles>div:nth-child(1){background:var(--pink);color:var(--pinkink)}
+.roles>div:nth-child(2){background:var(--code)}
+.roles>div:nth-child(3){background:var(--green);color:var(--night)}
+.roles h3{font-size:clamp(24px,2.2vw,30px)}
+.impl{margin-top:20px;background:var(--code);border-radius:8px;padding:24px clamp(16px,2.4vw,32px)}
+.impl .small{margin-bottom:14px}
+
+/* evidence */
+.ev{margin-top:52px}
+.ev>div{display:grid;grid-template-columns:minmax(0,.62fr) minmax(0,1fr) minmax(0,1.2fr);gap:10px 48px;padding-block:26px;border-top:1px solid var(--line);align-items:baseline}
+.ev dt{font-weight:800;font-size:clamp(26px,2.6vw,36px);letter-spacing:-.025em;line-height:1.05}
+.ev .small{font-size:15px}
+
+/* status */
+.now{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);margin-top:52px;border-radius:10px;overflow:hidden}
+.now>div{padding:clamp(24px,3vw,44px)}
+.now>div:first-child{background:var(--green);color:var(--night)}
+.now>div:last-child{background:var(--pink);color:var(--pinkink)}
+.now h3{font-size:clamp(24px,2.2vw,30px);margin-bottom:22px}
+.now ul{list-style:none;display:grid;gap:16px}
+.now li{padding-left:22px;position:relative;line-height:1.45}
+.now li::before{content:"";position:absolute;left:0;top:8px;width:10px;height:10px;border-radius:2px;background:currentColor}
+.now>div:last-child li::before{background:none;box-shadow:inset 0 0 0 2px currentColor}
+.mean{margin-top:clamp(64px,7vw,104px)}
+
+.qa{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:44px 72px;margin-top:52px}
+.qa p{margin-top:8px}
+
+.end{background:var(--green);color:var(--night);--ink:#04140d;--bg:#fff}
+.end .two{align-items:end}
+.end h2{font-size:clamp(40px,6vw,80px);max-width:12ch}
+footer{background:var(--night);color:#a3b8ad;padding-block:32px;font-size:15px}
+footer .w{display:flex;flex-wrap:wrap;gap:10px 32px;justify-content:space-between}
+footer b{color:#e9f5ee}
+
+@media(max-width:900px){
+.hero .w,.race .top,.head,.two,.fix,.now{grid-template-columns:minmax(0,1fr)}
+.hero::before{display:none}
+header nav a:not(.logo){color:inherit}
+.hero .w{gap:44px;padding:20px 0 0;min-height:0}
+.pic{background:var(--green);margin-inline:calc(50% - 50vw);padding:28px max(5vw,20px) 40px}
+.over{position:static;margin-top:-14px}
+.over b{flex:none;margin-left:-4px}
+.slots{grid-template-columns:repeat(20,minmax(0,1fr))}
+.race .top{align-items:start;margin-bottom:32px}
+.stage{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.db{grid-column:1/-1;grid-row:1}
+.db output{font-size:104px;margin-block:8px 14px}
+.db p{min-height:2.8em;margin-top:14px}
+.find{grid-template-columns:minmax(0,1fr)}
+.find pre{padding-bottom:8px}.find p{border-top:0;padding-top:0}
+.read>div{grid-template-columns:minmax(0,1fr)}
+.read p{order:-1}
+.roles{grid-template-columns:minmax(0,1fr)}
+.ev>div{grid-template-columns:minmax(0,1fr)}
+.qa{grid-template-columns:minmax(0,1fr);gap:32px}
+}
+@media(max-width:560px){
+nav a:not(.logo):not(.keep){display:none}
+.lane{padding:16px 14px}.lane li{font-size:15px;padding-left:20px}.lane ol{min-height:196px}
+.lane .btn{padding:0 10px;font-size:15px}
+.orders,.slots{grid-template-columns:repeat(10,minmax(0,1fr))}
+.read pre,.rule pre{white-space:pre-wrap}
+.key{gap:16px 18px}.key span{font-size:14px}
+pre,.find pre,.read pre,.rule pre{font-size:13px}
+.seg{width:100%}.seg button{flex:1;padding:0 8px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<header><nav class="w" aria-label="Main">
+<a class="logo" href="#top"><svg viewBox="0 0 30 30" aria-hidden="true"><path fill="#00a86b" d="M9 0h21v21H9z"/><path fill="currentColor" d="M0 19h11v11H0z"/></svg><span data-name>Usef</span></a>
+<a href="#race" class="keep">Break it</a><a href="#contract">The contract</a><a href="#today">What works today</a>
+</nav></header>
+
+<main id="top">
+<section class="hero"><div class="w">
+<div>
+<p class="say">Research preview. Say it like “Yousef”.</p>
+<h1>Read the contract, not the code.</h1>
+<p class="lead">AI can write code faster than anyone can review it. With <span data-name>Usef</span>, you review a short contract that says what your backend must do. Your AI writes ordinary TypeScript. <span data-name>Usef</span> then proves the code keeps the contract. When it finds a way to break it, you see the exact steps.</p>
+<div class="go"><a class="btn" href="#race">Try to break a todo app</a><a href="#today">See what works today</a></div>
+</div>
+<figure class="pic" aria-label="A full grid of 100 todos, with a 101st todo outside it">
+<p class="cap"><span>One user’s todos</span><span>100 of 100</span></p>
+<div class="slots" id="slots"></div>
+<div class="over"><b>101</b><span>The contract says 100 at most. This one got in anyway.</span></div>
+</figure>
+</div></section>
+
+<section class="race band" id="race"><div class="w">
+<div class="top"><h2>Two requests. One free slot.</h2>
+<p>This user has 99 todos, and the contract allows 100. Their phone and their laptop each add one at the same moment. Both have just counted 99. You decide who moves next.</p></div>
+<div class="lab">
+<div class="bar">
+<div class="seg" role="group" aria-label="Which code to run"><button id="v-bug" type="button" aria-pressed="true">Code with the bug</button><button id="v-fix" type="button" aria-pressed="false">Fixed code</button></div>
+<div class="txts"><button class="txt" id="again" type="button">Both at once</button><button class="txt" id="start" type="button">Start from the beginning</button></div>
+</div>
+<div class="stage">
+<div class="lane"><h3>Phone</h3><ol id="log-0"></ol><button class="btn" id="go-0" type="button" aria-label="Phone: next step">Save the new todo</button></div>
+<div class="db" id="db"><h3>Todos in the database</h3><output id="n">99</output><div class="tail" id="tail" aria-hidden="true"></div><p id="say" aria-live="polite"></p></div>
+<div class="lane"><h3>Laptop</h3><ol id="log-1"></ol><button class="btn" id="go-1" type="button" aria-label="Laptop: next step">Save the new todo</button></div>
+</div>
+<div class="rule"><p class="small">The line of the contract that is at stake</p><pre><code><span class="k">rule</span> limitPerUser = todos.values.all { t -> countFor(t.owner) &lt;= 100 }</code></pre></div>
+</div>
+</div></section>
+
+<section class="band"><div class="w two">
+<div><h2>Your tests can pass and still miss it.</h2>
+<p class="lead">Each request makes four calls, so two of them can overlap in 70 different orders. A simple test runs one request after the other. That covers 2 of the 70, and both of those are fine.</p>
+<p>We ran the code with the bug in all 70 orders. In 60 of them the user ends up with 101 todos.</p>
+</div>
+<figure><div class="orders" id="orders" role="img" aria-label="70 squares, one per order: 60 end with 101 todos and 10 end with 100"></div>
+<div class="key"><div><b class="r">60</b><span>orders end with 101 todos</span></div><div><b class="g">10</b><span>orders stop at 100, as they should</span></div><div><b>2</b><span>of those 10 run one request after the other (outlined)</span></div></div>
+<p class="small" style="margin-top:22px">Run against an in-memory database. This counts possible orders. It isn’t the chance of hitting the bug in production. The fixed code stops at 100 in all 70.</p></figure>
+</div></section>
+
+<section class="band dark" id="proof"><div class="w">
+<div class="head"><h2><span data-name>Usef</span> finds it without a test.</h2>
+<p class="lead">It doesn’t try a sample of inputs. It looks for any state, and any overlap with other requests, that would break the contract. When it finds one, you get the steps. This is its real output for the code with the bug.</p></div>
+<div class="find" id="find"></div>
+<p class="small note">Cut where you see “…”. The verifier picks its own example, so here other requests add all 100 todos in the gap, not only the last one.</p>
+<div class="fix">
+<div><h3>The fix is one line</h3><div class="box"><pre><code>  const r = await ctx.Postgres.transaction(
+    new Map([[ref, null]]),
+<span class="del">-   [],</span><span class="add">+   [{ table: s.place.name, filter: mine, found }],</span>    new Map([[ref, s.row(todo.id, todo)]]),
+  );</code></pre></div><p class="small" style="margin-top:14px">It tells the database to save only if the search it relied on still finds the same todos. If not, the code looks again.</p></div>
+<div><h3>Run it again</h3><div class="box"><pre><code><span class="c">$ <span data-cmd>usef</span> verify todo todos.ts</span>
+
+  <span class="g">✓</span> Todos.mine      proven for every state  0.0s
+  <span class="g">✓</span> Todos.add       proven for every state  0.0s
+  <span class="g">✓</span> Todos.complete  proven for every state  0.1s
+  <span class="g">✓</span> Todos.remove    proven for every state  0.0s
+  <span class="g">✓</span> Todos.purge     proven for every state  0.0s
+  <span class="g">✓</span> Todos.restore   proven for every state  0.0s</code></pre></div><p class="small" style="margin-top:14px">“Every state” means any number of users and todos, with other requests running in between.</p></div>
+</div>
+</div></section>
+
+<section class="band" id="contract"><div class="w">
+<div class="head"><h2>This is the part you read.</h2>
+<p class="lead">An action’s contract says what must be true, not how to do it. There are no queries, loops or retries to follow. Here is the whole action for adding a todo, and the type of its title.</p></div>
+<div class="read">
+<div><pre><code><span class="k">pub type</span> Title = String { it.length > 0 && it.length &lt;= 200 }</code></pre><p>A title has 1 to 200 characters. A request with anything else is turned away before your code runs.</p></div>
+<div><pre><code><span class="k">pub action</span> add(title: Title)
+  -> todo: Todo
+  <span class="k">errors</span> NotSignedIn | TooMany</code></pre><p>Give it a title and you get a todo back. It can refuse for two reasons and no others.</p></div>
+<div><pre><code>user : Session.UserId? = Session.user()
+
+<span class="k">fails</span> {
+  NotSignedIn() <span class="k">when</span> user == null
+  TooMany(100)  <span class="k">when</span> before.countFor(user) >= 100
+}</code></pre><p>It refuses when nobody is signed in, or when this user already has 100 todos.</p></div>
+<div><pre><code><span class="k">changes</span> { todos[todo.id] }</code></pre><p>It touches one entry, the new one. Every other todo stays exactly as it was.</p></div>
+<div><pre><code><span class="k">then</span> {
+  todo.id !in before.todos
+  todo.owner       == user
+  todo.title       == title
+  todo.done        == false
+  todo.createdAt   == Clock.now()
+  todo.completedAt == null
+  after.todos[todo.id] == todo
+}</code></pre><p>The new todo has an unused id, belongs to this user, has the title they gave, is dated now, isn’t done yet, and is saved.</p></div>
+</div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="w">
+<h2>You make the decisions. Your AI does the typing.</h2>
+<div class="roles">
+<div><h3>You decide</h3><p>Describe what you want and let your AI draft the contract. Read it, argue with it, change it. It’s the part that has to be right.</p></div>
+<div><h3>Your AI writes</h3><p>It writes the TypeScript, using types and input checks that <span data-name>Usef</span> generates from the contract. There’s no framework, and the generated code has no npm dependencies.</p></div>
+<div><h3><span data-name>Usef</span> checks</h3><p>It tells you what is proven and for what sizes, what breaks, and what it couldn’t settle. Paste the steps back to your AI and go again.</p></div>
+</div>
+<div class="impl"><p class="small">The code behind <code>add</code>, exactly as it was proven</p>
+<pre tabindex="0"><code id="impl"></code></pre></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="w">
+<div class="head"><h2>It tells you how sure it is.</h2>
+<p class="lead">Not everything can be proven. No proof can tell you that your server’s clock is right. So <span data-name>Usef</span> keeps four kinds of evidence apart and never passes one off as another.</p></div>
+<dl class="ev">
+<div><dt class="g">Proven</dt><dd>It holds whatever other requests are doing, in every state the contract allows. If the proof only covers small states, the report says so.</dd><dd class="small">No user can go over 100 todos through <code>add</code>.</dd></div>
+<div><dt>Tested</dt><dd>It ran on real inputs, and the report says whether that was every case or a sample.</dd><dd class="small">Upper-casing a character’s upper case changes nothing: every case, 194,559 inputs.</dd></div>
+<div><dt>Checked live</dt><dd>It’s checked each time your code runs, and a bad value stops the request.</dd><dd class="small">An answer from an outside service that doesn’t fit its contract, such as a time after the year 9999.</dd></div>
+<div><dt>Trusted</dt><dd>Someone accepted it and had to write down why. The reason stays in the contract for you to read.</dd><dd class="small"><code>trust "the server clock is right to the millisecond and never goes backwards"</code></dd></div>
+</dl>
+</div></section>
+
+<section class="band" id="today" style="padding-top:0"><div class="w">
+<div class="head"><h2>Where it is today</h2>
+<p class="lead">This is a research preview. It’s ready to try and to argue with. It isn’t ready to run your business on.</p></div>
+<div class="now">
+<div><h3>Works now</h3><ul>
+<li>The todo example is proven for every state: five actions and one read, with overlapping requests.</li>
+<li>So is the shop example: placing an order, cancelling it and listing open orders.</li>
+<li>So are a library’s loans, and a seat booking that calls another service. If that call fails, its error is passed on unchanged.</li>
+<li>It generates TypeScript types and input checks, plain enough to read.</li>
+<li>Postgres is described in an ordinary contract that you could have written yourself. It gets no special treatment.</li>
+</ul></div>
+<div><h3>Not yet</h3><ul>
+<li>It can’t always show the steps. For a bug in a bigger action, such as placing an order, it often answers “unknown” or proves it only for small states. It doesn’t claim a proof for every state.</li>
+<li>A proof that only covers small states, up to 3 entries in each collection, is labelled that way but still passes the run.</li>
+<li>It reads a limited set of TypeScript. Where it can’t follow your code, it says so and points at the place.</li>
+<li>Promises about the future, such as “purged within 31 days”, can be written but aren’t proven.</li>
+<li>There’s no one-step install. You build it from source and add the Z3 solver yourself.</li>
+<li>There’s no built-in way for your AI to run it, and TypeScript is the only language it checks.</li>
+</ul></div>
+</div>
+<div class="mean two"><h2>A proof can’t read your mind.</h2><p class="lead" style="margin:0">It shows that the code keeps the contract. It can’t show that the contract says what you meant. If you write 1,000 where you wanted 100, you’ll get a flawless proof of the wrong limit. That’s why the contract is short, and why you’re the one who reads it.</p></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="w">
+<h2>Fair questions</h2>
+<div class="qa">
+<div><h3>Do I need to know formal verification?</h3><p>No. If you can read a type and an <code>if</code>, you can learn to read a contract. The maths stays inside the tool.</p></div>
+<div><h3>How is this different from a spec in Markdown?</h3><p>A Markdown spec guides the AI, but it isn’t precise enough to prove anything against. A contract is, so the code is held to it.</p></div>
+<div><h3>What do I still have to trust?</h3><p>The verifier, the solver under it, your runtime and your database. Contracts state what they take on trust, with a reason, and the report lists what else each proof relies on.</p></div>
+<div><h3>What is it built on?</h3><p>The compiler and verifier are written in Rust. The proofs are done by Z3, an established solver from Microsoft Research.</p></div>
+</div>
+</div></section>
+
+<section class="band end"><div class="w two">
+<h2>What would you want proven?</h2>
+<div><p class="lead" style="margin:0">Think of the rule in your backend that must never break. The preview goes to a small group first and then opens up, source code included.</p>
+<div class="go" id="cta" hidden><a class="btn" id="cta-a" href="#top">Get the preview</a></div></div>
+</div></section>
+</main>
+<footer><div class="w"><span><b data-name>Usef</b>, by Fanar</span><span>Research preview. Not for production use.</span></div></footer>
+
+<script>
+{
+// Change these when the name, the command and the link are final. The button shows once CTA.url is set.
+const NAME='Usef', CMD='usef', CTA={text:'Get the preview',url:''};
+const $=i=>document.getElementById(i), esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+document.querySelectorAll('[data-name]').forEach(e=>e.textContent=NAME);
+document.querySelectorAll('[data-cmd]').forEach(e=>e.textContent=CMD);
+if(CTA.url){$('cta').hidden=false;$('cta-a').href=CTA.url;$('cta-a').textContent=CTA.text}
+
+$('slots').innerHTML=Array.from({length:100},(_,i)=>`<i${(i*37+(i>>3)*11)%10<6?' class="d"':''}></i>`).join('');
+
+// One bit per order, from running the real code: 1 = ended with 101 todos.
+const RUNS='0011101111111110111111111111111111001111111111111111110111111111011100';
+$('orders').innerHTML=[...RUNS].map((b,i)=>`<i class="${b==='1'?'':i===0||i===69?'t':'o'}"></i>`).join('');
+
+// Verifier output beside plain words.
+$('find').innerHTML=[
+[`<span class="r">✗</span> Todos.add       counterexample\n    breaks rule \`limitPerUser\` holds after`,'Adding a todo can break the limit of 100.'],
+[`line 36: \`todos\` as other requests left it …\nline 37: \`found.size >= 100\` is false`,'The code searches for this user’s todos. There’s room, so it carries on.'],
+[`line 47: \`todos\` as other requests left it (100 entries)\n  {"k0": Todo("k0", "k-", …), … and 97 more}`,'Before it saves, other requests get in. The user now has 100.'],
+[`line 47: \`todos\` gets an entry "new1"\nline 47: the transaction at line 47 commits`,'The code saves anyway, going by the old count. That’s todo 101.']
+].map(([a,b])=>`<pre><code>${a}</code></pre><p>${b}</p>`).join('');
+
+const src=`async add(ctx, title) {
+  const user = await ctx.Session.user();
+  if (user === null) return $.err(Todos.NotSignedIn());
+  const s = Todos.todosStore(ctx.Postgres);
+  const mine = s.where.owner(user);
+  while (true) {
+    const found = await ctx.Postgres.search(s.place.name, mine);
+    if (found.size >= 100) return $.err(Todos.TooMany(100 as Todos.Limit));
+    const todo: Todos.Todo = {
+      id: $.newId(),
+      owner: user,
+      title,
+      done: false,
+      createdAt: await ctx.Clock.now(),
+      completedAt: null,
+    };
+    const ref = s.ref(todo.id);
+    const r = await ctx.Postgres.transaction(
+      new Map([[ref, null]]),
+      [{ table: s.place.name, filter: mine, found }],
+      new Map([[ref, s.row(todo.id, todo)]]),
+    );
+    if (r.ok && r.value._tag === "Committed") return $.ok(todo);
+    if (r.ok && r.value._tag === "Unknown") throw new $.Defect("Postgres lost the connection during COMMIT");
+  }
+},`;
+$('impl').innerHTML=esc(src).replace(/\b(async|await|const|if|return|while|new|throw|as)\b/g,'<span class="k">$1</span>');
+
+// The race. Same steps as the code above: count, then save.
+let fixed=false,n=99,lanes=[];
+const fresh=()=>({seen:null,done:false,log:[]});
+function step(i){
+  const l=lanes[i]; if(l.done)return;
+  if(l.seen===null){
+    if(n>=100){l.done=true;l.log.push(['no',`Counts ${n}. No room, so it answers “too many”.`]);return}
+    l.seen=n;l.log.push(['',`Counts ${n}. There’s room for one more.`]);return;
+  }
+  if(fixed&&n!==l.seen){l.log.push(['no',`Tries to save, but the count is no longer ${l.seen}. It has to look again.`]);l.seen=null;return}
+  n++;l.done=true;l.log.push([n>100?'bad':'ok',`Saves the todo. That makes ${n}.`]);
+}
+function draw(){
+  $('n').textContent=n;$('db').classList.toggle('broke',n>100);
+  $('tail').innerHTML=Array.from({length:10},(_,i)=>`<i${91+i<=n?'':' class="e"'}></i>`).join('')+'<i class="x"></i>';
+  const all=lanes.every(l=>l.done);
+  $('say').textContent=n>100?'The contract is broken. Both requests acted on a count that was out of date.'
+    :all?(fixed?'The limit holds. Now try any other order.':'This order is fine. Now let both count before either one saves.')
+    :n===100?'Full. The limit is 100.':'One free slot left. The limit is 100.';
+  lanes.forEach((l,i)=>{
+    $('log-'+i).innerHTML=l.log.length?l.log.map(([c,t])=>`<li class="${c}">${t}</li>`).join(''):'<li class="no">Wants to add a todo.</li>';
+    const b=$('go-'+i),t=l.done?'Finished':l.seen===null?(l.log.length?'Count again':'Count the todos'):'Save the new todo';
+    b.disabled=l.done;b.textContent=t;b.setAttribute('aria-label',(i?'Laptop: ':'Phone: ')+t);
+  });
+  $('v-bug').setAttribute('aria-pressed',!fixed);$('v-fix').setAttribute('aria-pressed',fixed);
+}
+function reset(both){n=99;lanes=[fresh(),fresh()];if(both){step(0);step(1)}draw()}
+[0,1].forEach(i=>$('go-'+i).addEventListener('click',()=>{step(i);draw()}));
+$('v-bug').addEventListener('click',()=>{fixed=false;reset(true)});
+$('v-fix').addEventListener('click',()=>{fixed=true;reset(true)});
+$('again').addEventListener('click',()=>reset(true));
+$('start').addEventListener('click',()=>reset(false));
+reset(true);
+}
+</script>
+</body>
+</html>
