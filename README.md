@@ -185,4 +185,4 @@ The website is in [`site`](site).
 
 ## License
 
-No license has been chosen yet, so all rights are reserved for now.
+Usef is open source under the [Apache License 2.0](LICENSE). Copyright 2026 Fanar, LLC.
