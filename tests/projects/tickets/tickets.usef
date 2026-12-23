@@ -1,0 +1,84 @@
+module Tickets
+
+use Session
+use Postgres
+use Std/Number
+
+// Tickets for one show. A seat is sold to one person, and nobody holds
+// more than 2: not by buying, and not by being given one.
+
+// A seat's number, such as "A12"
+pub type Seat = Id
+
+pub type Ticket {
+  seat   : Seat
+  holder : Session.UserId
+}
+
+pub error NotSignedIn {}
+pub error SeatTaken   { seat: Seat }
+pub error NotYours    { seat: Seat }
+pub error TooMany     { limit: Number.Nat }
+
+state tickets : Map<Seat, Ticket>
+
+store tickets in Postgres.table("tickets") {
+  key    = id("seat")
+  seat   = key
+  holder = id("holder_id")
+}
+
+rule keyIsSeat = tickets.all { (k, t) -> k == t.seat }
+
+rule twoEach = tickets.values.all { t -> heldBy(t.holder) <= 2 }
+
+fn heldBy(person: Session.UserId): Number.Nat =
+  tickets.values.count { it.holder == person }
+
+pub action buy(seat: Seat)
+  -> ticket: Ticket
+  errors NotSignedIn | SeatTaken | TooMany
+{
+  me : Session.UserId? = Session.user()
+
+  fails {
+    NotSignedIn()   when me == null
+    SeatTaken(seat) when seat in before.tickets
+    TooMany(2)      when before.heldBy(me) >= 2
+  }
+  changes { tickets[seat] }
+  then {
+    ticket.seat   == seat
+    ticket.holder == me
+    after.tickets[seat] == ticket
+  }
+}
+
+pub action give(seat: Seat, to: Session.UserId)
+  errors NotSignedIn | NotYours | TooMany
+{
+  me     : Session.UserId? = Session.user()
+  ticket : Ticket?         = before.tickets[seat]
+
+  fails {
+    NotSignedIn()  when me == null
+    NotYours(seat) when ticket == null || ticket.holder != me
+    TooMany(2)     when to != me && before.heldBy(to) >= 2
+  }
+  changes { tickets[seat].holder }
+  then    { after.tickets[seat].holder == to }
+}
+
+pub action cancel(seat: Seat)
+  errors NotSignedIn | NotYours
+{
+  me     : Session.UserId? = Session.user()
+  ticket : Ticket?         = before.tickets[seat]
+
+  fails {
+    NotSignedIn()  when me == null
+    NotYours(seat) when ticket == null || ticket.holder != me
+  }
+  changes { tickets[seat] }
+  then    { seat !in after.tickets }
+}

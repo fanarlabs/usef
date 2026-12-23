@@ -105,6 +105,11 @@ fn booking() {
 }
 
 #[test]
+fn tickets() {
+    golden("tickets");
+}
+
+#[test]
 fn output_is_deterministic() {
     let a = generate("shop");
     let b = generate("shop");

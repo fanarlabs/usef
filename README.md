@@ -170,6 +170,7 @@ Each has a contract in `tests/projects` and code in `tests/codegen`.
 | [`shop`](tests/projects/shop) | Orders with prices, reading one row per cart line |
 | [`library`](tests/projects/library) | Loans, with a limit per reader |
 | [`booking`](tests/projects/booking) | Calling another service that can fail |
+| [`tickets`](tests/projects/tickets) | A seat sold once and at most 2 tickets each, when requests overlap |
 | [`tips`](tests/projects/tips) | Charging through a payment provider at most once |
 
 ## Work on Usef
