@@ -1,4 +1,4 @@
-// Runs the trusted facts of the Std modules the shop uses, as `vow facts`
+// Runs the trusted facts of the Std modules the shop uses, as `usef facts`
 // does, and checks the runner itself on facts planted to pass and fail.
 import { test } from "node:test";
 import assert from "node:assert/strict";

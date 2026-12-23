@@ -1,0 +1,10 @@
+// session.usef
+external module Session
+
+pub type UserId = Id
+
+// who is calling; the outside world sets it for each request
+trust "the auth layer sets current to the signed-in user of each request"
+state current : UserId?
+
+pub fn user(): UserId? = current

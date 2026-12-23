@@ -1,0 +1,610 @@
+//! States kept in a storage module (decision: storage is an ordinary
+//! external module). The code reads and saves through the module's
+//! `get`, `search` and `transaction`, converting values with the store
+//! block's generated conversions (`todosStore(ctx.Postgres)`).
+//!
+//! Other requests may run between any two calls, so each call is a step
+//! of its own: the states there are new, with only their types and their
+//! module's rules known. A transaction that commits does so at a step
+//! where everything it read is still as it read it; there its writes are
+//! the action's whole effect, and the contract is checked at that step.
+//!
+//! The storage module is read through its contract's shape: rows of a
+//! table are the state's entries under the store block's key, `get` is the
+//! entry at a key, `search` the keys whose field holds a value, and
+//! `transaction` commits only if its reads and scans still hold (see the
+//! Postgres contract's `stillTrue` and `applies`).
+
+use usef_hir::{DefId, DefKind, ModuleId, StateView, Ty};
+use usef_logic::sx::{Sx, a, and, app, eq, ite, not};
+use usef_span::Span;
+
+use super::{Run, V, field_ty, sum};
+use crate::ir::{self, ExprKind, Prop};
+
+impl Run<'_, '_> {
+    pub(super) fn key_ty(&mut self, st: DefId) -> Ty {
+        match &self.v.p.def(st).kind {
+            DefKind::State(d) => match self.e.base(&d.ty) {
+                Ty::Map(k, _) => *k,
+                Ty::Set(k) => *k,
+                _ => Ty::Error,
+            },
+            _ => Ty::Error,
+        }
+    }
+
+    pub(super) fn value_ty(&mut self, st: DefId) -> Ty {
+        match &self.v.p.def(st).kind {
+            DefKind::State(d) => match self.e.base(&d.ty) {
+                Ty::Map(_, v) => *v,
+                _ => Ty::Bool,
+            },
+            _ => Ty::Error,
+        }
+    }
+
+    /// The type of a column of the store block: `key`, `value` or a field.
+    pub(super) fn column_ty(&mut self, st: DefId, name: &str) -> Option<Ty> {
+        match name {
+            "key" => Some(self.key_ty(st)),
+            "value" => Some(self.value_ty(st)),
+            f => {
+                let vt = self.value_ty(st);
+                let vt = self.e.base(&vt);
+                field_ty(self.v.p, &vt, f)
+            }
+        }
+    }
+
+    /// The store block's conversions: `ref`, `row`, `value` and `keyOf`.
+    pub(super) fn conversion(&mut self, st: DefId, name: &str, args: &[ir::Expr], span: Span) -> V {
+        let kt = self.key_ty(st);
+        let vt = self.value_ty(st);
+        let key = |r: &mut Self, i: usize| -> Option<Sx> {
+            let x = args.get(i)?;
+            let v = r.eval(x, Some(&kt), false);
+            Some(r.term_of(v, &kt, x.span, "the key"))
+        };
+        match name {
+            "ref" => match key(self, 0) {
+                Some(k) => V::Ref(st, k),
+                None => self.fail(span, "`ref` takes a key"),
+            },
+            "row" => {
+                let (Some(k), Some(x)) = (key(self, 0), args.get(1)) else {
+                    return self.fail(span, "`row` takes a key and a value");
+                };
+                let v = self.eval(x, Some(&vt), false);
+                let v = self.term_of(v, &vt, x.span, "the value");
+                V::Row(st, k, v)
+            }
+            "value" => match args.first().map(|x| self.eval(x, None, false)) {
+                Some(V::Row(s2, _, v)) if s2 == st => V::T(v, vt),
+                Some(V::MaybeRow(..)) => {
+                    self.fail(span, "this row may be missing: check `row === null` first")
+                }
+                _ => self.fail(span, "`value` takes a row the storage module gave"),
+            },
+            "values" => match args.first().map(|x| self.eval(x, None, false)) {
+                Some(V::Rows(None)) => V::Items(Vec::new(), super::ItemsKind::Of(vt), None),
+                Some(V::Rows(Some(rows))) => self.rows_items(st, &rows, span),
+                _ => self.fail(
+                    span,
+                    "`values` takes the rows a `for` over what `search` found read",
+                ),
+            },
+            "keyOf" => match args.first().map(|x| self.eval(x, None, false)) {
+                Some(V::Ref(s2, k)) if s2 == st => V::T(k, kt),
+                _ => self.fail(span, "`keyOf` takes a ref"),
+            },
+            _ => self.fail(span, format!("the store has no conversion `{name}`")),
+        }
+    }
+
+    /// `ctx.Postgres.get`, `search` and `transaction`.
+    pub(super) fn storage_call(
+        &mut self,
+        m: ModuleId,
+        name: &str,
+        args: &[ir::Expr],
+        effects: bool,
+        span: Span,
+    ) -> V {
+        let module = self.v.p.module(m).name.clone();
+        if let Some((_, at)) = &self.committed {
+            let line = self.line(*at);
+            return self.fail(
+                span,
+                format!("after the transaction at line {line} commits, the action returns: more calls to {module} are checked in a later version"),
+            );
+        }
+        if self.unknown.is_some() {
+            return self.fail(span, "after an unknown outcome the request stops (throw)");
+        }
+        match name {
+            "get" => {
+                let Some(V::Ref(st, k)) = args.first().map(|x| self.eval(x, None, false)) else {
+                    return self.fail(span, "`get` takes a ref: `todosStore(..).ref(key)`");
+                };
+                if self.each.is_some() {
+                    return self.get_each(st, k, span);
+                }
+                self.new_step(span);
+                let m = self.stores[&st].clone();
+                V::MaybeRow(st, k.clone(), app("select", vec![m, k]))
+            }
+            "search" | "transaction" if self.each.is_some() => self.fail(
+                span,
+                format!("inside a `for` over what `search` found, the verifier reads only `get` (`{name}` is checked in a later version)"),
+            ),
+            "search" => {
+                let (Some(t), Some(f)) = (args.first(), args.get(1)) else {
+                    return self.fail(span, "`search` takes a table and a filter");
+                };
+                let V::Table(st) = self.eval(t, None, false) else {
+                    return self.fail(t.span, "the table is `todosStore(..).place.name`");
+                };
+                let filter = match self.eval(f, None, false) {
+                    V::Null => None,
+                    V::Filter(s2, col, x) if s2 == st => Some((col, x)),
+                    _ => return self.fail(f.span, "the filter is `todosStore(..).where.field(value)`, or null"),
+                };
+                self.new_step(span);
+                let m = self.stores[&st].clone();
+                V::Found(st, filter, m)
+            }
+            "transaction" => {
+                if !effects {
+                    return self.fail(span, "a transaction is awaited in its own statement: `const r = await ...`");
+                }
+                self.transaction(args, span)
+            }
+            _ => self.fail(
+                span,
+                format!("the verifier reads {module} through `get`, `search` and `transaction`, with the store's conversions"),
+            ),
+        }
+    }
+
+    /// A storage call: other requests may have run since the last one.
+    pub(super) fn new_step(&mut self, span: Span) {
+        let line = self.line(span);
+        let hint = format!("line{line}");
+        let mut modules = Vec::new();
+        // the first call reads the state the request started with: it is
+        // just as unknown, and one state fewer keeps the questions small
+        let first = self.step.is_none() && self.committed.is_none();
+        for st in self.stored.clone() {
+            let m = if first {
+                self.stores[&st].clone()
+            } else {
+                let m = self.e.fresh_state(st, &hint);
+                self.e.set_state(st, StateView::Before, m.clone());
+                self.stores.insert(st, m.clone());
+                m
+            };
+            if !modules.contains(&st.module) {
+                modules.push(st.module);
+            }
+            let entries: Vec<(Sx, Sx, Sx)> = self
+                .e
+                .entries_of(&m)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(p, k, v)| (p, k, v.unwrap_or(a("true"))))
+                .collect();
+            self.shows.push(super::Show {
+                line,
+                text: format!("`{}` as other requests left it", self.v.p.def(st).name),
+                term: if entries.is_empty() {
+                    Some(m.clone())
+                } else {
+                    None
+                },
+                entries,
+            });
+            // a new id stays unused
+            let kt = self.key_ty(st);
+            if matches!(self.e.base(&kt), Ty::Id) {
+                let opt = Ty::Optional(Box::new(self.value_ty(st)));
+                for id in self.new_ids.clone() {
+                    let sel = app("select", vec![m.clone(), id]);
+                    let some = self.e.is_some(&opt, sel);
+                    self.e.assume(None, not(some));
+                }
+            }
+        }
+        for m in modules {
+            self.e.assume_rules(m, &format!("at line {line}"));
+        }
+        self.step = Some(self.stores.clone());
+    }
+
+    /// Whether the entry at `k` of `m` is there and meets the filter.
+    pub(super) fn matches(
+        &mut self,
+        st: DefId,
+        m: &Sx,
+        k: &Sx,
+        filter: Option<&(String, Sx)>,
+    ) -> Sx {
+        let vt = self.value_ty(st);
+        let opt = Ty::Optional(Box::new(vt.clone()));
+        let sel = app("select", vec![m.clone(), k.clone()]);
+        let has = self.e.is_some(&opt, sel.clone());
+        let Some((col, x)) = filter else { return has };
+        let holds = if col == "key" {
+            eq(k.clone(), x.clone())
+        } else if col == "value" {
+            eq(self.e.val(&opt, sel), x.clone())
+        } else {
+            let v = self.e.val(&opt, sel);
+            match self.e.field_of(&vt, v, col) {
+                Some(f) => eq(f, x.clone()),
+                None => a("false"),
+            }
+        };
+        and(vec![has, holds])
+    }
+
+    /// How many entries of `m` meet the filter.
+    pub(super) fn count_matching(
+        &mut self,
+        st: DefId,
+        m: &Sx,
+        filter: Option<&(String, Sx)>,
+    ) -> Sx {
+        self.e.counts = true;
+        let kt = self.key_ty(st);
+        if (!self.e.unbounded || self.e.pinned.is_some())
+            && let Some(es) = self.e.entries_of(m)
+        {
+            let terms: Vec<Sx> = es
+                .into_iter()
+                .map(|(p, k, _)| {
+                    let c = self.matches(st, m, &k, filter);
+                    ite(and(vec![p, c]), a("1"), a("0"))
+                })
+                .collect();
+            return sum(terms);
+        }
+        let ks = self.e.sort(&kt);
+        let k = self.e.bound_var("k");
+        let mark = self.e.enter(k.clone(), ks.clone());
+        let c = self.matches(st, m, &k, filter);
+        self.e.leave(mark);
+        self.e.count_where(&k, &ks, c)
+    }
+
+    /// `transaction(reads, scans, writes)`: on this path it commits, meets
+    /// a conflict, or ends with an unknown outcome.
+    fn transaction(&mut self, args: &[ir::Expr], span: Span) -> V {
+        let line = self.line(span);
+        let (Some(r0), Some(s0), Some(w0)) = (args.first(), args.get(1), args.get(2)) else {
+            return self.fail(span, "`transaction` takes reads, scans and writes");
+        };
+        // the reads: written out, or filled by a `for` over a search
+        let mut keyed = None;
+        let reads = if matches!(r0.kind, ExprKind::New { .. }) {
+            match self.pairs(r0) {
+                Some(r) => r,
+                None => return V::Undef,
+            }
+        } else {
+            match self.eval(r0, None, false) {
+                V::Rows(rows) => {
+                    keyed = rows;
+                    Vec::new()
+                }
+                _ => {
+                    return self.fail(
+                        r0.span,
+                        "the reads are `new Map([[ref, row]])`, or a map filled by a `for` over what `search` found",
+                    );
+                }
+            }
+        };
+        let Some(scans) = self.scans(s0) else {
+            return V::Undef;
+        };
+        let Some(writes) = self.pairs(w0) else {
+            return V::Undef;
+        };
+
+        let i = self.taken.len();
+        let commits = self.decisions.get(i).copied().unwrap_or(true);
+        self.taken.push(commits);
+        if !commits {
+            let conflict = self.decisions.get(i + 1).copied().unwrap_or(true);
+            self.taken.push(conflict);
+            if conflict {
+                self.show(
+                    span,
+                    format!("the transaction at line {line} meets a conflict: nothing changes"),
+                    None,
+                );
+                return V::Outcome("Conflict");
+            }
+            self.show(
+                span,
+                format!("the transaction at line {line} ends with an unknown outcome"),
+                None,
+            );
+            // one that writes nothing changed nothing either way, so the
+            // request may simply look again
+            if !writes.is_empty() {
+                self.unknown = Some(span);
+            }
+            return V::Outcome("Unknown");
+        }
+
+        // it commits at a step where what it read still holds
+        self.new_step(span);
+        for (st, k, row) in reads {
+            let opt = Ty::Optional(Box::new(self.value_ty(st)));
+            let now = app("select", vec![self.stores[&st].clone(), k.clone()]);
+            let x = match row {
+                None => not(self.e.is_some(&opt, now)),
+                Some(Read::Value(v)) => eq(now, self.e.some(&opt, v)),
+                Some(Read::Option(o)) => eq(now, o),
+            };
+            self.e.assume(None, x);
+        }
+        if let Some(rows) = &keyed {
+            self.assume_rows(rows);
+        }
+        for (st, filter, found_filter, found_state) in scans {
+            let now = self.stores[&st].clone();
+            let listed =
+                self.e.entries_of(&now).is_some() && self.e.entries_of(&found_state).is_some();
+            if self.e.unbounded && !(self.e.pinned.is_some() && listed) {
+                let kt = self.key_ty(st);
+                let ks = self.e.sort(&kt);
+                let k = self.e.bound_var("k");
+                let mark = self.e.enter(k.clone(), ks.clone());
+                let x = self.matches(st, &now, &k, filter.as_ref());
+                let y = self.matches(st, &found_state, &k, found_filter.as_ref());
+                self.e.leave(mark);
+                let all = self.e.forall(&k, &ks, eq(x, y));
+                self.e.assume(None, all);
+            } else {
+                let mut keys: Vec<Sx> = Vec::new();
+                for m in [&now, &found_state] {
+                    for (_, k, _) in self.e.entries_of(m).unwrap_or_default() {
+                        if !keys.contains(&k) {
+                            keys.push(k);
+                        }
+                    }
+                }
+                for k in keys {
+                    let x = self.matches(st, &now, &k, filter.as_ref());
+                    let y = self.matches(st, &found_state, &k, found_filter.as_ref());
+                    self.e.assume(None, eq(x, y));
+                }
+            }
+            // the same rows match, so as many do
+            let c1 = self.count_matching(st, &now, filter.as_ref());
+            let c2 = self.count_matching(st, &found_state, found_filter.as_ref());
+            self.e.assume(None, eq(c1, c2));
+        }
+        let at_commit = self.stores.clone();
+        for (st, k, row) in writes {
+            let new = match row {
+                None => None,
+                Some(Read::Value(v)) => Some(v),
+                Some(Read::Option(_)) => {
+                    return self.fail(span, "a write is a row from `row(key, value)`, or null");
+                }
+            };
+            self.write_entry(st, k, new, span);
+        }
+        self.show(
+            span,
+            format!("the transaction at line {line} commits"),
+            None,
+        );
+        self.committed = Some((at_commit, span));
+        V::Outcome("Committed")
+    }
+
+    /// `new Map([[ref, row], ...])`, or `new Map()`: each ref's state, key
+    /// and row (null for none).
+    fn pairs(&mut self, x: &ir::Expr) -> Option<Vec<(DefId, Sx, Option<Read>)>> {
+        let ExprKind::New { callee, args } = &x.kind else {
+            self.fail(x.span, "write reads and writes as `new Map([[ref, row]])`");
+            return None;
+        };
+        if !matches!(&callee.kind, ExprKind::Var(n) if n == "Map") {
+            self.fail(x.span, "write reads and writes as `new Map([[ref, row]])`");
+            return None;
+        }
+        let mut out = Vec::new();
+        let elems = match args.as_slice() {
+            [] => return Some(out),
+            [e] => match &e.kind {
+                ExprKind::Array(xs) => xs,
+                _ => {
+                    self.fail(e.span, "a list of `[ref, row]` pairs");
+                    return None;
+                }
+            },
+            _ => {
+                self.fail(x.span, "a list of `[ref, row]` pairs");
+                return None;
+            }
+        };
+        for e in elems {
+            let ExprKind::Array(kv) = &e.kind else {
+                self.fail(e.span, "a pair `[ref, row]`");
+                return None;
+            };
+            let [k, v] = kv.as_slice() else {
+                self.fail(e.span, "a pair `[ref, row]`");
+                return None;
+            };
+            let V::Ref(st, key) = self.eval(k, None, false) else {
+                self.fail(k.span, "a ref: `todosStore(..).ref(key)`");
+                return None;
+            };
+            let row = match self.eval(v, None, false) {
+                V::Null => None,
+                V::Row(s2, k2, val) if s2 == st => {
+                    if k2 != key {
+                        let line = self.line(v.span);
+                        self.goal(
+                            format!("the row at line {line} is for its ref's key"),
+                            eq(key.clone(), k2),
+                        );
+                    }
+                    Some(Read::Value(val))
+                }
+                V::MaybeRow(s2, _, o) if s2 == st => Some(Read::Option(o)),
+                _ => {
+                    self.fail(
+                        v.span,
+                        "a row from the storage module or `row(key, value)`, or null",
+                    );
+                    return None;
+                }
+            };
+            out.push((st, key, row));
+        }
+        Some(out)
+    }
+
+    /// `[{ table, filter, found }, ...]`: each scan's state, its filter,
+    /// and the search it says it found.
+    #[allow(clippy::type_complexity)]
+    fn scans(
+        &mut self,
+        x: &ir::Expr,
+    ) -> Option<Vec<(DefId, Option<(String, Sx)>, Option<(String, Sx)>, Sx)>> {
+        let ExprKind::Array(xs) = &x.kind else {
+            self.fail(x.span, "write scans as `[{ table, filter, found }]`");
+            return None;
+        };
+        let mut out = Vec::new();
+        for e in xs {
+            let ExprKind::Object(props) = &e.kind else {
+                self.fail(e.span, "a scan `{ table, filter, found }`");
+                return None;
+            };
+            let mut table = None;
+            let mut filter = None;
+            let mut found = None;
+            for p in props {
+                let Prop::Field { name, value } = p else {
+                    self.fail(e.span, "a scan `{ table, filter, found }`");
+                    return None;
+                };
+                let v = self.eval(value, None, false);
+                match name.as_str() {
+                    "table" => table = Some(v),
+                    "filter" => filter = Some(v),
+                    "found" => found = Some(v),
+                    _ => {
+                        self.fail(value.span, format!("a scan has no `{name}`"));
+                        return None;
+                    }
+                }
+            }
+            let (Some(V::Table(st)), Some(f), Some(V::Found(s2, ff, m))) = (table, filter, found)
+            else {
+                self.fail(
+                    e.span,
+                    "a scan names the table, its filter, and what `search` found",
+                );
+                return None;
+            };
+            if s2 != st {
+                self.fail(e.span, "the scan and its search are on different tables");
+                return None;
+            }
+            let f = match f {
+                V::Null => None,
+                V::Filter(s3, c, x) if s3 == st => Some((c, x)),
+                _ => {
+                    self.fail(
+                        e.span,
+                        "the filter is `todosStore(..).where.field(value)`, or null",
+                    );
+                    return None;
+                }
+            };
+            out.push((st, f, ff, m));
+        }
+        Some(out)
+    }
+
+    /// The state after a write at `k`: the value, or none.
+    pub(super) fn write_entry(&mut self, st: DefId, k: Sx, new: Option<Sx>, span: Span) {
+        self.written.push((st, k.clone(), new.clone()));
+        let ty = match &self.v.p.def(st).kind {
+            DefKind::State(d) => d.ty.clone(),
+            _ => return,
+        };
+        let sname = self.v.p.def(st).name.clone();
+        let vt = self.value_ty(st);
+        let opt = Ty::Optional(Box::new(vt));
+        let cur = self.stores[&st].clone();
+        let newx = match &new {
+            Some(v) => self.e.some(&opt, v.clone()),
+            None => self.e.none(&opt),
+        };
+        let after = app("store", vec![cur.clone(), k.clone(), newx]);
+        let sort = self.e.sort(&ty);
+        let named = self
+            .e
+            .fresh_const(&format!("{sname}@write{}", self.line(span)), sort.clone());
+        self.e.assume(None, eq(named.clone(), after));
+        if self.e.unbounded {
+            self.e
+                .register_store(named.clone(), cur.clone(), k.clone(), sort);
+        }
+        let old = self.e.entries_of(&cur).unwrap_or_default();
+        let mut entries: Vec<(Sx, Sx, Option<Sx>)> = old
+            .into_iter()
+            .map(|(present, key, val)| {
+                (
+                    and(vec![present, not(eq(key.clone(), k.clone()))]),
+                    key,
+                    val,
+                )
+            })
+            .collect();
+        if let Some(v) = new.clone() {
+            entries.push((a("true"), k.clone(), Some(v)));
+        }
+        self.e.register_entries(named.clone(), entries);
+        self.stores.insert(st, named);
+        let text = if new.is_some() {
+            format!("`{sname}` gets an entry")
+        } else {
+            format!("`{sname}` loses the entry")
+        };
+        self.show(span, text, Some(k));
+    }
+}
+
+/// A row a transaction reads or writes: a value, or (for a read) what
+/// `get` gave, which may be none.
+pub(super) enum Read {
+    Value(Sx),
+    Option(Sx),
+}
+
+/// The storage modules a module's states are kept in, and those states.
+pub(super) fn stored_states(p: &usef_hir::Program, m: ModuleId) -> (Vec<ModuleId>, Vec<DefId>) {
+    let mut providers = Vec::new();
+    let mut states = Vec::new();
+    for d in &p.module(m).defs {
+        if let DefKind::Store(s) = &d.kind {
+            if !providers.contains(&s.provider) {
+                providers.push(s.provider);
+            }
+            states.push(s.state);
+        }
+    }
+    (providers, states)
+}

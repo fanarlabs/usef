@@ -1,5 +1,5 @@
 // Runs the generated tips code with the implementation in tips/impl, the
-// one `vow verify` checks against the contract, and a payments provider
+// one `usef verify` checks against the contract, and a payments provider
 // kept in memory that keeps the Payments contract: at most one charge per
 // key.
 

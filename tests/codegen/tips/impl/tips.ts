@@ -1,5 +1,5 @@
 // The implementation of the Tips contract, against the generated code.
-// `vow verify` checks it against tips.vow. The charge is a call to another
+// `usef verify` checks it against tips.usef. The charge is a call to another
 // module's action: one step of its own, made once, after the checks that
 // don't need its result, and before the tip is saved.
 

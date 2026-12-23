@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
       # the logic core's tests ask Z3; the wheel puts a `z3` on the PATH
       - run: pip install z3-solver && z3 --version
-      # `vow facts` runs the generated TypeScript with node
+      # `usef facts` runs the generated TypeScript with node
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -26,8 +26,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
         env:
-          VOW_REQUIRE_Z3: "1"
-          VOW_REQUIRE_NODE: "1"
+          USEF_REQUIRE_Z3: "1"
+          USEF_REQUIRE_NODE: "1"
 
   reference:
     # The golden .tokens files must match what the reference parser says.
@@ -41,9 +41,9 @@ jobs:
       - name: Reference parser accepts the corpus
         run: |
           cd tests/reference
-          python3 vowparse.py ../corpus/*.vow | tail -1 | grep -q 'failures: 0 of'
-      - run: python3 tests/reference/dump_tokens.py tests/corpus/*.vow tests/edge/*.vow
-      - run: python3 tests/reference/dump_tree.py tests/corpus/*.vow tests/edge/*.vow
+          python3 usefparse.py ../corpus/*.usef | tail -1 | grep -q 'failures: 0 of'
+      - run: python3 tests/reference/dump_tokens.py tests/corpus/*.usef tests/edge/*.usef
+      - run: python3 tests/reference/dump_tree.py tests/corpus/*.usef tests/edge/*.usef
       - run: git diff --exit-code tests/
 
   typescript:

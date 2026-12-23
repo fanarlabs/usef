@@ -1,5 +1,5 @@
 // Runs the generated shop code with the implementation in shop/impl, the
-// one `vow verify` checks against the contract.
+// one `usef verify` checks against the contract.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

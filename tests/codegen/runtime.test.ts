@@ -68,7 +68,7 @@ test("Nfc rejects text that is not normalised, without changing it", () => {
 });
 
 // `matches` must mean what the proofs mean: the same rows are checked
-// against the solver in crates/vow_logic/src/tests.rs.
+// against the solver in crates/usef_logic/src/tests.rs.
 function decode(s: string): string {
   return s.replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, h: string) => String.fromCodePoint(parseInt(h, 16)));
 }

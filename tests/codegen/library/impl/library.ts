@@ -1,5 +1,5 @@
 // The implementation of the Library contract, against the generated code.
-// `vow verify` checks it against library.vow. It counts a reader's loans
+// `usef verify` checks it against library.usef. It counts a reader's loans
 // that are out through a search, and reports the first book that isn't in
 // the catalog after reading each one: the two patterns the shop uses too.
 

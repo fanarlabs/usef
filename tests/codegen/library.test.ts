@@ -1,5 +1,5 @@
 // Runs the generated library code with the implementation in
-// library/impl, the one `vow verify` checks against the contract.
+// library/impl, the one `usef verify` checks against the contract.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

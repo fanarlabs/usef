@@ -1,0 +1,18 @@
+[package]
+name = "usef_codegen_ts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+usef_codegen.workspace = true
+
+[dev-dependencies]
+usef_span.workspace = true
+usef_project.workspace = true
+usef_check.workspace = true
