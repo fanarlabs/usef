@@ -1,12 +1,11 @@
 # Landing page
 
-`index.html` is the whole page: no build step and no dependencies apart from two Google Fonts. Open it in a browser to see it.
+`index.html` is the whole page: no build step and no dependencies apart from two Google Fonts. Open it in a browser to see it. The live site serves this folder from `main`, so a merge publishes it.
 
-`NAME` and `CMD` at the top of its script set the product name and the command. The name is also written in the meta tags and the "Say it like Yousef" line. The GitHub address appears three times in the HTML.
+The page teaches one example from start to finish, so update it when these change:
 
-The page makes claims about the tool, so update it when they change:
-
-- The contract and TypeScript come from `tests/projects/todo/todos.usef` and `tests/codegen/todo/impl/todos.ts`.
-- The bug is that same `add` with `[]` in place of `[{ table: s.place.name, filter: mine, found }]` in its transaction. The counterexample is what `usef verify` prints for it, shortened.
-- "60 of 70 orders" comes from running two `add` calls from 99 todos in every order their four calls each can take, against `postgres-memory.ts`.
-- "Works now" and "Not yet" describe the code as of commit 14c5d6c.
+- The contract is `tests/projects/tickets/tickets.usef`, all of it, a few lines at a time.
+- The code is `buy` from `tests/codegen/tickets/impl/tickets.ts`, with line 31 changed from `new Map([[ref, null]])` to `new Map()`. The line numbers on the page and in the output are that file's.
+- The output is what `usef verify` prints for that code, for the correct code, and for the code with line 32 changed to `[]`. Cuts are marked with "…" or said in a note.
+- "60 of 70 orders" comes from running two `buy` calls for one free seat, with line 31 changed, in every order their four calls each can take, as `tests/codegen/tickets.test.ts` does. `RUNS` in the page's script holds the result of each order.
+- "What works today" describes the code with the tickets example in it.
