@@ -1,0 +1,90 @@
+module Library
+
+use Session
+use Std/Number
+use Postgres
+
+// A second example for counts and finds through storage (the shop is the
+// first): a reader borrows a few books at once, and may have at most 2
+// loans out.
+
+pub type BookId = Id
+pub type Title  = String { it.length <= 200 }
+
+// The books of one loan: none twice, at most 10
+pub type Picks = List<BookId> { it.size <= 10 && it.isDistinct() }
+
+pub type Loan {
+  id       : Id
+  reader   : Session.UserId
+  books    : Picks
+  returned : Bool
+  rule someBooks = books.size > 0
+}
+
+pub error NotSignedIn  {}
+pub error NoBooks      {}
+pub error NotInCatalog { book: BookId }
+pub error TooManyLoans { limit: Number.Nat }
+pub error NotOut       { id: Id }
+pub error NotYours     { id: Id }
+
+state catalog : Map<BookId, Title>
+
+store catalog in Postgres.table("catalog") {
+  key   = id("book")
+  value = text("title")
+}
+
+state loans : Map<Id, Loan>
+
+store loans in Postgres.table("loans") {
+  key      = id("id")
+  id       = key
+  reader   = id("reader_id")
+  books    = json("books")
+  returned = bool("returned")
+}
+
+rule keyIsId = loans.all { (k, l) -> k == l.id }
+
+rule loansPerReader = loans.values.all { l -> outFor(l.reader) <= 2 }
+
+fn outFor(reader: Session.UserId): Number.Nat =
+  loans.values.count { it.reader == reader && !it.returned }
+
+pub action borrow(books: Picks)
+  -> loan: Loan
+  errors NotSignedIn | NoBooks | NotInCatalog | TooManyLoans
+{
+  reader : Session.UserId? = Session.user()
+
+  fails {
+    NotSignedIn() when reader == null
+    NoBooks() when books.size == 0
+    NotInCatalog(books.find { it !in before.catalog }) when books.any { it !in before.catalog }
+    TooManyLoans(2) when before.outFor(reader) >= 2
+  }
+  changes { loans[loan.id] }
+  then {
+    loan.id !in before.loans
+    loan.reader == reader
+    loan.books == books
+    loan.returned == false
+    after.loans[loan.id] == loan
+  }
+}
+
+pub action giveBack(id: Id)
+  errors NotSignedIn | NotOut | NotYours
+{
+  loan : Loan? = before.loans[id]
+
+  fails {
+    NotSignedIn() when Session.user() == null
+    NotOut(id)    when loan == null || loan.returned
+    NotYours(id)  when loan.reader != Session.user()
+  }
+  changes { loans[id].returned }
+  then { after.loans[id].returned == true }
+}

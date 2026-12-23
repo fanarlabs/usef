@@ -18,6 +18,7 @@
 //! means "no example with up to that many entries in each collection".
 //! See `enc.rs` for the encoding of each operation.
 
+pub mod builtin;
 pub mod enc;
 pub mod real;
 mod regex;

@@ -216,6 +216,8 @@ pub struct Enc<'a> {
     /// Replaying on states of this size (see `new_pinned`).
     pub pinned: Option<usize>,
     ground_counts: Vec<Sx>,
+    /// Each `.find` over a list made without a bound (see `find_lemmas`).
+    finds: Vec<unbounded::FindRec>,
     /// Empty maps the count facts know.
     empties: Vec<(Sx, Sx)>,
     /// Trusted lemmas, stated when the script is written (`lemmas.rs`).
@@ -273,6 +275,7 @@ impl<'a> Enc<'a> {
             known_stores: Vec::new(),
             pinned: None,
             ground_counts: Vec::new(),
+            finds: Vec::new(),
             empties: Vec::new(),
             lemma_facts: Vec::new(),
             proving: None,
@@ -1174,6 +1177,10 @@ impl<'a> Enc<'a> {
         }
         if self.unbounded {
             self.count_lemmas();
+            if self.pinned.is_none() {
+                self.subset_lemmas();
+                self.find_lemmas();
+            }
         }
     }
 

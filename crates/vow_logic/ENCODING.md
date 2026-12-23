@@ -52,6 +52,7 @@ The verifier (`vow verify`) first tries to prove each path for collections of ev
 - `.find` over a list is a new value with a first matching index: that index matches, no earlier one does.
 - `.isDistinct` over a list is one `forall` over two indices.
 - `.sortedBy { k }` over a list is a new list as long as the source, with index maps both ways (`from!n`, `to!n`, so no `exists`), and `k` non-decreasing over every pair of indices. A sort written twice over the same list and key is one list. That equal elements appear equally often is not stated, which only loses facts.
+- Two counts written outside any quantifier are compared: one is at most the other, or some key counts in the first only (a new constant names it). Two finds over lists are compared the same way: the same result, or some index where their matches or elements differ. `BUILTIN.md` has both facts and their proofs, which the tests run.
 - Still loose: sums over sets and maps, sorting a filtered list, and counting a set built by `map`.
 - `VOW_DEBUG_PROOF=<folder>` writes each consistency question's proof query there.
 

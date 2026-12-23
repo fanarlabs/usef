@@ -2846,6 +2846,7 @@ impl<'a> Run<'_, 'a> {
     fn find_unbounded(&mut self, it: &Item, p: &Sx, var: &Sx, sort: &Sx, opt: Ty) -> V {
         let r = self.e.fresh_value("find", &opt);
         let hit = and(vec![it.guard.clone(), p.clone()]);
+        let hit_all = hit.clone();
         let any = self.e.exists(var, sort, hit.clone());
         let some = self.e.is_some(&opt, r.clone());
         self.e.assume(None, eq(some.clone(), any));
@@ -2864,6 +2865,8 @@ impl<'a> Run<'_, 'a> {
                 and(vec![hit, eq(it.elem.clone(), val), none_before]),
             );
             self.e.assume(None, sx::implies(some, at));
+            self.e
+                .register_find(r.clone(), &opt, var, hit_all, it.elem.clone());
         } else {
             let val = self.e.val(&opt, r.clone());
             let at = self
