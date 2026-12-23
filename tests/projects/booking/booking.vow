@@ -1,0 +1,51 @@
+module Booking
+
+use Session
+use Seats
+use Postgres
+
+// A seat the signed-in user booked. The venue holds the seat first, under
+// the booking's id, and that call can fail: the seat may not exist, or
+// someone else may hold it. Either error is the booking's own.
+pub type Booking {
+  id   : Id
+  by   : Session.UserId
+  seat : Seats.SeatId
+  hold : Id
+}
+
+pub error NotSignedIn   {}
+pub error AlreadyBooked { id: Id }
+
+state bookings : Map<Id, Booking>
+
+store bookings in Postgres.table("bookings") {
+  key  = id("id")
+  id   = key
+  by   = id("by_id")
+  seat = id("seat")
+  hold = id("hold")
+}
+
+rule keyIsId = bookings.all { (k, b) -> k == b.id }
+
+pub action book(id: Id, seat: Seats.SeatId)
+  -> booking: Booking
+  errors NotSignedIn | AlreadyBooked | Seats.NoSuchSeat | Seats.SeatTaken
+{
+  user : Session.UserId? = Session.user()
+  held : Seats.Hold      = Seats.hold(seat, id)
+
+  fails {
+    NotSignedIn()     when user == null
+    AlreadyBooked(id) when id in before.bookings
+  }
+  changes { bookings[id] }
+  then {
+    booking.id   == id
+    booking.by   == user
+    booking.seat == seat
+    booking.hold == held.token
+    after.bookings[id] == booking
+  }
+}

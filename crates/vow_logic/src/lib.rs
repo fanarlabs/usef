@@ -851,8 +851,8 @@ fn each_root(e: &hir::Expr) -> Option<DefId> {
 /// names. Then its type and the module's rules hold after.
 /// What the callee's contract says about a call local: its state after
 /// (its `changes` and `then`), with its parameters bound to the call's
-/// arguments and its result to `x`. `false` when this version can't say it
-/// (a callee that can fail, or a call that isn't a plain one).
+/// arguments and its result to `x`, where the callee doesn't fail. `false`
+/// when this version can't say it (a call that isn't a plain one).
 fn call_contract(
     e: &mut Enc,
     p: &Program,
@@ -868,7 +868,7 @@ fn call_contract(
     let ExprKind::Call { args, .. } = &l.expr.kind else {
         return false;
     };
-    if ca.fails.as_ref().is_some_and(|f| !f.is_empty()) || args.len() != ca.params.len() {
+    if args.len() != ca.params.len() {
         return false;
     }
     let mut cenv = Env::new(c.module, StateView::Before);
@@ -898,6 +898,21 @@ fn call_contract(
                 format!("`{}`'s needs", p.qualified_name(c)),
             ),
             v,
+        );
+    }
+    // the questions about the caller are asked where the call gave its
+    // result: where it fails, the caller fails with the same error
+    for f in ca.fails.iter().flatten() {
+        let v = e.ex(f, &cenv);
+        let fires = e.is_some(&f.ty, v);
+        e.assume(
+            label(
+                p,
+                caller,
+                l.span,
+                format!("`{}` doesn't fail", p.qualified_name(c)),
+            ),
+            not(fires),
         );
     }
     frame(e, p, c, ca, &states, &cenv);
