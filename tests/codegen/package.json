@@ -1,5 +1,5 @@
 {
-  "name": "vow-codegen-golden",
+  "name": "usef-codegen-golden",
   "private": true,
   "type": "module",
   "description": "Typechecks and runs the generated TypeScript in the golden files.",

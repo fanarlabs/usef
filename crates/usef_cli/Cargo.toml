@@ -1,0 +1,29 @@
+[package]
+name = "usef_cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "usef"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+usef_span.workspace = true
+usef_diagnostics.workspace = true
+usef_syntax.workspace = true
+usef_parser.workspace = true
+usef_project.workspace = true
+usef_check.workspace = true
+usef_hir.workspace = true
+usef_logic.workspace = true
+usef_solver.workspace = true
+usef_codegen.workspace = true
+usef_codegen_ts.workspace = true
+usef_verify.workspace = true
+usef_verify_ts.workspace = true

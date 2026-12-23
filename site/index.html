@@ -55,7 +55,6 @@ nav a:not(.logo):hover{text-decoration:underline}
 header nav a:not(.logo){color:var(--night)}
 .say{font-weight:600;margin-bottom:24px;font-size:16px}
 .go{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;margin-top:34px}
-.go[hidden]{display:none}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:0 24px;border:0;border-radius:6px;background:var(--ink);color:var(--bg);font-size:17px;font-weight:600;line-height:1.2;text-decoration:none;cursor:pointer}
 .btn:hover:not(:disabled){background:var(--greenink)}
 .pic{position:relative;padding:0 0 74px;color:var(--night)}
@@ -209,7 +208,7 @@ pre,.find pre,.read pre,.rule pre{font-size:13px}
 
 <header><nav class="w" aria-label="Main">
 <a class="logo" href="#top"><svg viewBox="0 0 30 30" aria-hidden="true"><path fill="#00a86b" d="M9 0h21v21H9z"/><path fill="currentColor" d="M0 19h11v11H0z"/></svg><span data-name>Usef</span></a>
-<a href="#race" class="keep">Break it</a><a href="#contract">The contract</a><a href="#today">What works today</a>
+<a href="#race" class="keep">Break it</a><a href="#contract">The contract</a><a href="#today">What works today</a><a href="https://github.com/fanarlabs/usef" class="keep">GitHub</a>
 </nav></header>
 
 <main id="top">
@@ -340,6 +339,7 @@ pre,.find pre,.read pre,.rule pre{font-size:13px}
 <li>A proof that only covers small states, up to 3 entries in each collection, is labelled that way but still passes the run.</li>
 <li>It reads a limited set of TypeScript. Where it can’t follow your code, it says so and points at the place.</li>
 <li>Promises about the future, such as “purged within 31 days”, can be written but aren’t proven.</li>
+<li>There’s no ready-made adapter for a real Postgres database, only an in-memory one for tests.</li>
 <li>There’s no one-step install. You build it from source and add the Z3 solver yourself.</li>
 <li>There’s no built-in way for your AI to run it, and TypeScript is the only language it checks.</li>
 </ul></div>
@@ -360,19 +360,18 @@ pre,.find pre,.read pre,.rule pre{font-size:13px}
 <section class="band end"><div class="w two">
 <h2>What would you want proven?</h2>
 <div><p class="lead" style="margin:0">Think of the rule in your backend that must never break. The preview goes to a small group first and then opens up, source code included.</p>
-<div class="go" id="cta" hidden><a class="btn" id="cta-a" href="#top">Get the preview</a></div></div>
+<div class="go"><a class="btn" href="https://github.com/fanarlabs/usef">See it on GitHub</a></div></div>
 </div></section>
 </main>
-<footer><div class="w"><span><b data-name>Usef</b>, by Fanar</span><span>Research preview. Not for production use.</span></div></footer>
+<footer><div class="w"><span><b data-name>Usef</b>, by Fanar</span><span>Research preview. Not for production use.</span><a href="https://github.com/fanarlabs/usef">GitHub</a></div></footer>
 
 <script>
 {
-// Change these when the name, the command and the link are final. The button shows once CTA.url is set.
-const NAME='Usef', CMD='usef', CTA={text:'Get the preview',url:''};
+// The product name and the command, wherever the page shows them.
+const NAME='Usef', CMD='usef';
 const $=i=>document.getElementById(i), esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
 document.querySelectorAll('[data-name]').forEach(e=>e.textContent=NAME);
 document.querySelectorAll('[data-cmd]').forEach(e=>e.textContent=CMD);
-if(CTA.url){$('cta').hidden=false;$('cta-a').href=CTA.url;$('cta-a').textContent=CTA.text}
 
 $('slots').innerHTML=Array.from({length:100},(_,i)=>`<i${(i*37+(i>>3)*11)%10<6?' class="d"':''}></i>`).join('');
 

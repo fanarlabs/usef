@@ -1,9 +1,9 @@
 """Dump the reference token stream (after the newline/generic post-lexer)
-for each .vow file into a .tokens file next to it. Used as golden output
-for the Rust lexer. Run: python3 tests/reference/dump_tokens.py tests/corpus/*.vow tests/edge/*.vow"""
+for each .usef file into a .tokens file next to it. Used as golden output
+for the Rust lexer. Run: python3 tests/reference/dump_tokens.py tests/corpus/*.usef tests/edge/*.usef"""
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import vowparse
+import usefparse
 
 NAMED = {'_NL': 'NL', 'LANGLE': 'LANGLE', 'RANGLE': 'RANGLE', 'NAME': 'NAME',
          'UNAME': 'UNAME', 'NUMBER': 'NUMBER', 'STRING': 'STRING'}
@@ -11,7 +11,7 @@ NAMED = {'_NL': 'NL', 'LANGLE': 'LANGLE', 'RANGLE': 'RANGLE', 'NAME': 'NAME',
 def dump(path):
     src = open(path).read()
     lines, prev = [], None
-    for t in vowparse.parser.lex(src):
+    for t in usefparse.parser.lex(src):
         kind = NAMED.get(t.type)
         col = t.column
         if kind is None:

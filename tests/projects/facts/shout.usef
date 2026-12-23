@@ -1,0 +1,26 @@
+// Trusted facts for `usef facts`: two hold and one is planted to fail.
+module Shout
+
+use Std/Text
+
+pub type Volume = Int { it >= 0 && it <= 10 }
+
+pub type Mode { Quiet  Loud }
+
+pub fn louder(v: Volume, m: Mode): Int =
+  if (m == Mode.Loud) v + 1 else v
+
+// a small domain: every case runs
+trust "louder never lowers the volume"
+lemma louderKeeps(v: Volume, m: Mode) =
+  louder(v, m) >= v
+
+// text: samples run
+trust "upper keeps ASCII letters in place"
+lemma upperAsciiLength(a: Text.Ascii) =
+  Text.upper(a).length == a.length
+
+// wrong: "ß" becomes "SS"
+trust "upper keeps the length"
+lemma upperLength(s: String) =
+  Text.upper(s).length == s.length

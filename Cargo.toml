@@ -10,19 +10,19 @@ publish = false
 rust-version = "1.88"
 
 [workspace.dependencies]
-vow_span = { path = "crates/vow_span" }
-vow_diagnostics = { path = "crates/vow_diagnostics" }
-vow_syntax = { path = "crates/vow_syntax" }
-vow_parser = { path = "crates/vow_parser" }
-vow_hir = { path = "crates/vow_hir" }
-vow_project = { path = "crates/vow_project" }
-vow_check = { path = "crates/vow_check" }
-vow_logic = { path = "crates/vow_logic" }
-vow_solver = { path = "crates/vow_solver" }
-vow_codegen = { path = "crates/vow_codegen" }
-vow_codegen_ts = { path = "crates/vow_codegen_ts" }
-vow_verify = { path = "crates/vow_verify" }
-vow_verify_ts = { path = "crates/vow_verify_ts" }
+usef_span = { path = "crates/usef_span" }
+usef_diagnostics = { path = "crates/usef_diagnostics" }
+usef_syntax = { path = "crates/usef_syntax" }
+usef_parser = { path = "crates/usef_parser" }
+usef_hir = { path = "crates/usef_hir" }
+usef_project = { path = "crates/usef_project" }
+usef_check = { path = "crates/usef_check" }
+usef_logic = { path = "crates/usef_logic" }
+usef_solver = { path = "crates/usef_solver" }
+usef_codegen = { path = "crates/usef_codegen" }
+usef_codegen_ts = { path = "crates/usef_codegen_ts" }
+usef_verify = { path = "crates/usef_verify" }
+usef_verify_ts = { path = "crates/usef_verify_ts" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

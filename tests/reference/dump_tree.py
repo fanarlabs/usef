@@ -1,14 +1,14 @@
-"""Print the reference parser's tree for each .vow file as an S-expression,
-in the same format as `vow_syntax::sexpr`, into a .tree file next to it.
+"""Print the reference parser's tree for each .usef file as an S-expression,
+in the same format as `usef_syntax::sexpr`, into a .tree file next to it.
 Files the reference rejects (or finds ambiguous) get a .tree file holding
 only the word REJECT.
 
-Run: python3 tests/reference/dump_tree.py tests/corpus/*.vow tests/edge/*.vow
+Run: python3 tests/reference/dump_tree.py tests/corpus/*.usef tests/edge/*.usef
 """
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lark import Tree, Token
-import vowparse
+import usefparse
 
 
 def lst(head, items):
@@ -267,7 +267,7 @@ def expr(t):
 
 def dump(p):
     try:
-        tree, amb = vowparse.check(p)
+        tree, amb = usefparse.check(p)
     except Exception:
         return 'REJECT\n'
     if amb:

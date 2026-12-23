@@ -1,5 +1,5 @@
 // The implementation of the Booking contract, against the generated code.
-// `vow verify` checks it against booking.vow. Holding the seat is a call to
+// `usef verify` checks it against booking.usef. Holding the seat is a call to
 // another module's action that can fail: when it does, its error is passed
 // on as it came, and nothing is saved.
 

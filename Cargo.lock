@@ -767,6 +767,148 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
+name = "usef_check"
+version = "0.1.0"
+dependencies = [
+ "usef_diagnostics",
+ "usef_hir",
+ "usef_project",
+ "usef_span",
+ "usef_syntax",
+]
+
+[[package]]
+name = "usef_cli"
+version = "0.1.0"
+dependencies = [
+ "usef_check",
+ "usef_codegen",
+ "usef_codegen_ts",
+ "usef_diagnostics",
+ "usef_hir",
+ "usef_logic",
+ "usef_parser",
+ "usef_project",
+ "usef_solver",
+ "usef_span",
+ "usef_syntax",
+ "usef_verify",
+ "usef_verify_ts",
+]
+
+[[package]]
+name = "usef_codegen"
+version = "0.1.0"
+dependencies = [
+ "usef_check",
+ "usef_diagnostics",
+ "usef_hir",
+ "usef_project",
+ "usef_span",
+]
+
+[[package]]
+name = "usef_codegen_ts"
+version = "0.1.0"
+dependencies = [
+ "usef_check",
+ "usef_codegen",
+ "usef_project",
+ "usef_span",
+]
+
+[[package]]
+name = "usef_diagnostics"
+version = "0.1.0"
+dependencies = [
+ "ariadne",
+ "usef_span",
+]
+
+[[package]]
+name = "usef_hir"
+version = "0.1.0"
+dependencies = [
+ "usef_span",
+]
+
+[[package]]
+name = "usef_logic"
+version = "0.1.0"
+dependencies = [
+ "usef_check",
+ "usef_hir",
+ "usef_project",
+ "usef_solver",
+ "usef_span",
+]
+
+[[package]]
+name = "usef_parser"
+version = "0.1.0"
+dependencies = [
+ "usef_diagnostics",
+ "usef_span",
+ "usef_syntax",
+]
+
+[[package]]
+name = "usef_project"
+version = "0.1.0"
+dependencies = [
+ "toml",
+ "usef_diagnostics",
+ "usef_parser",
+ "usef_span",
+ "usef_syntax",
+]
+
+[[package]]
+name = "usef_solver"
+version = "0.1.0"
+
+[[package]]
+name = "usef_span"
+version = "0.1.0"
+
+[[package]]
+name = "usef_syntax"
+version = "0.1.0"
+dependencies = [
+ "usef_diagnostics",
+ "usef_span",
+]
+
+[[package]]
+name = "usef_verify"
+version = "0.1.0"
+dependencies = [
+ "usef_check",
+ "usef_diagnostics",
+ "usef_hir",
+ "usef_logic",
+ "usef_project",
+ "usef_solver",
+ "usef_span",
+]
+
+[[package]]
+name = "usef_verify_ts"
+version = "0.1.0"
+dependencies = [
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_span",
+ "usef_check",
+ "usef_diagnostics",
+ "usef_project",
+ "usef_solver",
+ "usef_span",
+ "usef_verify",
+]
+
+[[package]]
 name = "utf8_iter"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -780,148 +922,6 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
-
-[[package]]
-name = "vow_check"
-version = "0.1.0"
-dependencies = [
- "vow_diagnostics",
- "vow_hir",
- "vow_project",
- "vow_span",
- "vow_syntax",
-]
-
-[[package]]
-name = "vow_cli"
-version = "0.1.0"
-dependencies = [
- "vow_check",
- "vow_codegen",
- "vow_codegen_ts",
- "vow_diagnostics",
- "vow_hir",
- "vow_logic",
- "vow_parser",
- "vow_project",
- "vow_solver",
- "vow_span",
- "vow_syntax",
- "vow_verify",
- "vow_verify_ts",
-]
-
-[[package]]
-name = "vow_codegen"
-version = "0.1.0"
-dependencies = [
- "vow_check",
- "vow_diagnostics",
- "vow_hir",
- "vow_project",
- "vow_span",
-]
-
-[[package]]
-name = "vow_codegen_ts"
-version = "0.1.0"
-dependencies = [
- "vow_check",
- "vow_codegen",
- "vow_project",
- "vow_span",
-]
-
-[[package]]
-name = "vow_diagnostics"
-version = "0.1.0"
-dependencies = [
- "ariadne",
- "vow_span",
-]
-
-[[package]]
-name = "vow_hir"
-version = "0.1.0"
-dependencies = [
- "vow_span",
-]
-
-[[package]]
-name = "vow_logic"
-version = "0.1.0"
-dependencies = [
- "vow_check",
- "vow_hir",
- "vow_project",
- "vow_solver",
- "vow_span",
-]
-
-[[package]]
-name = "vow_parser"
-version = "0.1.0"
-dependencies = [
- "vow_diagnostics",
- "vow_span",
- "vow_syntax",
-]
-
-[[package]]
-name = "vow_project"
-version = "0.1.0"
-dependencies = [
- "toml",
- "vow_diagnostics",
- "vow_parser",
- "vow_span",
- "vow_syntax",
-]
-
-[[package]]
-name = "vow_solver"
-version = "0.1.0"
-
-[[package]]
-name = "vow_span"
-version = "0.1.0"
-
-[[package]]
-name = "vow_syntax"
-version = "0.1.0"
-dependencies = [
- "vow_diagnostics",
- "vow_span",
-]
-
-[[package]]
-name = "vow_verify"
-version = "0.1.0"
-dependencies = [
- "vow_check",
- "vow_diagnostics",
- "vow_hir",
- "vow_logic",
- "vow_project",
- "vow_solver",
- "vow_span",
-]
-
-[[package]]
-name = "vow_verify_ts"
-version = "0.1.0"
-dependencies = [
- "oxc_allocator",
- "oxc_ast",
- "oxc_parser",
- "oxc_span",
- "vow_check",
- "vow_diagnostics",
- "vow_project",
- "vow_solver",
- "vow_span",
- "vow_verify",
-]
 
 [[package]]
 name = "winnow"

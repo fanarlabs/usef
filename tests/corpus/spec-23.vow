@@ -1,6 +1,0 @@
-// worker.vow
-system Worker
-
-use Todos
-
-perform Todos.purge

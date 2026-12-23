@@ -1,0 +1,24 @@
+[package]
+name = "usef_verify_ts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+usef_span.workspace = true
+usef_diagnostics.workspace = true
+usef_verify.workspace = true
+oxc_parser = "0.96.0"
+oxc_allocator = "0.96.0"
+oxc_ast = "0.96.0"
+oxc_span = "0.96.0"
+
+[dev-dependencies]
+usef_project.workspace = true
+usef_check.workspace = true
+usef_solver.workspace = true

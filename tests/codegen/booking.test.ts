@@ -1,5 +1,5 @@
 // Runs the generated booking code with the implementation in booking/impl,
-// the one `vow verify` checks against the contract, and a venue kept in
+// the one `usef verify` checks against the contract, and a venue kept in
 // memory whose `hold` can fail.
 
 import { test } from "node:test";

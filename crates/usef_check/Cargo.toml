@@ -1,0 +1,17 @@
+[package]
+name = "usef_check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+usef_span.workspace = true
+usef_diagnostics.workspace = true
+usef_syntax.workspace = true
+usef_hir.workspace = true
+usef_project.workspace = true

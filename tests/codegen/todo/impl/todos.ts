@@ -1,5 +1,5 @@
 // The implementation of the Todos contract, as an AI would write it
-// against the generated code. `vow verify` checks it against todos.vow.
+// against the generated code. `usef verify` checks it against todos.usef.
 //
 // Other requests can run between any two calls to Postgres, so each action
 // reads, then commits a transaction that holds only if what it read is

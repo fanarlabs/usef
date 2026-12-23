@@ -1,0 +1,579 @@
+//! Consistency questions on small contracts. These run Z3, and are
+//! skipped when it isn't installed.
+
+use std::time::Duration;
+
+use usef_check::check;
+use usef_project::Project;
+use usef_solver::Solver;
+
+use super::*;
+
+fn solver() -> Option<Solver> {
+    let s = Solver::z3(Duration::from_secs(10));
+    match s.version() {
+        Ok(_) => Some(s),
+        Err(e) => {
+            assert!(std::env::var_os("USEF_REQUIRE_Z3").is_none(), "{e}");
+            eprintln!("z3 not installed; skipping");
+            None
+        }
+    }
+}
+
+/// Every question's subject and verdict, as `subject: verdict`.
+fn verdicts(src: &str) -> Option<Vec<String>> {
+    verdicts_with(src, None)
+}
+
+fn verdicts_with(src: &str, config: Option<&str>) -> Option<Vec<String>> {
+    let solver = solver()?;
+    let (project, diags) = Project::from_sources(&[("m.usef", src)], config);
+    assert!(
+        diags.is_empty(),
+        "{:?}",
+        diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+    let checked = check(&project);
+    let errors: Vec<_> = checked
+        .diagnostics
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let p = &checked.program;
+    let mut out = Vec::new();
+    for q in consistency(p, Options::default()) {
+        let subject = match &q.question {
+            Question::RulesHold(m) => format!("rules {}", p.module(*m).name),
+            Question::ActionSucceeds(a) => format!("{} succeeds", p.def(*a).name),
+            Question::FailsLineFires(a, i) => format!("{} line {}", p.def(*a).name, i + 1),
+            Question::LemmaFalse(l) => format!("lemma {} false", p.def(*l).name),
+            Question::SizeAbove(f, n) => format!("{} above {n}", p.def(*f).name),
+        };
+        let v = match q.solve(&solver).unwrap() {
+            Verdict::Example => "example".to_string(),
+            Verdict::NoExample { core } => {
+                let mut parts: Vec<String> = core.iter().map(|l| l.text.clone()).collect();
+                parts.sort();
+                format!("none [{}]", parts.join(", "))
+            }
+            Verdict::Unknown { reason } => format!("unknown ({reason})"),
+            Verdict::Proven => "proven".to_string(),
+        };
+        out.push(format!("{subject}: {v}"));
+    }
+    Some(out)
+}
+
+fn has(v: &[String], want: &str) -> bool {
+    v.iter().any(|x| x.starts_with(want))
+}
+
+#[test]
+fn consistent_contract() {
+    let Some(v) = verdicts(
+        "module Shop
+pub type Sku = Id
+pub type Qty = Int { it > 0 && it <= 100 }
+type Item { sku: Sku, qty: Qty }
+pub error Missing { sku: Sku }
+state stock : Map<Sku, Qty>
+rule small = stock.values.all { it <= 50 }
+pub action take(sku: Sku, n: Qty)
+  errors Missing
+{
+  fails { Missing(sku) when sku !in before.stock }
+  changes { stock[sku] }
+  then { after.stock[sku] == before.stock[sku] }
+}",
+    ) else {
+        return;
+    };
+    assert!(has(&v, "rules Shop: example"), "{v:?}");
+    assert!(has(&v, "take succeeds: example"), "{v:?}");
+    assert!(has(&v, "take line 1: example"), "{v:?}");
+}
+
+#[test]
+fn rules_that_clash() {
+    let Some(v) = verdicts(
+        "module M
+state n : Int
+rule big = n > 10
+rule small = n < 5",
+    ) else {
+        return;
+    };
+    assert!(has(&v, "rules M: none [rule `big`, rule `small`]"), "{v:?}");
+}
+
+#[test]
+fn action_that_breaks_a_rule() {
+    let Some(v) = verdicts(
+        "module M
+state n : Int
+rule positive = n > 0
+pub action reset() {
+  changes { n }
+  then { after.n == 0 }
+}",
+    ) else {
+        return;
+    };
+    assert!(
+        has(
+            &v,
+            "reset succeeds: none [a `then` line, rule `positive` (after)]"
+        ),
+        "{v:?}"
+    );
+}
+
+#[test]
+fn dead_fails_line() {
+    let Some(v) = verdicts(
+        "module M
+pub error Empty {}
+pub error Gone {}
+state items : Set<Id>
+pub action drop(x: Id)
+  errors Empty | Gone
+{
+  fails {
+    Empty() when before.items.size == 0
+    Gone()  when x !in before.items && false
+  }
+  changes { items }
+  then { x !in after.items }
+}",
+    ) else {
+        return;
+    };
+    assert!(has(&v, "drop line 2: none"), "{v:?}");
+    assert!(has(&v, "drop succeeds: example"), "{v:?}");
+}
+
+#[test]
+fn field_changes_keep_the_rest() {
+    // only `done` may change, so the title stays "a", which the rule
+    // forbids for a done task
+    let Some(v) = verdicts(
+        "module M
+type Task { title: String { it.length <= 200 }, done: Bool }
+state tasks : Map<Id, Task>
+rule doneAreZ = tasks.values.all { it.done => it.title == \"z\" }
+pub action finish(id: Id) {
+  needs {
+    before.tasks[id] != null
+    before.tasks[id].title == \"a\"
+  }
+  changes { tasks[id].done }
+  then { after.tasks[id].done == true }
+}",
+    ) else {
+        return;
+    };
+    assert!(has(&v, "finish succeeds: none"), "{v:?}");
+}
+
+#[test]
+fn counting_beyond_the_bound_is_unknown() {
+    let Some(v) = verdicts(
+        "module M
+pub error Full {}
+state xs : Set<Id>
+pub action add(x: Id)
+  errors Full
+{
+  fails { Full() when before.xs.size >= 10 }
+  changes { xs }
+  then { x in after.xs }
+}",
+    ) else {
+        return;
+    };
+    assert!(has(&v, "add line 1: unknown"), "{v:?}");
+}
+
+#[test]
+fn patterns() {
+    let Some(v) = verdicts(
+        "module M
+type Name = String { it.matches(\"[a-z]+\") && it.length <= 50 }
+state a : Name
+state b : Name
+rule fine = a == \"abc\"
+rule upper = b == \"Abc\"",
+    ) else {
+        return;
+    };
+    assert!(
+        has(&v, "rules M: none [rule `upper`, the type of `b` (before)]"),
+        "{v:?}"
+    );
+}
+
+/// A contract that uses Std/Text: its trusted lemmas about lists (such as
+/// `joinParts`) are left out, and the side facts their parameters made
+/// must go with them, or the solver rejects the query over a bound
+/// variable used outside its quantifier.
+#[test]
+fn std_text_lemmas_leave_no_stray_facts() {
+    let Some(_) = solver() else { return };
+    let src = "module Notes\n\
+        use Std/Text\n\
+        pub type Line = String { Text.isOneLine(it) && it.length <= 500 }\n\
+        state lines : Map<Id, Line>\n\
+        pub action add(id: Id, line: Line) -> short: String {\n\
+          needs { id !in before.lines }\n\
+          changes { lines[id] }\n\
+          then {\n\
+            after.lines[id] == line\n\
+            short == Text.truncate(line, 10)\n\
+          }\n\
+        }\n";
+    let (project, diags) = Project::from_sources(
+        &[("notes.usef", src)],
+        Some("trust = [\"Std/Text\", \"Std/Number\"]\n"),
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let checked = check(&project);
+    assert!(
+        checked.diagnostics.iter().all(|d| !d.is_error()),
+        "{:?}",
+        checked.diagnostics
+    );
+    let p = &checked.program;
+    let quick = Solver::z3(Duration::from_secs(2));
+    let qs = consistency(p, Options::default());
+    assert!(!qs.is_empty());
+    for q in qs {
+        // every symbol in the script is declared: whatever the answer,
+        // the solver doesn't reject it
+        if let Verdict::Unknown { reason } = q.solve(&quick).unwrap() {
+            assert!(!reason.contains("rejected"), "{reason}");
+        }
+    }
+}
+
+/// The Std/Text project's questions, answered with a short time limit.
+fn text_verdicts(then: &str) -> Vec<Verdict> {
+    let src = format!(
+        "module Notes\n\
+        use Std/Text\n\
+        pub action add(line: String) -> short: String {{\n\
+          then {{\n\
+            {then}\n\
+          }}\n\
+        }}\n"
+    );
+    let (project, diags) = Project::from_sources(
+        &[("notes.usef", &src)],
+        Some("trust = [\"Std/Text\", \"Std/Number\"]\n"),
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let checked = check(&project);
+    assert!(
+        checked.diagnostics.iter().all(|d| !d.is_error()),
+        "{:?}",
+        checked.diagnostics
+    );
+    let quick = Solver::z3(Duration::from_secs(2));
+    consistency(&checked.program, Options::default())
+        .into_iter()
+        .map(|q| q.solve(&quick).unwrap())
+        .collect()
+}
+
+/// A lemma about one call is stated for exactly the calls the contract
+/// makes, and lemmas about functions it never uses are left out, so
+/// the answer is a real example rather than "couldn't decide".
+#[test]
+fn std_text_lemmas_decide_consistency() {
+    let Some(_) = solver() else { return };
+    for then in [
+        "short == Text.truncate(line, 10)",
+        "short == Text.truncate(line, 10)\n short.length <= 10",
+        "Text.stripPrefix(line, \"#\") == short",
+    ] {
+        let vs = text_verdicts(then);
+        assert!(
+            // Std's two plain lemmas are proven; the contract has an example
+            vs.iter()
+                .all(|v| matches!(v, Verdict::Example | Verdict::Proven))
+                && vs.contains(&Verdict::Example),
+            "{then}: {vs:?}"
+        );
+    }
+}
+
+/// A clash that only the lemmas show is still found.
+#[test]
+fn std_text_lemmas_still_find_clashes() {
+    let Some(_) = solver() else { return };
+    for then in [
+        "short == Text.truncate(line, 10)\n short.length > 10",
+        "short == Text.lower(Text.lower(line))\n short != Text.lower(line)",
+    ] {
+        let vs = text_verdicts(then);
+        assert!(
+            vs.iter().any(|v| matches!(v, Verdict::NoExample { .. })),
+            "{then}: {vs:?}"
+        );
+    }
+}
+
+/// The solver reads patterns as the generated runtime does: the rows of
+/// `tests/codegen/patterns.tsv` are also checked against `matches` in
+/// `tests/codegen/runtime.test.ts`.
+#[test]
+fn patterns_mean_what_the_runtime_does() {
+    let Some(solver) = solver() else { return };
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/codegen/patterns.tsv"
+    );
+    let table = std::fs::read_to_string(path).unwrap();
+    let mut n = 0;
+    for row in table
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let cols: Vec<&str> = row.split('\t').collect();
+        let [want, pattern, text] = cols[..] else {
+            panic!("bad row: {row}")
+        };
+        let text = decode(text);
+        let re = crate::regex::translate(pattern).unwrap_or_else(|| panic!("{pattern}"));
+        let script = format!(
+            "(assert (str.in_re {} {re}))\n(check-sat)\n",
+            crate::sx::string(&text)
+        );
+        let out = solver.run(&script).unwrap();
+        let got = out.lines().next() == Some("sat");
+        assert_eq!(got, want == "true", "{pattern} on {text:?}: {out}");
+        n += 1;
+    }
+    assert!(n > 10);
+}
+
+/// `\u{H}` in the table stands for one code point.
+fn decode(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("\\u{") {
+        out.push_str(&rest[..i]);
+        let end = rest[i..].find('}').unwrap() + i;
+        let cp = u32::from_str_radix(&rest[i + 3..end], 16).unwrap();
+        out.push(char::from_u32(cp).unwrap());
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A lemma without `trust` follows from the contract or fails: it is
+/// proven for every state where the rules hold, never assumed.
+#[test]
+fn plain_lemmas_are_proven_not_assumed() {
+    let Some(v) = verdicts(
+        "module Shop
+state totals : Map<Id, Int>
+rule nonNegative = totals.values.all { t -> t >= 0 }
+lemma totalsNonNegative = totals.values.all { t -> t >= 0 }
+lemma totalsSmall = totals.values.all { t -> t < 100 }
+lemma addCommutes(a: Int, b: Int) = a + b == b + a
+lemma addWrong(a: Int, b: Int) = a + b > a
+",
+    ) else {
+        return;
+    };
+    assert!(has(&v, "lemma totalsNonNegative false: proven"), "{v:?}");
+    assert!(has(&v, "lemma addCommutes false: proven"), "{v:?}");
+    assert!(has(&v, "lemma totalsSmall false: example"), "{v:?}");
+    assert!(has(&v, "lemma addWrong false: example"), "{v:?}");
+}
+
+const TRUST_TEXT: &str = "trust = [\"Std/Text\"]";
+
+#[test]
+fn std_lemmas_are_proven() {
+    // Std's plain lemmas are assumed in every other query, so each must
+    // be proven here, from the trusted facts and the plain lemmas before it
+    let Some(v) = verdicts_with(
+        "module M
+use Std/Text
+lemma folds(s: String) = Text.fold(Text.fold(s)) == Text.fold(s)",
+        Some(TRUST_TEXT),
+    ) else {
+        return;
+    };
+    let std: Vec<&String> = v.iter().filter(|x| !x.starts_with("lemma folds")).collect();
+    assert!(!std.is_empty(), "{v:?}");
+    for x in &std {
+        assert!(x.ends_with(": proven"), "{v:?}");
+    }
+    assert!(has(&v, "lemma foldTwice false: proven"), "{v:?}");
+    assert!(has(&v, "lemma upperTwice false: proven"), "{v:?}");
+    // and a user's lemma can lean on them
+    assert!(has(&v, "lemma folds false: proven"), "{v:?}");
+}
+
+#[test]
+fn induction_proves_only_what_holds() {
+    let Some(v) = verdicts_with(
+        "module M
+use Std/Text
+// true for every string: by induction from foldJoins and foldCharTwice
+lemma twice(s: String) = Text.fold(Text.fold(\"a\" + s)) == Text.fold(\"a\" + s)
+// false: \"A\" folds to \"a\"
+lemma keeps(s: String) = Text.fold(s) == s",
+        Some(TRUST_TEXT),
+    ) else {
+        return;
+    };
+    assert!(has(&v, "lemma twice false: proven"), "{v:?}");
+    assert!(!has(&v, "lemma keeps false: proven"), "{v:?}");
+}
+
+/// The questions of a contract that uses Std/Text, with the given real
+/// results: which can only be answered with them, and whether they are.
+fn real_answers(src: &str, table: &[real::Call]) -> Option<Vec<(String, bool)>> {
+    let solver = solver()?;
+    let (project, diags) = Project::from_sources(&[("m.usef", src)], Some(TRUST_TEXT));
+    assert!(diags.is_empty(), "{diags:?}");
+    let checked = check(&project);
+    assert!(
+        checked.diagnostics.iter().all(|d| !d.is_error()),
+        "{:?}",
+        checked.diagnostics
+    );
+    let p = &checked.program;
+    let mut out = Vec::new();
+    for q in consistency(p, Options::default()) {
+        if q.witness.is_none() || p.module(q.module).is_std {
+            continue;
+        }
+        let name = match &q.question {
+            Question::RulesHold(_) => "rules".to_string(),
+            Question::ActionSucceeds(a) => format!("{} succeeds", p.def(*a).name),
+            Question::FailsLineFires(a, i) => format!("{} line {}", p.def(*a).name, i + 1),
+            Question::LemmaFalse(l) => format!("lemma {} false", p.def(*l).name),
+            Question::SizeAbove(f, n) => format!("{} above {n}", p.def(*f).name),
+        };
+        out.push((name, q.solve_real(&solver, table).unwrap()));
+    }
+    Some(out)
+}
+
+fn call(fun: &str, arg: &str, result: &str) -> real::Call {
+    real::Call {
+        fun: fun.into(),
+        args: vec![real::Value::Text(arg.into())],
+        result: real::Value::Text(result.into()),
+    }
+}
+
+const TAGS: &str = "module M
+use Std/Text
+pub type Tag = String { it.length >= 1 && it.length <= 20 }
+pub error Taken { tag: Tag }
+state tags : Set<Tag>
+rule distinct = tags.all { a -> tags.all { b -> a == b || Text.fold(a) != Text.fold(b) } }
+pub action add(t: Tag)
+  errors Taken
+{
+  fails { Taken(t) when before.tags.any { Text.fold(it) == Text.fold(t) } }
+  changes { tags }
+  then { t in after.tags }
+}";
+
+#[test]
+fn real_results_give_real_examples() {
+    let table = [
+        call("Text.fold", "a", "a"),
+        call("Text.fold", "A", "a"),
+        call("Text.fold", "b", "b"),
+    ];
+    let Some(v) = real_answers(TAGS, &table) else {
+        return;
+    };
+    assert!(!v.is_empty());
+    for (q, real) in &v {
+        assert!(real, "{q}: {v:?}");
+    }
+}
+
+#[test]
+fn real_results_never_invent_an_example() {
+    // false only for two tags that fold the same
+    let src = "module M
+use Std/Text
+pub type Tag = String { it.length >= 1 && it.length <= 20 }
+lemma foldDiffers(a: Tag, b: Tag) = a == b || Text.fold(a) != Text.fold(b)";
+    // with these results there are no two such tags: no example, which
+    // proves nothing
+    let table = [call("Text.fold", "a", "a"), call("Text.fold", "b", "b")];
+    let Some(v) = real_answers(src, &table) else {
+        return;
+    };
+    assert_eq!(v, vec![("lemma foldDiffers false".to_string(), false)]);
+    // with "A" folding to "a" too, a real counterexample
+    let table = [call("Text.fold", "a", "a"), call("Text.fold", "A", "a")];
+    let Some(v) = real_answers(src, &table) else {
+        return;
+    };
+    assert_eq!(v, vec![("lemma foldDiffers false".to_string(), true)]);
+    // and a call with no row at all has no example
+    let Some(v) = real_answers(TAGS, &[]) else {
+        return;
+    };
+    assert!(v.iter().all(|(_, real)| !real), "{v:?}");
+}
+
+#[test]
+fn list_sums_sorts_and_finds_at_any_size() {
+    let Some(v) = verdicts_with(
+        "module M
+use Std/Money
+pub type Line {
+  qty   : Int { it >= 1 }
+  price : Money.Amount
+}
+// true for lists of every length
+lemma emptySum(xs: List<Int>) = xs.size == 0 => xs.sum() == 0
+lemma oneSum(x: Int) = List.of(x).sum() == x
+lemma twoSum(x: Int, y: Int) = List.of(x, y).sum() == x + y
+lemma lineTotal(a: Line) = List.of(a).sum { it.price * it.qty } == a.price * a.qty
+lemma sortKeepsSize(xs: List<Line>) = xs.sortedBy { it.qty }.size == xs.size
+lemma smallestFirst(xs: List<Line>) =
+  xs.sortedBy { it.qty }.take(1).sum { it.qty } <= xs.sortedBy { it.qty }.takeLast(1).sum { it.qty }
+lemma findMeets(xs: List<Line>) = xs.any { it.qty > 5 } => xs.find { it.qty > 5 } != null
+lemma distinctPair(a: Int, b: Int) = a != b => List.of(a, b).isDistinct()
+// false
+lemma sumPositive(xs: List<Int>) = xs.sum() > 0
+lemma findNone(xs: List<Line>) = xs.find { it.qty > 5 } == null
+lemma alwaysDistinct(xs: List<Int>) = xs.isDistinct()
+",
+        Some("trust = [\"Std/Money\"]"),
+    ) else {
+        return;
+    };
+    for l in [
+        "emptySum",
+        "oneSum",
+        "twoSum",
+        "lineTotal",
+        "sortKeepsSize",
+        "smallestFirst",
+        "findMeets",
+        "distinctPair",
+    ] {
+        assert!(has(&v, &format!("lemma {l} false: proven")), "{l}: {v:?}");
+    }
+    for l in ["sumPositive", "findNone", "alwaysDistinct"] {
+        assert!(!has(&v, &format!("lemma {l} false: proven")), "{l}: {v:?}");
+    }
+}

@@ -1,5 +1,5 @@
 // The implementation of the Shop contract, against the generated code.
-// `vow verify` checks it against shop.vow; like the todo example, it
+// `usef verify` checks it against shop.usef; like the todo example, it
 // reads, then commits a transaction that holds only if what it read is
 // still true, so requests that overlap can't break the contract.
 

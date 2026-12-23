@@ -1,109 +1,188 @@
-# Vow
+# Usef
 
-Compiler and verifier for Vow, a behaviour-first contract language. ("Vow" is a working name.)
+**Read the contract, not the code.**
 
-## Layout
+Usef is a small language for saying what your backend must do. You write a short contract, with your AI's help. Your AI writes ordinary TypeScript. Usef then proves that the code keeps the contract, and when it finds a way to break it, it shows you the exact steps.
 
-A Cargo workspace with one crate per compiler stage. A stage depends only on the stages before it.
+Say it like "Yousef".
 
-| Crate | What it does |
+> **Research preview.** Try it, break it, tell us what you think. Don't use it in production.
+
+## Why
+
+AI can write code faster than anyone can review it, and tests only cover the cases somebody thought of. A contract is short enough to read in full and precise enough to check the code against.
+
+Take a todo app where each user may have at most 100 todos. Someone has 99, and their phone and laptop each add one at the same moment. Both requests count 99, both save, and now there are 101. A simple test runs one request after the other, so it never sees this. Usef does.
+
+## What a contract looks like
+
+This is the action that adds a todo, from [`todos.usef`](tests/projects/todo/todos.usef):
+
+```
+rule limitPerUser = todos.values.all { t -> countFor(t.owner) <= 100 }
+
+pub action add(title: Title)
+  -> todo: Todo
+  errors NotSignedIn | TooMany
+{
+  user : Session.UserId? = Session.user()
+
+  fails {
+    NotSignedIn() when user == null
+    TooMany(100)  when before.countFor(user) >= 100
+  }
+  changes { todos[todo.id] }
+  then {
+    todo.id !in before.todos
+    todo.owner       == user
+    todo.title       == title
+    todo.done        == false
+    todo.createdAt   == Clock.now()
+    todo.completedAt == null
+    after.todos[todo.id] == todo
+  }
+}
+```
+
+- `fails` says when it refuses, and with which error. The first line that fits wins.
+- `changes` lists everything it may touch. All else must stay as it was.
+- `then` says what is true afterwards.
+- `rule` must hold after every action, whatever else is running.
+
+It says nothing about how. That's the code's job, and the code is what gets checked.
+
+## Build it
+
+You need:
+
+- [Rust](https://rustup.rs) 1.88 or later
+- [Z3](https://github.com/Z3Prover/z3), the solver that does the proofs: `brew install z3`, or `pip install z3-solver`
+- [Node](https://nodejs.org) 22.7 or later, only for `usef facts` and the TypeScript tests
+
+```sh
+git clone https://github.com/fanarlabs/usef
+cd usef
+cargo install --path crates/usef_cli --locked
+```
+
+That puts `usef` on your `PATH`. If Z3 isn't on your `PATH`, set `USEF_Z3` to where it is.
+
+## Try it on the todo app
+
+Check the contract, then prove the code:
+
+```sh
+usef check tests/projects/todo
+usef verify tests/projects/todo tests/codegen/todo/impl/todos.ts
+```
+
+```
+  ✓ Todos.mine      proven for every state
+  ✓ Todos.add       proven for every state
+  ✓ Todos.complete  proven for every state
+  ✓ Todos.remove    proven for every state
+  ✓ Todos.purge     proven for every state
+  ✓ Todos.restore   proven for every state
+```
+
+Now put the bug in. In `add`, in [`todos.ts`](tests/codegen/todo/impl/todos.ts), stop the transaction from checking that the search it relied on is still true:
+
+```diff
+         new Map([[ref, null]]),
+-        [{ table: s.place.name, filter: mine, found }],
++        [],
+```
+
+Run `usef verify` again. It takes longer this time, about 20 seconds, because it builds a real example with 100 todos (shortened here):
+
+```
+  ✗ Todos.add       counterexample
+      breaks rule `limitPerUser` holds after
+      how:
+        line 36: `todos` as other requests left it (100 entries) …
+        line 37: `found.size >= 100` is false
+        line 47: `todos` as other requests left it (100 entries) …
+        line 47: `todos` gets an entry "new1"
+        line 47: the transaction at line 47 commits
+```
+
+## Use it in your own project
+
+A project is a folder of `.usef` files, one module per file, with a `usef.toml` that lists the outside modules you trust:
+
+```toml
+trust = ["Clock", "Session", "Postgres"]
+```
+
+The easiest start is to copy [`tests/projects/todo`](tests/projects/todo) and change `todos.usef`.
+
+1. **Write the contract.** Describe what you want to your AI and let it draft the `.usef` file, with the examples in [`tests/projects`](tests/projects) to follow. Read it closely. This is the part that has to be right.
+2. **Check it.** `usef check my-app` finds mistakes in the contract. `usef consistency my-app` looks for rules that contradict each other and actions that can never succeed.
+3. **Generate the TypeScript.** `usef gen ts my-app my-app/ts` writes the types, the input checks and the interface to implement. It has no npm dependencies.
+4. **Let your AI write the code.** It fills in that interface. Give it [`VERIFY.md`](crates/usef_verify/VERIFY.md), which describes the TypeScript the verifier can read, and [`todos.ts`](tests/codegen/todo/impl/todos.ts) as an example.
+5. **Prove it.** `usef verify my-app path/to/code.ts`. If something breaks, paste the steps back to your AI and run it again.
+
+To run the app, you also supply the code behind each outside module, such as `Postgres` and `Clock`. For now this repo only has an in-memory Postgres, meant for tests.
+
+## Commands
+
+| Command | What it does |
 |---|---|
-| `vow_span` | Source files, byte spans, line and column lookup |
-| `vow_diagnostics` | The shared error type and readable rendering (ariadne) |
-| `vow_syntax` | Tokens, the lexer, the layout rules and the syntax tree |
-| `vow_parser` | Recursive-descent parser with error recovery and specific diagnostics |
-| `vow_project` | Loads a project: its `.vow` files, `vow.toml`, and the Std modules (Vow source embedded from `crates/vow_project/std/`) |
-| `vow_hir` | The checked program: every name resolved, every expression typed, and the proof obligations for the verifier |
-| `vow_check` | The type checker: names, `use` lists, types, actions, stores, systems and trust |
-| `vow_logic` | The logic core: checked contracts as solver queries (SMT-LIB), and what the answers mean |
-| `vow_solver` | Runs Z3 as a separate process and reads its answers |
-| `vow_codegen` | The target-neutral code IR: what any backend generates, lowered from the checked program |
-| `vow_codegen_ts` | The TypeScript backend: plain TypeScript, with a small runtime and no npm dependencies |
-| `vow_verify` | The verifier: a small body IR for implementations, and the engine that proves each action body against its contract with Z3 |
-| `vow_verify_ts` | Reads TypeScript implementations into the verifier's IR (oxc parser) |
-| `vow_cli` | The `vow` command; wiring only |
+| `usef check <folder>` | Checks the contracts: names, types, errors, trust |
+| `usef consistency <folder>` | Asks whether the contracts can hold together at all |
+| `usef gen ts <folder> <out>` | Writes the TypeScript types, input checks and interfaces |
+| `usef verify <folder> <impl.ts>...` | Proves the code keeps the contracts |
+| `usef facts <folder>` | Runs the trusted facts that can be tested, on every case or on samples |
+| `usef obligations <folder>` | Lists what the verifier has to prove |
 
-Planned, in build-plan order: `vow_verify` (verifier). A Rust backend would be another `vow_codegen_<target>` crate reading the same IR.
+Run `usef` on its own for the full list and the options.
 
-### The type checker
+## What the answers mean
 
-`vow_check` runs in phases, one file each: `collect` (modules, names, `use` lines), `decls` (signatures, then function bodies, refinements, rules and lemmas), `actions` (locals, slots, errors against fails, changes against then, call locals), `stores`, `systems` and `trust`. `types` resolves written types and decides how one type fits another; `expr` and `builtins` type expressions.
+| Answer | Meaning |
+|---|---|
+| **proven for every state** | Holds for any amount of data, with other requests running in between |
+| **proven up to 3 entries** | Holds for small states only. The run still passes, so read the report |
+| **counterexample** | The code breaks the contract, and here are the steps |
+| **unknown** | It couldn't decide. This fails the run |
+| **not verified** | It can't check this yet. This fails the run |
 
-Narrowing is by proof, as the spec says: where a value fits only if the verifier proves something (it isn't null, it meets a refinement, a divisor isn't zero, it is a given variant), the checker records a proof obligation instead of an error. `vow obligations <folder>` lists them.
+The report ends with what was trusted and not proven, such as "`Clock.now()` gives the same answer throughout one request".
 
-### The logic core
+A proof shows that the code keeps the contract. It can't show that the contract says what you meant. You also still trust Usef itself, Z3, your runtime and your database.
 
-`vow_logic` turns the checked program into SMT-LIB queries, and `vow consistency <folder>` asks Z3 four kinds of question about the contracts alone: can each module's rules hold together, can each action succeed, can each `fails` line fire, and does each lemma without `trust` follow from the contract. A clash is reported with the contract lines that cause it. A lemma is proven for every state where the rules hold (collections of any size) and is never assumed, so a false one is an error (`S0004`); one that holds only up to the collection bound is reported as unknown. A collection that an exposed action or read takes or returns needs a known size bound, as the spec says. One it takes, or one inside a value, must be written on its type (`List<Line> { it.size <= 100 }`, else `C0607`). A function's whole result may instead have its bound proven from the rules: `Todos.mine` is proven to return at most 100 todos by `limitPerUser`, and `Shop.open` at most 100 orders by `openPerUser`. When no bound can be proven, that is an error (`S0005`). An action may call another module's action through a call local (`outcome : Payments.Outcome = Payments.charge(id, amount)`); the question about it uses the callee's own contract for the result and the callee's state after. `tests/projects/tips` is a small example: it charges a tip through Payments, and `vow verify` proves its implementation makes the call once, with the contract's arguments, and only after the checks that don't need its result (see `crates/vow_verify/VERIFY.md`). When the called action can fail, its error passes through: the caller fails with the same error, changes nothing, and lists the error in its own `errors` line. `tests/projects/booking` holds a seat through a venue that can refuse, and its implementation is proven to pass each refusal on as it came. A lemma about any string is also tried by induction: it holds for `""`, and if it holds for `t` it holds for `c + t` with `c` one character. That is how Std/Text's `foldTwice` and `upperTwice` are proven from the per-character facts `foldJoins`, `foldCharTwice`, `upperJoins` and `upperCharTwice` (which `vow facts` runs on every character). Std's plain lemmas are the one exception to "never assumed": each is proven from the trusted facts and the Std lemmas before it (in `vow consistency` for each Std module a project uses, and in `vow_logic`'s tests), so the other queries may assume them.
+## What doesn't work yet
 
-When a question about text comes back unknown (usually because Z3 can't use a trusted fact "for every" string), it is asked once more with the real results of Std's text functions (`fold`, `lower`, `upper`, `trim`, `normalize`, `truncate`) on a set of candidate strings: the contract's own strings, a few that fit each string type, known troublemakers, all in upper and lower case, and the functions' results on those. Node runs the functions from the runtime the build ships. Z3 is asked for an example that calls them only on those strings, so every call in it is real, and the answer is reported as "ok: ... a real example". Finding none settles nothing: the answer stays unknown. This needs Node 22.7 or later; without it the answers stay as they were.
+- The verifier reads a limited set of TypeScript. It tells you where it can't follow.
+- For a bug in a bigger action it often answers "unknown", without the steps.
+- Promises about the future (`eventually`) can be written but aren't proven.
+- There's no ready-made adapter for a real Postgres database.
+- There's no one-step install and no built-in integration for AI tools.
+- TypeScript is the only language it generates and checks.
 
-Collections are bounded: each map, set and list holds at most 3 entries (`--bound N` to change it). Each question is first asked with one entry per collection, since a small example is as real as a big one and far quicker to find; what that doesn't settle is asked again at the full bound. Shop's 12 questions (Money amounts, `Label` text) are all answered this way. That keeps every query free of quantifiers, so every collection operation is encoded exactly. An answer of "ok" rests on a real example; "no example" means none exists with up to that many entries; anything else is "unknown", never "ok". `crates/vow_logic/ENCODING.md` has the details.
+## Examples
 
-Z3 must be installed (`brew install z3`, or `pip install z3-solver`); set `VOW_Z3` to use one that isn't on the `PATH`.
+Each has a contract in `tests/projects` and code in `tests/codegen`.
 
-### Code generation
+| Example | Shows |
+|---|---|
+| [`todo`](tests/projects/todo) | A limit per user that holds when requests overlap |
+| [`shop`](tests/projects/shop) | Orders with prices, reading one row per cart line |
+| [`library`](tests/projects/library) | Loans, with a limit per reader |
+| [`booking`](tests/projects/booking) | Calling another service that can fail |
+| [`tips`](tests/projects/tips) | Charging through a payment provider at most once |
 
-`vow gen ts <folder> <out>` writes TypeScript for a checked project: one file per module, one per system, and `runtime.ts`. It generates the types, the refinement and rule checks (as branded types with `makeX` and `parseX`), the error types, conversions for each store block (`todosStore(ctx.Postgres)`: refs, rows and checked values, with no reading or saving of their own), the `Api` interface each module's implementation provides, and each system's door, which parses raw input before calling the implementation. Action bodies are not generated: they are the implementation the verifier checks.
+## Work on Usef
 
-Actions return `{ ok: true, value } | { ok: false, error }` and never throw. What an action reaches (other modules, its own state) arrives in a plain `ctx` argument; everything async is a Promise. `crates/vow_codegen_ts/MAPPING.md` has the full mapping.
+```sh
+cargo test --workspace
+cd tests/codegen && npm ci && npm run check && npm test
+```
 
-### Tested facts
+The Rust suite runs many real proofs and takes about half an hour on GitHub's machines. [`docs/INTERNALS.md`](docs/INTERNALS.md) explains the crates, the verifier and the tests.
 
-`vow facts <folder>` runs every trusted fact (a `trust` line on a `lemma`) that the build can run, with no new syntax: the compiler works out how from the parameter types. When every parameter can be listed (`Bool`, variants without fields, an `Int` with both bounds written, one character) and there are at most 2,000,000 combinations, it runs every case. Otherwise it runs samples, the same ones every time: every single character the door lets in, a list of known troublemakers (`ß`, `İ`, final sigma, combining accents and more), then 100,000 mixed strings from a fixed seed, with the first few of each parameter tried in every combination. Inputs the door would reject are skipped, since no request can hold them. Each fact is reported as `tested (every case: N inputs)`, `tested (samples: N inputs)` or `FAILED at "ẞ" (U+1E9E)`, and a failure fails the run. Facts that can't run stay `trusted` and the report says why: a fact about the outside world (it reads state or calls a function without a body outside Std), one with type parameters, or one over a type it can't make inputs for yet. It needs Node 22.7 or later. `tests/projects/facts/` plants a wrong fact to show a failure.
+The website is in [`site`](site).
 
-Trust lines are also checked where they can be, in every build. Each external module gets `checked(api)`, and a system's door wraps every provider in `ctx` with it. So every answer a provider gives is checked against its contract: a time past 9999, a session id the `Id` type rules out, or a transaction outcome the contract doesn't list. Such an answer stops the request with a `$.Defect` that names the call and the trust line it broke. Answers that hold a type only the provider can look inside (such as a Postgres `Cell`), or a type parameter, pass through unchecked. A trusted fact about what a provider does, such as `read(text(n), write(text(n), v)) == v` in Postgres, becomes `Postgres.providerFacts(api)`: tests the package runs against its own provider before publishing, and a project can run against its own setup (the node tests run them against the in-memory Postgres, and against one that trims text, which fails). `vow facts` lists these as trusted, with how to run them.
+## License
 
-    cargo run -p vow_cli -- facts tests/projects/shop
-
-### Verification
-
-`vow verify <folder> <impl.ts>...` proves that each action's implementation keeps its contract: it fails with the first `fails` line that fires (and changes nothing), it writes only what `changes` allows, and on success every `then` line, every invariant and every rule holds. Each answer is one of four:
-
-- **proven**, for every state. A path the proof for every size can't settle is checked for states with up to 3 entries per collection (`--bound N`), and the answer says which paths that covers;
-- **counterexample**, with the contract line it breaks and a line-by-line trace of the input, the state before, the values along the path and the result;
-- **unknown**, with the reason. Unknown never counts as proven;
-- **not verified**, for what the verifier can't check yet, such as an action that must keep a rule about `Clock.now()`. Like unknown, it fails the run.
-
-A read (`pub fn`) is proven to return exactly what its definition says, at one moment, though other requests run between its storage calls.
-
-    cargo run -p vow_cli -- verify tests/projects/todo tests/codegen/todo/impl/todos.ts
-
-The report has one line per action, with ✓ (green for every state, yellow up to a bound), ✗ or ?, the details under it, what is trusted, and a summary with the time taken. On a terminal it is in colour (not with `NO_COLOR`) and shows each action's progress while it runs. Paths and solver queries run in parallel, one Z3 per core (`VOW_JOBS`), and Z3's definite answers are cached by exact query in `~/.cache/vow/z3` (`VOW_CACHE=off` turns that off); see "Speed" in `crates/vow_verify/VERIFY.md`.
-
-The shop example (`tests/codegen/shop/impl/shop.ts`) has `cancel` and the read `open` proven for every state, with variants (`Status.Open`) and json columns. `place`, which counts the user's open orders through a search and gets a price per cart line in a `for`, is proven for every state too: two facts about counts and finds tie what the code computed to what the contract says (`crates/vow_logic/BUILTIN.md`; each is proven by Z3 in the tests, not assumed). The library example (`tests/codegen/library/impl/library.ts`) uses the same two facts for `borrow`.
-
-All five todo actions and the read `mine` are proven for every state, including `TooMany`, which needs 100 todos, with other requests running between any two calls. The todo implementation reads and saves through `Postgres` like any external module: it searches, then commits a transaction that holds only if what it read is still true, tries again on a conflict, and stops on an unknown outcome. Each storage call is a step where other requests may have changed anything the rules allow, and the contract is checked at the step where the transaction commits. Without the scan in `add`, another request can slip in the 100th todo between the search and the commit; the verifier shows that with 100 real todos. When an example needs a big state, the path is replayed exactly on one that big, and only a confirmed example is reported. The read `Todos.mine` is proven too: it searches the user's todos, gets each one, and then commits a read-only transaction that holds only if the search and every row read are still true, so what it returns is the user's todos at that moment. Returning other users' todos, dropping some, searching the wrong column, or skipping that check each give a counterexample. It assumes that external reads such as `Clock.now()` are stable within one request and that `$.newId()` returns a fresh id, and lists each under "trusted, not proven" with the actions that rely on it. `crates/vow_verify/VERIFY.md` has the method, the subset and the limits.
-
-## Tests
-
-    cargo test --workspace
-
-The logic core's and the verifier's tests run Z3 and are skipped when it isn't installed (CI sets `VOW_REQUIRE_Z3=1` so they can't be skipped there). The `vow facts` tests need Node 22.7 or later and are skipped without it (CI sets `VOW_REQUIRE_NODE=1`).
-
-`tests/corpus/` holds every example from the spec and the standard library doc (all must parse). `tests/edge/` holds edge cases (see `tests/reference/README.md` for which must be rejected). `tests/reference/` holds the frozen v0.3 grammar and the Python reference parser. For each `.vow` file, the `.tokens` file is the reference token stream and the `.tree` file is the reference syntax tree (or `REJECT`). The Rust lexer and parser must reproduce both exactly. To regenerate them (Python 3, `pip install lark`):
-
-    python3 tests/reference/dump_tokens.py tests/corpus/*.vow tests/edge/*.vow
-    python3 tests/reference/dump_tree.py tests/corpus/*.vow tests/edge/*.vow
-
-`tests/projects/todo/` is the spec's complete example and `tests/projects/shop/` a second one that uses more of the language; both must check with no problems.
-
-`tests/codegen/<project>/ts/` holds the TypeScript generated for each sample project, and `cargo test` fails if the output changes. After an intended change, run `VOW_UPDATE_GOLDEN=1 cargo test -p vow_codegen_ts` and review the diff. The same folder typechecks that output under strict settings and runs it against small hand-written implementations (Node 22):
-
-    cd tests/codegen && npm ci && npm run check && npm test
-
-## Diagnostic codes
-
-`L` codes come from the lexer (`crates/vow_syntax/src/lexer.rs`), `P` codes from the parser (`crates/vow_parser/src/codes.rs`), `V` codes from project loading (`crates/vow_project/src/lib.rs`), `C` codes from the type checker (`crates/vow_check/src/codes.rs`) `S` codes from the consistency check (`crates/vow_cli/src/main.rs`), `G` codes from code generation (`crates/vow_codegen/src/lower.rs`), `T` codes from reading TypeScript implementations (`crates/vow_verify_ts/src/lib.rs`) and `I` codes from the verifier (`crates/vow_verify/src/prove.rs`). Common mistakes, such as chained comparisons or a lambda on the next line, have their own code and a hint.
-
-## Try it
-
-    cargo run -p vow_cli -- check tests/projects/todo
-    cargo run -p vow_cli -- obligations tests/projects/todo
-    cargo run -p vow_cli -- consistency tests/projects/todo
-    cargo run -p vow_cli -- smt tests/projects/todo Todos.add
-    cargo run -p vow_cli -- gen ts tests/projects/todo out/
-    cargo run -p vow_cli -- facts tests/projects/shop
-    cargo run -p vow_cli -- verify tests/projects/todo tests/codegen/todo/impl/todos.ts
-    cargo run -p vow_cli -- check tests/corpus/*.vow
-    cargo run -p vow_cli -- parse tests/corpus/spec-13.vow
-    cargo run -p vow_cli -- tokens tests/corpus/spec-13.vow
+No license has been chosen yet, so all rights are reserved for now.
