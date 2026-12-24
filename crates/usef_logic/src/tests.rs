@@ -577,3 +577,79 @@ lemma alwaysDistinct(xs: List<Int>) = xs.isDistinct()
         assert!(!has(&v, &format!("lemma {l} false: proven")), "{l}: {v:?}");
     }
 }
+
+#[test]
+fn to_list_to_set_indexed_and_flat_map() {
+    let Some(v) = verdicts(
+        "module M
+// true for collections of every size
+lemma setHasEach(xs: List<Int>) = xs.all { x -> x in xs.toSet }
+lemma setHasOnly(xs: List<Int>, y: Int) = y in xs.toSet => xs.any { it == y }
+lemma listOfSet(s: Set<Int>, y: Int) = (y in s.toList) == (y in s)
+lemma positions(xs: List<Int>) = xs.indexed.all { (i, x) -> i >= 0 && i < xs.size }
+lemma firstPosition(xs: List<Int>) = xs.size > 0 => xs.indexed[0] != null
+lemma joined(m: Map<Id, List<Int>>) =
+  m.all { (k, v) -> v.all { it > 0 } } => m.flatMap { (k, v) -> v }.all { it > 0 }
+lemma joinedPairs(xs: List<Int>, y: Int) =
+  (y in xs.flatMap { x -> List.of(x, x + 1) }) == xs.any { x -> x == y || x + 1 == y }
+// false
+lemma onePosition(xs: List<Int>) = xs.indexed.all { (i, x) -> i < 1 }
+lemma joinedPositive(xs: List<Int>) = xs.flatMap { x -> List.of(x, x + 1) }.all { it > 0 }
+lemma setKeepsSize(xs: List<Int>) = xs.toSet.size == xs.size
+",
+    ) else {
+        return;
+    };
+    for l in [
+        "setHasEach",
+        "setHasOnly",
+        "listOfSet",
+        "positions",
+        "firstPosition",
+        "joined",
+        "joinedPairs",
+    ] {
+        assert!(has(&v, &format!("lemma {l} false: proven")), "{l}: {v:?}");
+    }
+    for l in ["onePosition", "joinedPositive", "setKeepsSize"] {
+        assert!(!has(&v, &format!("lemma {l} false: proven")), "{l}: {v:?}");
+    }
+}
+
+#[test]
+fn built_sets_and_lists_at_any_size() {
+    let Some(v) = verdicts(
+        "module M
+// a set built by `map`: what goes in is there, and what is there came in
+lemma imageHasEach(m: Map<Id, Int>) =
+  m.all { (k, v) -> (v + 1) in m.map { (k2, v2) -> v2 + 1 }.toSet }
+lemma imageHasOnly(m: Map<Id, Int>, y: Int) =
+  m.map { (k, v) -> v + 1 }.toSet == Set.of(y) => m.all { (k, v) -> v + 1 == y }
+lemma sameImage(m: Map<Id, Int>, n: Map<Id, Int>) =
+  m == n => m.map { (k, v) -> v + 1 }.toSet == n.values.map { v -> v + 1 }.toSet
+// a list filtered and mapped keeps its order, once the list is known
+lemma filterKnown(xs: List<Int>, a: Int, b: Int) =
+  xs == List.of(a, 0 - 1, b) && a > 0 && b > 0 => xs.filter { it > 0 } == List.of(a, b)
+lemma mapKnown(xs: List<Int>, a: Int, b: Int) =
+  xs == List.of(a, b) => xs.map { it + 1 } == List.of(a + 1, b + 1)
+// false
+lemma imageSmall(m: Map<Id, Int>) = m.map { (k, v) -> v + 1 }.toSet == Set.of(1)
+lemma filterKeepsAll(xs: List<Int>, a: Int) =
+  xs == List.of(a, 0 - 1) => xs.filter { it > 0 } == xs
+",
+    ) else {
+        return;
+    };
+    for l in [
+        "imageHasEach",
+        "imageHasOnly",
+        "sameImage",
+        "filterKnown",
+        "mapKnown",
+    ] {
+        assert!(has(&v, &format!("lemma {l} false: proven")), "{l}: {v:?}");
+    }
+    for l in ["imageSmall", "filterKeepsAll"] {
+        assert!(has(&v, &format!("lemma {l} false: example")), "{l}: {v:?}");
+    }
+}

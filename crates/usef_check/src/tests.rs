@@ -624,3 +624,32 @@ store note in Files.file(\"note\") {
         "{m:?}"
     );
 }
+
+#[test]
+fn collections_turn_into_each_other() {
+    assert_clean(
+        "module M
+type Line { sku: Id, qty: Int }
+fn asSet(xs: List<Id>): Set<Id> = xs.toSet
+fn asList(xs: Set<Id>): List<Id> = xs.toList
+fn byPosition(xs: List<Id>): Map<Int, Id> = xs.indexed
+fn skus(orders: Map<Id, List<Line>>): List<Id> =
+  orders.flatMap { (id, lines) -> lines.map { l -> l.sku } }
+fn pairs(xs: Set<Int>): Set<Int> = xs.flatMap { x -> Set.of(x, x + 1) }",
+    );
+    // each is a property of one kind of collection
+    assert_has(
+        "module M\nfn f(xs: List<Id>): List<Id> = xs.toList",
+        "C0209",
+    );
+    assert_has("module M\nfn f(xs: Set<Id>): Set<Id> = xs.toSet", "C0209");
+    assert_has(
+        "module M\nfn f(xs: Set<Id>): Map<Int, Id> = xs.indexed",
+        "C0209",
+    );
+    // `.flatMap` joins collections
+    assert_has(
+        "module M\nfn f(xs: List<Int>): List<Int> = xs.flatMap { x -> x + 1 }",
+        "C0205",
+    );
+}

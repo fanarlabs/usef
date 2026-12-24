@@ -491,6 +491,14 @@ pub enum Builtin {
     TakeLast,
     Keys,
     Values,
+    /// A set as a list, in no promised order.
+    ToList,
+    /// A list as a set.
+    ToSet,
+    /// A list as a map from position (0, 1, ...) to element.
+    Indexed,
+    /// `.map` whose lambda gives a collection, all of them joined.
+    FlatMap,
     Each,
     // collection values
     ListEmpty,
@@ -524,6 +532,10 @@ impl Builtin {
             Builtin::TakeLast => "takeLast",
             Builtin::Keys => "keys",
             Builtin::Values => "values",
+            Builtin::ToList => "toList",
+            Builtin::ToSet => "toSet",
+            Builtin::Indexed => "indexed",
+            Builtin::FlatMap => "flatMap",
             Builtin::Each => "each",
             Builtin::ListEmpty => "List.empty",
             Builtin::ListOf => "List.of",

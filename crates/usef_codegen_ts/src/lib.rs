@@ -1931,6 +1931,10 @@ impl<'a> Emit<'a> {
             Builtin::TakeLast => format!("$.takeLast({r}, {})", a[0]),
             Builtin::Keys => format!("$.keys({r})"),
             Builtin::Values => format!("$.valuesOf({r})"),
+            Builtin::ToList => format!("$.toList({r})"),
+            Builtin::ToSet => format!("$.toSet({r})"),
+            Builtin::Indexed => format!("$.indexed({r})"),
+            Builtin::FlatMap => format!("$.flatMap({r}, {})", a[0]),
             Builtin::ListEmpty => {
                 let t = self.ty(ty);
                 format!("([] as {t})")

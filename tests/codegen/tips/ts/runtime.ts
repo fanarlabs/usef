@@ -386,6 +386,30 @@ export function valuesOf<V>(m: ReadonlyMap<unknown, V>): ReadonlyArray<V> {
   return [...m.values()];
 }
 
+/** A set's elements as a list, in the set's own order. */
+export function toList<T>(s: ReadonlySet<T>): ReadonlyArray<T> {
+  return [...s];
+}
+
+/** A list's elements as a set, equal ones once. */
+export function toSet<T>(xs: ReadonlyArray<T>): ReadonlySet<T> {
+  return setOf(...xs);
+}
+
+/** A list as a map from position (0, 1, ...) to element. */
+export function indexed<T>(xs: ReadonlyArray<T>): ReadonlyMap<bigint, T> {
+  return new Map(xs.map((x, i) => [BigInt(i), x]));
+}
+
+/** `map` whose function gives a collection: all of them joined. */
+export function flatMap<T, R>(c: ReadonlyArray<T>, f: (v: T) => Coll<R>): ReadonlyArray<R>;
+export function flatMap<T, R>(c: ReadonlySet<T>, f: (v: T) => Coll<R>): ReadonlySet<R>;
+export function flatMap<K, V, R>(c: ReadonlyMap<K, V>, f: (k: K, v: V) => Coll<R>): ReadonlyArray<R>;
+export function flatMap<T, R>(c: Coll<T>, f: Fn<T, Coll<R>>): Coll<R> {
+  const out = entries(c).flatMap(([k, v]) => values(call(f, k, v)));
+  return c instanceof Set ? setOf(...out) : out;
+}
+
 /** A set of values, equal ones once. */
 export function setOf<T>(...xs: T[]): ReadonlySet<T> {
   const out: T[] = [];

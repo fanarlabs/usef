@@ -106,6 +106,17 @@ pub(crate) struct Coll {
     /// With no bound: the one item stands for every element, through
     /// this variable.
     binder: Option<Binder>,
+    /// More bound variables the items range over (`.flatMap`: one for
+    /// the outer collection, one for each inner one), outermost first.
+    more: Vec<Binder>,
+}
+
+impl Coll {
+    /// With no bound: one item over one bound variable, which is what
+    /// counts, sums, finds and sorts are stated for.
+    pub(crate) fn single(&self) -> bool {
+        self.more.is_empty() && self.items.len() == 1
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -212,6 +223,10 @@ pub struct Enc<'a> {
     /// Lists sorted without a bound, by source and key, so that one sort
     /// written twice is one list.
     sorted_keys: HashMap<String, Sx>,
+    /// Sets built without a bound, by what builds them (`built_set`), and
+    /// what is known of each, stated with the script.
+    set_keys: HashMap<String, Sx>,
+    set_facts: Vec<Sx>,
     known_stores: Vec<KnownStore>,
     /// Replaying on states of this size (see `new_pinned`).
     pub pinned: Option<usize>,
@@ -272,6 +287,8 @@ impl<'a> Enc<'a> {
             count_keys: HashMap::new(),
             sum_keys: HashMap::new(),
             sorted_keys: HashMap::new(),
+            set_keys: HashMap::new(),
+            set_facts: Vec::new(),
             known_stores: Vec::new(),
             pinned: None,
             ground_counts: Vec::new(),
@@ -316,6 +333,9 @@ impl<'a> Enc<'a> {
                 }
                 None => out.push_str(&format!("(assert {x})\n")),
             }
+        }
+        for x in &self.set_facts {
+            out.push_str(&format!("(assert {x})\n"));
         }
         match mode {
             Mode::Relaxed => {}
@@ -2108,6 +2128,10 @@ impl<'a> Enc<'a> {
                     | Builtin::Map
                     | Builtin::Keys
                     | Builtin::Values
+                    | Builtin::ToList
+                    | Builtin::ToSet
+                    | Builtin::Indexed
+                    | Builtin::FlatMap
                     | Builtin::SortedBy
                     | Builtin::Take
                     | Builtin::TakeLast
@@ -2144,6 +2168,7 @@ impl<'a> Enc<'a> {
                     ordered: Some(x),
                     is_set: false,
                     binder: None,
+                    more: Vec::new(),
                 }
             }
             Ty::Set(_) => {
@@ -2160,6 +2185,7 @@ impl<'a> Enc<'a> {
                     ordered: None,
                     is_set: true,
                     binder: None,
+                    more: Vec::new(),
                 }
             }
             Ty::Map(..) => {
@@ -2176,6 +2202,7 @@ impl<'a> Enc<'a> {
                     ordered: None,
                     is_set: false,
                     binder: None,
+                    more: Vec::new(),
                 }
             }
             _ => Coll {
@@ -2183,6 +2210,7 @@ impl<'a> Enc<'a> {
                 ordered: None,
                 is_set: false,
                 binder: None,
+                more: Vec::new(),
             },
         }
     }
@@ -2236,6 +2264,85 @@ impl<'a> Enc<'a> {
                     c.is_set = matches!(self.base(&ty), Ty::Set(_));
                     return c;
                 }
+                Builtin::ToSet => {
+                    let r = receiver.as_deref().expect("a receiver");
+                    let mut c = self.coll(r, env);
+                    for it in &mut c.items {
+                        it.key = None;
+                    }
+                    c.ordered = None;
+                    c.is_set = true;
+                    return c;
+                }
+                Builtin::ToList => {
+                    let r = receiver.as_deref().expect("a receiver");
+                    let mut c = self.coll(r, env);
+                    match &c.binder {
+                        // each element once
+                        None => c.items = self.distinct_items(&c),
+                        // a set built by `map` may hold one value under
+                        // two bound values, and a list would count both
+                        Some(b) if c.items.iter().any(|it| it.elem != b.var) => {
+                            self.end(&c);
+                            let x = self
+                                .unknown(&ty, "a list of a set built by `map`, without a bound");
+                            return self.coll_of_term(&ty, x);
+                        }
+                        Some(_) => {}
+                    }
+                    for it in &mut c.items {
+                        it.key = None;
+                    }
+                    c.ordered = None;
+                    c.is_set = false;
+                    return c;
+                }
+                Builtin::Indexed => {
+                    // the list as a term, then each position with its
+                    // element
+                    let r = receiver.as_deref().expect("a receiver");
+                    let rt = self.ty_of(r, env);
+                    let x = self.ex(r, env);
+                    let x = self.unwrap_opt(&rt, x);
+                    let mut c = self.coll_of_term(rt.non_null(), x);
+                    let var = c.binder.as_ref().map(|b| b.var.clone());
+                    for (i, it) in c.items.iter_mut().enumerate() {
+                        it.key = Some(var.clone().unwrap_or(int(i as i64)));
+                    }
+                    c.ordered = None;
+                    c.is_set = false;
+                    return c;
+                }
+                Builtin::FlatMap => {
+                    let r = receiver.as_deref().expect("a receiver");
+                    let rt = self.ty_of(r, env);
+                    let outer = self.coll(r, env);
+                    let mut items = Vec::new();
+                    let mut more = outer.more.clone();
+                    for it in &outer.items {
+                        let Some((inner_env, body)) = self.lambda_env(&args[0], it, &rt, env)
+                        else {
+                            continue;
+                        };
+                        let inner = self.coll(body, &inner_env);
+                        more.extend(inner.binder.clone());
+                        more.extend(inner.more.clone());
+                        for x in inner.items {
+                            items.push(Item {
+                                guard: and(vec![it.guard.clone(), x.guard]),
+                                key: None,
+                                elem: x.elem,
+                            });
+                        }
+                    }
+                    return Coll {
+                        items,
+                        ordered: None,
+                        is_set: matches!(self.base(&ty), Ty::Set(_)),
+                        binder: outer.binder,
+                        more,
+                    };
+                }
                 Builtin::ListOf | Builtin::SetOf => {
                     let elem_ty = match self.base(&ty) {
                         Ty::List(t) | Ty::Set(t) => *t,
@@ -2257,6 +2364,7 @@ impl<'a> Enc<'a> {
                         ordered: None,
                         is_set: *op == Builtin::SetOf,
                         binder: None,
+                        more: Vec::new(),
                     };
                 }
                 Builtin::ListEmpty | Builtin::SetEmpty | Builtin::MapEmpty => {
@@ -2265,6 +2373,7 @@ impl<'a> Enc<'a> {
                         ordered: None,
                         is_set: *op == Builtin::SetEmpty,
                         binder: None,
+                        more: Vec::new(),
                     };
                 }
                 Builtin::SortedBy | Builtin::Take | Builtin::TakeLast => {
@@ -2308,8 +2417,22 @@ impl<'a> Enc<'a> {
 
     /// Apply a lambda to one element.
     fn apply(&mut self, lambda: &hir::Expr, it: &Item, coll_ty: &Ty, env: &Env) -> Sx {
+        match self.lambda_env(lambda, it, coll_ty, env) {
+            Some((inner, body)) => self.ex(body, &inner),
+            None => self.unknown(&Ty::Bool, "a lambda of another shape"),
+        }
+    }
+
+    /// A lambda's body, and the scope it is read in for one element.
+    fn lambda_env<'e>(
+        &mut self,
+        lambda: &'e hir::Expr,
+        it: &Item,
+        coll_ty: &Ty,
+        env: &Env,
+    ) -> Option<(Env, &'e hir::Expr)> {
         let ExprKind::Lambda { params, body } = &lambda.kind else {
-            return self.unknown(&Ty::Bool, "an operation without a lambda");
+            return None;
         };
         let (kt, vt) = match self.base(coll_ty.non_null()) {
             Ty::List(t) | Ty::Set(t) => (None, *t),
@@ -2324,9 +2447,9 @@ impl<'a> Enc<'a> {
             }
             ([one], _) if one == "it" => inner.it = Some((it.elem.clone(), vt.clone())),
             ([one], _) => inner.bind(one, it.elem.clone(), vt.clone()),
-            _ => return self.unknown(&Ty::Bool, "a lambda of another shape"),
+            _ => return None,
         }
-        self.ex(body, &inner)
+        Some((inner, body))
     }
 
     /// Element type of a collection type, as lambdas see it.
@@ -2515,12 +2638,26 @@ impl<'a> Enc<'a> {
                     out.push((it.guard.clone(), p));
                 }
                 if c.binder.is_some() {
-                    let (g, p) = out.pop().expect("one item");
+                    let each = |out: &[(Sx, Sx)]| -> Sx {
+                        and(out
+                            .iter()
+                            .map(|(g, p)| implies(g.clone(), p.clone()))
+                            .collect())
+                    };
+                    let some = |out: &[(Sx, Sx)]| -> Sx {
+                        or(out
+                            .iter()
+                            .map(|(g, p)| and(vec![g.clone(), p.clone()]))
+                            .collect())
+                    };
                     return match op {
-                        Builtin::All => self.wrap(&c, Q::All, implies(g, p)),
-                        Builtin::Any => self.wrap(&c, Q::Any, and(vec![g, p])),
-                        Builtin::None => not(self.wrap(&c, Q::Any, and(vec![g, p]))),
-                        _ => self.count_coll(&c, vec![p], ty),
+                        Builtin::All => self.wrap(&c, Q::All, each(&out)),
+                        Builtin::Any => self.wrap(&c, Q::Any, some(&out)),
+                        Builtin::None => not(self.wrap(&c, Q::Any, some(&out))),
+                        _ => {
+                            let ps = out.into_iter().map(|(_, p)| p).collect();
+                            self.count_coll(&c, ps, ty)
+                        }
                     };
                 }
                 match op {
@@ -2543,6 +2680,10 @@ impl<'a> Enc<'a> {
                 let real = matches!(self.base(ty), Ty::Decimal);
                 let zero = if real { a("0.0") } else { int(0) };
                 let elem_ty = self.elem_ty(&recv_ty);
+                if c.binder.is_some() && !c.single() {
+                    self.end(&c);
+                    return self.unknown(ty, "a sum over what `.flatMap` built, without a bound");
+                }
                 if c.binder.is_some() {
                     let it = c.items[0].clone();
                     let (v, vty) = match args.first() {
@@ -2588,6 +2729,10 @@ impl<'a> Enc<'a> {
             Builtin::Find => {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
+                if c.binder.is_some() && !c.single() {
+                    self.end(&c);
+                    return self.unknown(ty, "`.find` over what `.flatMap` built, without a bound");
+                }
                 if c.binder.is_some() {
                     let it = c.items[0].clone();
                     let p = self.apply(&args[0], &it, &recv_ty, env);
@@ -2630,6 +2775,10 @@ impl<'a> Enc<'a> {
             | Builtin::Map
             | Builtin::Keys
             | Builtin::Values
+            | Builtin::ToList
+            | Builtin::ToSet
+            | Builtin::Indexed
+            | Builtin::FlatMap
             | Builtin::ListOf
             | Builtin::SetOf => {
                 let c = self.coll(
