@@ -20,7 +20,6 @@
 
 pub mod builtin;
 pub mod enc;
-pub mod real;
 mod regex;
 pub mod sx;
 
@@ -93,9 +92,10 @@ pub struct Query {
     /// to `c + t` with `c` one character. When every one is "no", the
     /// lemma holds for every string.
     pub induction: Vec<String>,
-    /// The question with Std's text functions left to a table of their
-    /// real results, when it calls any (see `real.rs`).
-    pub witness: Option<real::Witness>,
+    /// When `.scale` is the only loose part: facts that keep every scaled
+    /// number to 12 decimal places, where `.scale` is exact. An example
+    /// that also meets them is a real one.
+    pub exact_scales: Option<String>,
 }
 
 impl Query {
@@ -123,49 +123,6 @@ pub enum Verdict {
 }
 
 impl Query {
-    /// Ask for an example whose text-function calls are all real ones,
-    /// from the table. `true` when there is one: the question has a real
-    /// example. `false` settles nothing.
-    pub fn solve_real(
-        &self,
-        solver: &usef_solver::Solver,
-        table: &[real::Call],
-    ) -> Result<bool, usef_solver::NotFound> {
-        let Some(w) = &self.witness else {
-            return Ok(false);
-        };
-        let debug = std::env::var_os("USEF_DEBUG_REAL").is_some();
-        if !w.approx.is_empty() {
-            if debug {
-                eprintln!("real: loose: {:?}", w.approx);
-            }
-            return Ok(false);
-        }
-        // a few rows a call first: a small search is far faster, and its
-        // examples are as real
-        let quick = solver.with_timeout(std::time::Duration::from_secs(2));
-        for (rows, solver) in [(Some(8), &quick), (Some(32), &quick), (None, solver)] {
-            let Some(script) = w.script(table, rows) else {
-                if debug {
-                    eprintln!("real: a call has no row: {:?}", w.calls);
-                }
-                return Ok(false);
-            };
-            if debug {
-                static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let _ = std::fs::write(
-                    std::env::temp_dir().join(format!("usef-real-{n}.smt2")),
-                    &script,
-                );
-            }
-            if matches!(solver.check(&script)?, usef_solver::Answer::Sat) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// Ask the solver. An example is only reported when nothing in it was
     /// encoded loosely. The `Id` checks are hard for the solver, so the
     /// question is asked first with every Id one of a few plain names
@@ -203,6 +160,7 @@ impl Query {
         let (answer, script) = self.ask(solver)?;
         Ok(match answer {
             Answer::Sat if self.approx.is_empty() => Verdict::Example,
+            Answer::Sat if self.exact_at_12_places(solver, script)? => Verdict::Example,
             Answer::Sat => Verdict::Unknown {
                 reason: format!(
                     "an example exists, but it leans on parts this version encodes loosely: {}",
@@ -225,6 +183,26 @@ impl Query {
             }
             Answer::Unknown { reason } => Verdict::Unknown { reason },
         })
+    }
+
+    /// Whether the example survives with every scaled number kept to 12
+    /// decimal places, when `.scale` is all that was loose.
+    fn exact_at_12_places(
+        &self,
+        solver: &usef_solver::Solver,
+        script: &str,
+    ) -> Result<bool, usef_solver::NotFound> {
+        let Some(exact) = &self.exact_scales else {
+            return Ok(false);
+        };
+        if self.approx.len() != 1 || self.approx[0] != enc::SCALE_LOOSE {
+            return Ok(false);
+        }
+        let at = script.rfind("(check-sat)").unwrap_or(script.len());
+        let again = format!("{}{exact}{}", &script[..at], &script[at..]);
+        let text = solver.run(&again)?;
+        Ok(usef_solver::parse_answer(&text) == usef_solver::Answer::Sat
+            && (!std::ptr::eq(script, self.script.as_str()) || self.examples_ok(&text)))
     }
 
     /// The answer, and the script that gave it.
@@ -329,20 +307,8 @@ impl Query {
 /// Every consistency question of the program's own modules.
 pub fn consistency(p: &Program, opts: Options) -> Vec<Query> {
     let mut out = Vec::new();
-    for (mi, m) in p.modules.iter().enumerate() {
+    for mi in 0..p.modules.len() {
         let mid = ModuleId(mi as u32);
-        // Std's own questions are its plain lemmas: the others' queries
-        // assume them, so each is proven here as well as in Std's tests
-        if m.is_std {
-            for (id, d) in defs(p, mid) {
-                if let DefKind::Lemma(l) = &d.kind
-                    && d.trust.is_none()
-                {
-                    out.push(lemma_query(p, opts, id, l));
-                }
-            }
-            continue;
-        }
         let states: Vec<DefId> = defs(p, mid)
             .filter(|(_, d)| matches!(d.kind, DefKind::State(_)))
             .map(|(id, _)| id)
@@ -560,7 +526,9 @@ fn defs(p: &Program, m: ModuleId) -> impl Iterator<Item = (DefId, &hir::Def)> {
 
 fn finish(mut e: Enc, question: Question, module: ModuleId, span: Span) -> Query {
     e.close();
-    let witness = e.witness(&real::solver_names(e.p));
+    let exact_scales = e
+        .exact_scales()
+        .map(|xs| xs.iter().map(|x| format!("(assert {x})\n")).collect());
     let (script, labels) = e.script(Mode::Relaxed);
     let (pooled_script, _) = e.script(Mode::Pooled);
     let (full_script, _) = e.script(Mode::Full);
@@ -578,7 +546,7 @@ fn finish(mut e: Enc, question: Question, module: ModuleId, span: Span) -> Query
         approx: e.loose(),
         proof_script: None,
         induction: Vec::new(),
-        witness,
+        exact_scales,
     }
 }
 

@@ -93,16 +93,12 @@ An `Id` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. Z3 is slow on that check 
 
 ## Functions, lemmas and the rest
 
-- A function with a body is inlined at each call (the checker rules out recursion). A function without one is an uninterpreted function; only the trusted lemmas of its module say anything about it, as `forall` facts. Lemmas that are generic or about collections are left out (listed as loose). Std's plain lemmas are stated the same way, once proven: when a lemma is being proven, only the Std lemmas before it (and those of other Std modules) are, so none is used to prove itself.
+- A function with a body is inlined at each call (the checker rules out recursion). A function without one is an uninterpreted function; only the trusted lemmas of its module say anything about it, as `forall` facts. Lemmas that are generic or about collections are left out (listed as loose). A plain lemma (no `trust`) of any module is stated the same way, as a hint: `usef consistency` proves each one in the same run. When a lemma is being proven, only the lemmas before it in its own module are stated, and those of modules that don't use its module (directly or through others), so none is used to prove itself. A plain lemma that is generic, about collections or about a state is left out, which only drops a hint.
 - A plain lemma is asked as "can it be false", first for collections of any size, then by induction on its first parameter of type `String` (two queries: the parameter is `""`; the parameter is `c ++ t` with `str.len c = 1`, and the lemma holds for `t` with the other parameters the same). Unsat for both proves it for every string. Induction on a refined string isn't tried: the shorter string may not be of the type.
 - `it.matches("...")` becomes a Z3 regular expression (classes, ranges, `\s`, escapes, quantifiers, `{m,n}`). A pattern it can't read is loose.
 - `.scale` is exact for up to 12 decimal places.
 - `eventually(c, d)` is about later states, so any state now can still meet it: it is a free flag.
 - Calling another action in a local: only the type of its result is known (loose).
-
-## Real results
-
-`real.rs`. A query that calls Std's text functions also keeps a second form (`Query::witness`): the same assertions without the trusted lemmas about those functions, and the list of its calls of them. Given a table of real results (`real::Call`), each call becomes a fresh constant held to one row of the table: `(or (and (= arg "A") (= r "a")) ...)`. The solver then sees no function at all, only strings, and any model is real. The first 8 rows a call are tried first, then 32, then all: a smaller search is far faster and its examples are as real. `.scale` is made exact by asking every scaled number to have at most 12 places. Unsat here means nothing.
 
 ## Actions
 

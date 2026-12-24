@@ -1,6 +1,6 @@
-//! `usef consistency` with the real results of Std's text functions: it
-//! needs Z3 and node 22.7 or later, so without them it is skipped, unless
-//! `USEF_REQUIRE_Z3` and `USEF_REQUIRE_NODE` say they must be there.
+//! `usef consistency` on the example projects: it needs Z3 and node 22.7
+//! or later, so without them it is skipped, unless `USEF_REQUIRE_Z3` and
+//! `USEF_REQUIRE_NODE` say they must be there.
 
 use std::path::Path;
 use std::process::Command;
@@ -25,8 +25,11 @@ fn ready() -> bool {
     node && z3
 }
 
+/// A question that leans on Std's text functions has only their trusted
+/// facts to go by. When the solver can't build an example from those, the
+/// answer is "unknown": never "ok", and never a problem.
 #[test]
-fn text_questions_get_real_examples() {
+fn text_questions_the_solver_cannot_settle_stay_unknown() {
     if !ready() {
         return;
     }
@@ -43,17 +46,18 @@ fn text_questions_get_real_examples() {
     );
     assert!(out.status.success(), "{text}");
     assert!(
-        text.contains("ok: Tags.add can succeed: a real example, from the real results of Std's text functions"),
+        text.contains("unknown: Tags.add can succeed: the solver couldn't decide"),
         "{text}"
     );
     assert!(
-        text.contains("6 question(s): 6 ok, 0 problem(s), 0 unknown"),
+        text.contains("6 question(s): 3 ok, 0 problem(s), 3 unknown"),
         "{text}"
     );
 }
 
-/// Shop's questions, with Money amounts and `Label` text: each is answered,
-/// most by an example with one entry per collection, asked first.
+/// Shop's questions, with Money amounts and `Label` text. The size bound
+/// is proven; the questions that need an example with `Label` text stay
+/// unknown, and none is a problem.
 #[test]
 fn every_shop_question_is_answered() {
     if !ready() {
@@ -75,9 +79,8 @@ fn every_shop_question_is_answered() {
         text.contains("ok: what Shop.open returns holds at most 100, proven from the rules"),
         "{text}"
     );
-    // TooManyOpen needs 100 open orders: beyond the 3 entries asked
     assert!(
-        text.contains("14 question(s): 13 ok, 0 problem(s), 1 unknown"),
+        text.contains("14 question(s): 4 ok, 0 problem(s), 10 unknown"),
         "{text}"
     );
 }

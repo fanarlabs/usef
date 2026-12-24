@@ -197,8 +197,6 @@ pub struct Enc<'a> {
     /// The numbers whose `.scale` is asked outside a quantifier, and
     /// whether it is asked inside one.
     scales: (Vec<Sx>, bool),
-    /// Every string and whole-number literal the query uses.
-    texts: (BTreeSet<String>, BTreeSet<i64>),
     in_quant: bool,
     /// Whether a count, sum or size of a bounded collection was used,
     /// so that "no example" may only mean "no small example".
@@ -272,7 +270,6 @@ impl<'a> Enc<'a> {
             approx: BTreeSet::new(),
             lazy: Vec::new(),
             literals: BTreeSet::new(),
-            texts: Default::default(),
             scales: Default::default(),
             in_quant: false,
             counts: false,
@@ -408,85 +405,6 @@ impl<'a> Enc<'a> {
                 })
                 .collect(),
         )
-    }
-
-    /// The question with the functions in `real` left to a table of their
-    /// real results (see `crate::real`): their trusted lemmas aren't
-    /// stated, and each call of one is listed so it can be held to the
-    /// table. `None` when a call is under a quantifier, where it can't be.
-    pub(crate) fn witness(&self, real: &BTreeSet<String>) -> Option<crate::real::Witness> {
-        let (stated, missing) = self.stated_lemmas();
-        let mut body: Vec<Sx> = Vec::new();
-        let mut calls: Vec<(Sx, bool)> = Vec::new();
-        let mentions_real = |x: &Sx| {
-            let mut found = Vec::new();
-            lemmas::applications(x, real, &mut Vec::new(), &mut found);
-            !found.is_empty()
-        };
-        for x in self.asserts.iter().map(|(_, x)| x) {
-            lemmas::applications(x, real, &mut Vec::new(), &mut calls);
-            body.push(x.clone());
-        }
-        for x in &self.extra_terms {
-            lemmas::applications(x, real, &mut Vec::new(), &mut calls);
-        }
-        let mut any = !calls.is_empty();
-        for (_, x) in stated {
-            if mentions_real(&x) {
-                any = true;
-                continue;
-            }
-            body.push(x);
-        }
-        // with no text function to table, a witness still helps when the
-        // only loose part is `.scale`: it settles that one
-        let scale_only = self.approx.contains(SCALE_LOOSE) && !self.scales.1;
-        if (!any && !scale_only) || calls.iter().any(|(_, open)| *open) {
-            return None;
-        }
-        let mut seen: Vec<Sx> = Vec::new();
-        for (c, _) in calls {
-            if !seen.contains(&c) {
-                seen.push(c);
-            }
-        }
-        let calls = seen
-            .into_iter()
-            .filter_map(|c| match c {
-                Sx::L(xs) => match xs.split_first() {
-                    Some((Sx::A(f), args)) => Some((lemmas::plain(f), args.to_vec())),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        let plain: BTreeSet<String> = real.iter().map(|f| lemmas::plain(f)).collect();
-        // a lemma about the tabled functions isn't needed any more
-        let mut approx = self.approx.clone();
-        // and `.scale` is exact for an example whose numbers have at most
-        // 12 decimal places
-        if !self.scales.1 {
-            approx.remove(SCALE_LOOSE);
-            for x in &self.scales.0 {
-                let scaled = app("*", vec![x.clone(), a(format!("{}.0", 10_i64.pow(12)))]);
-                body.push(app("is_int", vec![scaled]));
-            }
-        }
-        approx.extend(missing.into_iter().filter(|r| {
-            !self
-                .loose_lemmas
-                .iter()
-                .any(|l| &l.reason == r && !l.funs.is_disjoint(&plain))
-        }));
-        Some(crate::real::Witness {
-            declarations: self.declarations(),
-            asserts: body,
-            pool: self.pool(),
-            calls,
-            approx: approx.into_iter().collect(),
-            texts: self.texts.0.iter().cloned().collect(),
-            ints: self.texts.1.iter().copied().collect(),
-        })
     }
 
     /// The sorts, datatypes, functions and constants.
@@ -1176,7 +1094,13 @@ impl<'a> Enc<'a> {
     /// trusted lemmas of every module whose opaque functions were used.
     pub fn close(&mut self) {
         let mut done: HashSet<(ModuleId, bool)> = HashSet::new();
+        // what a module has proven may help with its own questions
+        if let Some(x) = self.proving {
+            self.lemmas_for.insert(x.module);
+        }
         loop {
+            let own: Vec<ModuleId> = self.rules_for.iter().map(|(m, _)| *m).collect();
+            self.lemmas_for.extend(own);
             let pending: Vec<(ModuleId, bool)> = self
                 .rules_for
                 .iter()
@@ -1227,17 +1151,37 @@ impl<'a> Enc<'a> {
         }
     }
 
+    /// Whether module `a` uses module `b`, directly or through others.
+    fn leans_on(&self, a: ModuleId, b: ModuleId) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![a];
+        while let Some(m) = todo.pop() {
+            if m == b {
+                return true;
+            }
+            if seen.insert(m) {
+                todo.extend(self.p.module(m).uses.iter().copied());
+            }
+        }
+        false
+    }
+
     /// Trusted lemmas are facts about opaque functions: "for every" their
     /// parameters. Generic ones are left out, which only drops facts.
     fn trusted_lemmas(&mut self, m: ModuleId) {
         for (i, d) in self.p.module(m).defs.iter().enumerate() {
             let DefKind::Lemma(l) = &d.kind else { continue };
-            // Std's plain lemmas are proven, each from the ones before it
+            // a plain lemma of any module is proven in the same run, each
+            // from the ones before it: earlier in its own module, and in
+            // the modules that don't lean back on the one being proven
             let proven = d.trust.is_none()
-                && self.p.module(m).is_std
-                && self
-                    .proving
-                    .is_none_or(|x| x.module != m || (i as u32) < x.index);
+                && self.proving.is_none_or(|x| {
+                    if x.module == m {
+                        (i as u32) < x.index
+                    } else {
+                        !self.leans_on(m, x.module)
+                    }
+                });
             if d.trust.is_none() && !proven {
                 continue;
             }
@@ -1246,10 +1190,12 @@ impl<'a> Enc<'a> {
             let mut funs = BTreeSet::new();
             lemmas::opaque_calls(self.p, &l.body, &mut BTreeSet::new(), &mut funs);
             if !l.type_params.is_empty() {
-                self.loose_lemmas.push(lemmas::LooseLemma {
-                    reason: format!("generic trusted lemma `{}`", d.name),
-                    funs,
-                });
+                if d.trust.is_some() {
+                    self.loose_lemmas.push(lemmas::LooseLemma {
+                        reason: format!("generic trusted lemma `{}`", d.name),
+                        funs,
+                    });
+                }
                 continue;
             }
             let def = DefId {
@@ -1280,22 +1226,40 @@ impl<'a> Enc<'a> {
                 // the bound variables (a list's length), which can't
                 // stand outside the quantifier
                 self.asserts.truncate(mark);
-                self.loose_lemmas.push(lemmas::LooseLemma {
-                    reason: format!("trusted lemma `{}` (about collections)", d.name),
-                    funs,
-                });
+                if d.trust.is_some() {
+                    self.loose_lemmas.push(lemmas::LooseLemma {
+                        reason: format!("trusted lemma `{}` (about collections)", d.name),
+                        funs,
+                    });
+                }
                 continue;
             }
+            let states = self.rules_for.clone();
             let body = self.ex(&l.body, &env);
             self.in_quant = false;
+            if self.rules_for != states {
+                // a lemma about a state speaks of one moment, which a
+                // hint for every moment can't name: left out
+                self.rules_for = states;
+                self.asserts.truncate(mark);
+                if d.trust.is_some() {
+                    self.loose_lemmas.push(lemmas::LooseLemma {
+                        reason: format!("trusted lemma `{}` (about a state)", d.name),
+                        funs,
+                    });
+                }
+                continue;
+            }
             if self.asserts.len() != mark {
                 // it needed side facts about its bound variables, which
                 // can't leave the quantifier
                 self.asserts.truncate(mark);
-                self.loose_lemmas.push(lemmas::LooseLemma {
-                    reason: format!("trusted lemma `{}`", d.name),
-                    funs,
-                });
+                if d.trust.is_some() {
+                    self.loose_lemmas.push(lemmas::LooseLemma {
+                        reason: format!("trusted lemma `{}`", d.name),
+                        funs,
+                    });
+                }
                 continue;
             }
             let fact = implies(and(guards), body);
@@ -1586,19 +1550,13 @@ impl<'a> Enc<'a> {
     pub fn ex(&mut self, e: &hir::Expr, env: &Env) -> Sx {
         let ty = self.ty_of(e, env);
         match &e.kind {
-            ExprKind::Int(s) => {
-                if let Ok(n) = s.parse::<i64>() {
-                    self.texts.1.insert(n);
-                }
-                a(s.clone())
-            }
+            ExprKind::Int(s) => a(s.clone()),
             ExprKind::Decimal(s) => a(if s.starts_with('.') {
                 format!("0{s}")
             } else {
                 s.clone()
             }),
             ExprKind::String(s) => {
-                self.texts.0.insert(s.clone());
                 if is_id_chars(s) && s.chars().count() <= 128 {
                     self.literals.insert(s.clone());
                 }
@@ -2033,6 +1991,8 @@ impl<'a> Enc<'a> {
                 } else {
                     view
                 };
+                // what its module has proven about it may help
+                self.lemmas_for.insert(def.module);
                 let mut inner = Env::new(def.module, v);
                 inner.targs = targs.clone();
                 for ((n, t), x) in params.iter().zip(vals) {

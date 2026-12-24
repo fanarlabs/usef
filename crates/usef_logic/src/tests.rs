@@ -27,8 +27,12 @@ fn verdicts(src: &str) -> Option<Vec<String>> {
 }
 
 fn verdicts_with(src: &str, config: Option<&str>) -> Option<Vec<String>> {
+    verdicts_of(&[("m.usef", src)], config)
+}
+
+fn verdicts_of(files: &[(&str, &str)], config: Option<&str>) -> Option<Vec<String>> {
     let solver = solver()?;
-    let (project, diags) = Project::from_sources(&[("m.usef", src)], config);
+    let (project, diags) = Project::from_sources(files, config);
     assert!(
         diags.is_empty(),
         "{:?}",
@@ -438,99 +442,42 @@ lemma keeps(s: String) = Text.fold(s) == s",
     assert!(!has(&v, "lemma keeps false: proven"), "{v:?}");
 }
 
-/// The questions of a contract that uses Std/Text, with the given real
-/// results: which can only be answered with them, and whether they are.
-fn real_answers(src: &str, table: &[real::Call]) -> Option<Vec<(String, bool)>> {
-    let solver = solver()?;
-    let (project, diags) = Project::from_sources(&[("m.usef", src)], Some(TRUST_TEXT));
-    assert!(diags.is_empty(), "{diags:?}");
-    let checked = check(&project);
-    assert!(
-        checked.diagnostics.iter().all(|d| !d.is_error()),
-        "{:?}",
-        checked.diagnostics
-    );
-    let p = &checked.program;
-    let mut out = Vec::new();
-    for q in consistency(p, Options::default()) {
-        if q.witness.is_none() || p.module(q.module).is_std {
-            continue;
-        }
-        let name = match &q.question {
-            Question::RulesHold(_) => "rules".to_string(),
-            Question::ActionSucceeds(a) => format!("{} succeeds", p.def(*a).name),
-            Question::FailsLineFires(a, i) => format!("{} line {}", p.def(*a).name, i + 1),
-            Question::LemmaFalse(l) => format!("lemma {} false", p.def(*l).name),
-            Question::SizeAbove(f, n) => format!("{} above {n}", p.def(*f).name),
-        };
-        out.push((name, q.solve_real(&solver, table).unwrap()));
-    }
-    Some(out)
-}
-
-fn call(fun: &str, arg: &str, result: &str) -> real::Call {
-    real::Call {
-        fun: fun.into(),
-        args: vec![real::Value::Text(arg.into())],
-        result: real::Value::Text(result.into()),
-    }
-}
-
-const TAGS: &str = "module M
-use Std/Text
-pub type Tag = String { it.length >= 1 && it.length <= 20 }
-pub error Taken { tag: Tag }
-state tags : Set<Tag>
-rule distinct = tags.all { a -> tags.all { b -> a == b || Text.fold(a) != Text.fold(b) } }
-pub action add(t: Tag)
-  errors Taken
-{
-  fails { Taken(t) when before.tags.any { Text.fold(it) == Text.fold(t) } }
-  changes { tags }
-  then { t in after.tags }
-}";
-
+/// A plain lemma of any module is a hint for what comes after it, once
+/// proven in the same run. `keepsLength` needs induction on a string;
+/// `later` is about a refined string, which induction doesn't reach, and
+/// follows from `keepsLength`. `early` says the same before `keepsLength`
+/// is there to lean on.
 #[test]
-fn real_results_give_real_examples() {
-    let table = [
-        call("Text.fold", "a", "a"),
-        call("Text.fold", "A", "a"),
-        call("Text.fold", "b", "b"),
-    ];
-    let Some(v) = real_answers(TAGS, &table) else {
+fn a_proven_lemma_of_any_module_is_a_hint_for_later_ones() {
+    let Some(v) = verdicts_of(
+        &[
+            (
+                "m.usef",
+                "external module M
+trust \"how the adapter rewrites a string\"
+pub fn f(s: String): String
+trust \"it works piece by piece\"
+lemma joins(a: String, b: String) = f(a + b) == f(a) + f(b)
+trust \"one character gives one character\"
+lemma oneChar(c: String) = c.length == 1 => f(c).length == 1",
+            ),
+            (
+                "n.usef",
+                "module N
+use M
+pub type Short = String { it.length <= 50 }
+lemma early(t: Short) = M.f(t).length == t.length
+lemma keepsLength(s: String) = M.f(s).length == s.length
+lemma later(t: Short) = M.f(t).length == t.length",
+            ),
+        ],
+        Some("trust = [\"M\"]"),
+    ) else {
         return;
     };
-    assert!(!v.is_empty());
-    for (q, real) in &v {
-        assert!(real, "{q}: {v:?}");
-    }
-}
-
-#[test]
-fn real_results_never_invent_an_example() {
-    // false only for two tags that fold the same
-    let src = "module M
-use Std/Text
-pub type Tag = String { it.length >= 1 && it.length <= 20 }
-lemma foldDiffers(a: Tag, b: Tag) = a == b || Text.fold(a) != Text.fold(b)";
-    // with these results there are no two such tags: no example, which
-    // proves nothing
-    let table = [call("Text.fold", "a", "a"), call("Text.fold", "b", "b")];
-    let Some(v) = real_answers(src, &table) else {
-        return;
-    };
-    assert_eq!(v, vec![("lemma foldDiffers false".to_string(), false)]);
-    // with "A" folding to "a" too, a real counterexample
-    let table = [call("Text.fold", "a", "a"), call("Text.fold", "A", "a")];
-    let Some(v) = real_answers(src, &table) else {
-        return;
-    };
-    assert_eq!(v, vec![("lemma foldDiffers false".to_string(), true)]);
-    // and a call with no row at all has no example
-    let Some(v) = real_answers(TAGS, &[]) else {
-        return;
-    };
-    assert!(v.iter().all(|(_, real)| !real), "{v:?}");
+    assert!(has(&v, "lemma keepsLength false: proven"), "{v:?}");
+    assert!(has(&v, "lemma later false: proven"), "{v:?}");
+    assert!(!has(&v, "lemma early false: proven"), "{v:?}");
 }
 
 #[test]
