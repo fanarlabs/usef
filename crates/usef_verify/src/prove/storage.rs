@@ -1,19 +1,23 @@
 //! States kept in a storage module (decision: storage is an ordinary
-//! external module). The code reads and saves through the module's
-//! `get`, `search` and `transaction`, converting values with the store
-//! block's generated conversions (`todosStore(ctx.Postgres)`).
+//! external module). The code reads and saves through the module's own
+//! functions, converting values with the store block's generated
+//! conversions (`todosStore(ctx.Postgres)`).
 //!
 //! Other requests may run between any two calls, so each call is a step
 //! of its own: the states there are new, with only their types and their
-//! module's rules known. A transaction that commits does so at a step
-//! where everything it read is still as it read it; there its writes are
-//! the action's whole effect, and the contract is checked at that step.
+//! module's rules known. A commit applies its writes at a step of its
+//! own, where what the code read still holds as far as the module's
+//! contract promises it; there its writes are the action's whole effect,
+//! and the contract is checked at that step.
 //!
-//! The storage module is read through its contract's shape: rows of a
-//! table are the state's entries under the store block's key, `get` is the
-//! entry at a key, `search` the keys whose field holds a value, and
-//! `transaction` commits only if its reads and scans still hold (see the
-//! Postgres contract's `stillTrue` and `applies`).
+//! No storage module is known here by name. What each of its functions
+//! does (a read of one row, a search, a commit and what each of its
+//! outcomes promises) is proven from its contract in [`crate::meaning`],
+//! and this file uses only that.
+//!
+//! Still read off the store block's shape and not proven: rows of a table
+//! are the state's entries under the block's key, and a filter on a
+//! column is a test of the field kept in it.
 
 use usef_hir::{DefId, DefKind, ModuleId, StateView, Ty};
 use usef_logic::sx::{Sx, a, and, app, eq, ite, not};
@@ -21,6 +25,7 @@ use usef_span::Span;
 
 use super::{Run, V, field_ty, sum};
 use crate::ir::{self, ExprKind, Prop};
+use crate::meaning::{Case, Commit, Effect, Meaning};
 
 impl Run<'_, '_> {
     pub(super) fn key_ty(&mut self, st: DefId) -> Ty {
@@ -102,7 +107,9 @@ impl Run<'_, '_> {
         }
     }
 
-    /// `ctx.Postgres.get`, `search` and `transaction`.
+    /// A call to the storage module, such as `ctx.Postgres.get(ref)`. What
+    /// the function does is what the module's own contract was proven to
+    /// say (see [`crate::meaning`]); its name plays no part.
     pub(super) fn storage_call(
         &mut self,
         m: ModuleId,
@@ -111,7 +118,22 @@ impl Run<'_, '_> {
         effects: bool,
         span: Span,
     ) -> V {
-        let module = self.v.p.module(m).name.clone();
+        let p = self.v.p;
+        let module = p.module(m).name.clone();
+        let def = p
+            .module(m)
+            .defs
+            .iter()
+            .position(|d| d.name == name && d.is_pub)
+            .map(|i| DefId {
+                module: m,
+                index: i as u32,
+            });
+        let meaning = def.and_then(|d| self.v.storage.get(&m).and_then(|s| s.fns.get(&d)));
+        let Some(meaning) = meaning.cloned() else {
+            // not about the rows: a function like any other module's
+            return self.contract_fn(m, name, args, span, true);
+        };
         if let Some((_, at)) = &self.committed {
             let line = self.line(*at);
             return self.fail(
@@ -120,12 +142,19 @@ impl Run<'_, '_> {
             );
         }
         if self.unknown.is_some() {
-            return self.fail(span, "after an unknown outcome the request stops (throw)");
+            return self.fail(
+                span,
+                "after an outcome that may or may not have saved, the request stops (throw)",
+            );
         }
-        match name {
-            "get" => {
+        match meaning {
+            Meaning::Unclear(why) => self.fail(
+                span,
+                format!("{why}, so the verifier can't tell from {module}'s contract what this call does to the rows"),
+            ),
+            Meaning::Entry => {
                 let Some(V::Ref(st, k)) = args.first().map(|x| self.eval(x, None, false)) else {
-                    return self.fail(span, "`get` takes a ref: `todosStore(..).ref(key)`");
+                    return self.fail(span, format!("`{name}` takes a ref: `todosStore(..).ref(key)`"));
                 };
                 if self.each.is_some() {
                     return self.get_each(st, k, span);
@@ -134,13 +163,13 @@ impl Run<'_, '_> {
                 let m = self.stores[&st].clone();
                 V::MaybeRow(st, k.clone(), app("select", vec![m, k]))
             }
-            "search" | "transaction" if self.each.is_some() => self.fail(
+            Meaning::Search { .. } | Meaning::Commit(_) if self.each.is_some() => self.fail(
                 span,
-                format!("inside a `for` over what `search` found, the verifier reads only `get` (`{name}` is checked in a later version)"),
+                format!("inside a `for` over what a search found, the verifier reads only one row at a time (`{name}` is checked in a later version)"),
             ),
-            "search" => {
-                let (Some(t), Some(f)) = (args.first(), args.get(1)) else {
-                    return self.fail(span, "`search` takes a table and a filter");
+            Meaning::Search { table, filter } => {
+                let (Some(t), Some(f)) = (args.get(table), args.get(filter)) else {
+                    return self.fail(span, format!("`{name}` takes a table and a filter"));
                 };
                 let V::Table(st) = self.eval(t, None, false) else {
                     return self.fail(t.span, "the table is `todosStore(..).place.name`");
@@ -154,16 +183,16 @@ impl Run<'_, '_> {
                 let m = self.stores[&st].clone();
                 V::Found(st, filter, m)
             }
-            "transaction" => {
+            Meaning::Commit(c) => {
                 if !effects {
                     return self.fail(span, "a transaction is awaited in its own statement: `const r = await ...`");
                 }
-                self.transaction(args, span)
+                let callee = format!("{module}.{name}");
+                if let Some(t) = def.and_then(|d| p.def(d).trust.as_ref()) {
+                    self.v.assumed.borrow_mut().insert(format!("{callee}: {t}"));
+                }
+                self.transaction(&callee, &c, args, span)
             }
-            _ => self.fail(
-                span,
-                format!("the verifier reads {module} through `get`, `search` and `transaction`, with the store's conversions"),
-            ),
         }
     }
 
@@ -277,12 +306,18 @@ impl Run<'_, '_> {
         self.e.count_where(&k, &ks, c)
     }
 
-    /// `transaction(reads, scans, writes)`: on this path it commits, meets
-    /// a conflict, or ends with an unknown outcome.
-    fn transaction(&mut self, args: &[ir::Expr], span: Span) -> V {
+    /// A commit, such as `transaction(reads, scans, writes)`: the path
+    /// takes one of the outcomes its contract lists, and knows of that
+    /// outcome what the contract was proven to promise, and no more.
+    fn transaction(&mut self, callee: &str, c: &Commit, args: &[ir::Expr], span: Span) -> V {
         let line = self.line(span);
-        let (Some(r0), Some(s0), Some(w0)) = (args.first(), args.get(1), args.get(2)) else {
-            return self.fail(span, "`transaction` takes reads, scans and writes");
+        let (Some(r0), Some(s0), Some(w0)) =
+            (args.get(c.reads), args.get(c.scans), args.get(c.writes))
+        else {
+            return self.fail(
+                span,
+                format!("`{callee}` takes the rows read, the searches made and the rows to write"),
+            );
         };
         // the reads: written out, or filled by a `for` over a search
         let mut keyed = None;
@@ -300,59 +335,91 @@ impl Run<'_, '_> {
                 _ => {
                     return self.fail(
                         r0.span,
-                        "the reads are `new Map([[ref, row]])`, or a map filled by a `for` over what `search` found",
+                        "the reads are `new Map([[ref, row]])`, or a map filled by a `for` over what a search found",
                     );
                 }
             }
         };
-        let Some(scans) = self.scans(s0) else {
+        let Some(mut scans) = self.scans(s0, c) else {
             return V::Undef;
         };
         let Some(writes) = self.pairs(w0) else {
             return V::Undef;
         };
 
-        let i = self.taken.len();
-        let commits = self.decisions.get(i).copied().unwrap_or(true);
-        self.taken.push(commits);
-        if !commits {
-            let conflict = self.decisions.get(i + 1).copied().unwrap_or(true);
-            self.taken.push(conflict);
-            if conflict {
+        // which outcome: the last one needs no choice
+        let mut case = c.cases.len().saturating_sub(1);
+        for n in 0..c.cases.len().saturating_sub(1) {
+            let i = self.taken.len();
+            let this = self.decisions.get(i).copied().unwrap_or(true);
+            self.taken.push(this);
+            if this {
+                case = n;
+                break;
+            }
+        }
+        let Some(Case { variant, effect }) = c.cases.get(case).cloned() else {
+            return self.fail(span, format!("`{callee}` has no outcome"));
+        };
+        let (reads_hold, scans_hold) = match effect {
+            Effect::Nothing => {
                 self.show(
                     span,
-                    format!("the transaction at line {line} meets a conflict: nothing changes"),
+                    format!(
+                        "the transaction at line {line} ends with `{variant}`: nothing changes"
+                    ),
                     None,
                 );
-                return V::Outcome("Conflict");
+                return V::Outcome(variant);
             }
-            self.show(
-                span,
-                format!("the transaction at line {line} ends with an unknown outcome"),
-                None,
-            );
-            // one that writes nothing changed nothing either way, so the
-            // request may simply look again
-            if !writes.is_empty() {
-                self.unknown = Some(span);
+            Effect::Either { .. } => {
+                self.show(
+                    span,
+                    format!("the transaction at line {line} ends with `{variant}`: it may or may not have saved"),
+                    None,
+                );
+                // one that writes nothing changed nothing either way, so
+                // the request may simply look again
+                if !writes.is_empty() {
+                    self.unknown = Some(span);
+                }
+                return V::Outcome(variant);
             }
-            return V::Outcome("Unknown");
-        }
+            Effect::Unframed => {
+                return self.fail(
+                    span,
+                    format!("`{callee}`'s contract doesn't promise that, with the outcome `{variant}`, the rows it wasn't asked to write stay as they were, so nothing can be proven after this call"),
+                );
+            }
+            Effect::Unclear => {
+                return self.fail(
+                    span,
+                    format!("`{callee}`'s contract doesn't say what the outcome `{variant}` does to the rows (the rows to write are written and no others change, or nothing changes, or one of the two), so nothing can be proven after this call"),
+                );
+            }
+            Effect::Applied { reads, scans } => (reads, scans),
+        };
 
-        // it commits at a step where what it read still holds
+        // it commits at a step of its own; what the code read holds there
+        // only as far as the contract promises it
         self.new_step(span);
-        for (st, k, row) in reads {
-            let opt = Ty::Optional(Box::new(self.value_ty(st)));
-            let now = app("select", vec![self.stores[&st].clone(), k.clone()]);
-            let x = match row {
-                None => not(self.e.is_some(&opt, now)),
-                Some(Read::Value(v)) => eq(now, self.e.some(&opt, v)),
-                Some(Read::Option(o)) => eq(now, o),
-            };
-            self.e.assume(None, x);
+        if reads_hold {
+            for (st, k, row) in reads {
+                let opt = Ty::Optional(Box::new(self.value_ty(st)));
+                let now = app("select", vec![self.stores[&st].clone(), k.clone()]);
+                let x = match row {
+                    None => not(self.e.is_some(&opt, now)),
+                    Some(Read::Value(v)) => eq(now, self.e.some(&opt, v)),
+                    Some(Read::Option(o)) => eq(now, o),
+                };
+                self.e.assume(None, x);
+            }
+            if let Some(rows) = &keyed {
+                self.assume_rows(rows);
+            }
         }
-        if let Some(rows) = &keyed {
-            self.assume_rows(rows);
+        if !scans_hold {
+            scans.clear();
         }
         for (st, filter, found_filter, found_state) in scans {
             let now = self.stores[&st].clone();
@@ -405,7 +472,7 @@ impl Run<'_, '_> {
             None,
         );
         self.committed = Some((at_commit, span));
-        V::Outcome("Committed")
+        V::Outcome(variant)
     }
 
     /// `new Map([[ref, row], ...])`, or `new Map()`: each ref's state, key
@@ -479,6 +546,7 @@ impl Run<'_, '_> {
     fn scans(
         &mut self,
         x: &ir::Expr,
+        c: &Commit,
     ) -> Option<Vec<(DefId, Option<(String, Sx)>, Option<(String, Sx)>, Sx)>> {
         let ExprKind::Array(xs) = &x.kind else {
             self.fail(x.span, "write scans as `[{ table, filter, found }]`");
@@ -499,10 +567,10 @@ impl Run<'_, '_> {
                     return None;
                 };
                 let v = self.eval(value, None, false);
-                match name.as_str() {
-                    "table" => table = Some(v),
-                    "filter" => filter = Some(v),
-                    "found" => found = Some(v),
+                match name {
+                    n if *n == c.scan_table => table = Some(v),
+                    n if *n == c.scan_filter => filter = Some(v),
+                    n if *n == c.scan_found => found = Some(v),
                     _ => {
                         self.fail(value.span, format!("a scan has no `{name}`"));
                         return None;

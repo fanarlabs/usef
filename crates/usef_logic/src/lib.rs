@@ -934,7 +934,21 @@ fn call_contract(
     true
 }
 
-fn frame(e: &mut Enc, p: &Program, id: DefId, a: &hir::ActionDef, states: &[DefId], env: &Env) {
+pub fn frame(e: &mut Enc, p: &Program, id: DefId, a: &hir::ActionDef, states: &[DefId], env: &Env) {
+    frame_at(e, p, id, a, states, env, "");
+}
+
+/// [`frame`] for one call among several: `at` names the call, so that the
+/// states after it are its own.
+pub fn frame_at(
+    e: &mut Enc,
+    p: &Program,
+    id: DefId,
+    a: &hir::ActionDef,
+    states: &[DefId],
+    env: &Env,
+    at: &str,
+) {
     let name = &p.def(id).name;
     let changes = a.changes.as_deref().unwrap_or(&[]);
     for &s in states {
@@ -1006,7 +1020,7 @@ fn frame(e: &mut Enc, p: &Program, id: DefId, a: &hir::ActionDef, states: &[DefI
                     "the change to `{sname}`, taken as a change to all of it"
                 ));
             }
-            e.declare_value(&format!("{}@after", p.qualified_name(s)), &ty)
+            e.declare_value(&format!("{}@after{at}", p.qualified_name(s)), &ty)
         } else if keyed.is_empty() {
             before.clone()
         } else {
