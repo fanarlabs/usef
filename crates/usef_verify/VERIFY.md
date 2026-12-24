@@ -32,11 +32,13 @@ On a terminal, `usef verify` shows each action's progress as it runs (`⋯ Shop.
 
 ## Other requests, and storage
 
-Storage is an ordinary external module (`Postgres`), and the verifier uses one rule for every external module: other requests may run between any two calls. So each call to the storage module (`get`, `search`, `transaction`) is a step of its own, where the module's states are new: all that is known about them is their types and their module's rules, and that a new id from `$.newId()` is still unused.
+Storage is an ordinary external module, and the verifier uses one rule for every external module: other requests may run between any two calls. So each call to the storage module is a step of its own, where the module's states are new: all that is known about them is their types and their module's rules, and that a new id from `$.newId()` is still unused.
+
+Nothing about a storage module is built in: not its name, and not the names of its functions. What a call does is what the module's own contract says, and the verifier asks the solver for that once per module, before it reads any code (see "What a storage module's contract means" below). The rest of this section uses the names of the Postgres contract in the examples, and says what was proven of it.
 
 The code converts with the store block's generated functions (`todosStore(ctx.Postgres)`: `ref`, `row`, `value`, `where`). A row is a state's entry under the block's key; `get` gives the entry at a key, and `search` the keys whose field holds a value (`found.size` is how many).
 
-`transaction(reads, scans, writes)` splits the path three ways:
+`transaction(reads, scans, writes)` splits the path once for each outcome its contract lists:
 
 - **Committed**: at a new step where every read still gives the row the code passed (or none) and every scan still finds the same keys (so the same number of them); the writes are applied there. That step is where the contract is checked: `fails`, the contract's local definitions and `needs` are read there, and `before` is that step's state, `after` the state with the writes.
 - **Conflict**: nothing changes. The code looks again.
@@ -47,6 +49,37 @@ A path without a committed transaction changed nothing, so it is checked at its 
 `while (true)` is read once: every time round starts with new steps, and nothing declared outside the loop may change inside it, so the next time round is like this one. A path that reaches the end of the body tries again; it must not have committed or met an unknown outcome. A `throw` stops the request with a defect: allowed anywhere except after a commit, since the change would then go unreported.
 
 An automatic action's `on` facts must hold where its transaction commits; on a path that commits nothing they decide whether anything was due: where they don't hold, doing nothing is right.
+
+## What a storage module's contract means
+
+A storage module is any module a store block names (`store todos in Postgres.table("todos")`). Its contract is about its own rows (`state rows : Map<Ref, Row>`), and the verifier works with the app's states. So for each public function and action of the module it asks the solver what the contract promises about the rows, in a form it can use. Each question is a proof from the contract's own text, for any number of rows; a promise that isn't proven isn't used. (`src/meaning.rs`; `crates/usef_verify_ts/tests/storage.rs` runs all of this.)
+
+A function with a body is
+
+- a **read of one row**, when it takes a ref and its definition is proven to be the row at that ref: `get(r) == rows[r]`;
+- a **search**, when it takes a table and an optional filter and is proven to give exactly the refs in that table whose row is there and holds the filter's value in the filter's column.
+
+An action is a **commit**, when it takes two maps from a ref to a row or none and a list of searches, and for some outcome its `then` lines are proven to say that each row it was asked to write holds what it was given. Which of the two maps is the one written is settled by that proof, not by a name or a position. Then each outcome (each variant of its result) is asked about on its own:
+
+| Proven of the outcome | The verifier takes it as |
+|---|---|
+| the rows to write are written, and no other row changed | the commit. Two more promises are asked, and each is assumed at the commit only if it was proven: every row the code said it read is still what it read; every search the code said it made still finds the same refs |
+| no row changed | nothing happened: the code may look again |
+| one of the two above | it may or may not have saved: with anything to write, the request must stop |
+| the rows to write are written, but nothing about the others | not verified: a call with this outcome is reported, with the promise that is missing |
+| none of these | not verified, the same way |
+
+So a storage module that promises less gets less. Take the todo example on a copy of the Postgres contract, under other names:
+
+- every function, outcome, parameter and field renamed, and the commit's parameters in another order: every answer is the same;
+- `stillTrue` without its line about scans: `add` gets a counterexample, the 101st todo, because another request can add a todo between the search and the commit. `complete`, `remove` and `restore`, which read one row, are proven as before;
+- `stillTrue` without its line about reads: `complete` is not proven;
+- `applies` without its two lines about the other rows: nothing is verified, and the message says the contract doesn't promise that the rows it wasn't asked to write stay as they were;
+- a read that gives some other row, or a search that ignores its filter: calls to it are reported as not readable from the contract.
+
+Any other function of a storage module is called like any other module's function.
+
+Proving these takes about half a second for one storage module the first time, and nothing after that: the answers are cached like every other answer (see "Speed").
 
 ## Reads
 
@@ -89,14 +122,20 @@ A rule that reads another module's state through a function, such as one compari
 
 ## Calls to another module's action
 
-A contract calls another module's action through a call local, `outcome : Payments.Outcome = Payments.charge(id, amount)`. The code makes that call through `ctx` (`await ctx.Payments.charge(id, amount)`), and the call is one step of its own, like a storage call: other requests may run around it, so the states are read afresh after it. Its result is known by its type, and its `needs` are goals at the call. The callee's `trust` line is listed under "trusted, not proven". Goals:
+A contract calls another module's action through a call local, `outcome : Payments.Outcome = Payments.charge(id, amount)`. The code makes that call through `ctx` (`await ctx.Payments.charge(id, amount)`), and the call is one step of its own, like a storage call: other requests may run around it, so the states are read afresh after it. Its `needs` are goals at the call. The callee's `trust` line is listed under "trusted, not proven".
+
+After the call the code knows what the callee's contract promises, the same way for every module. The callee's own states at the call are new (as other requests left them, with their types and its module's rules). Where the call gave a result, none of the callee's `fails` lines fired there, its states changed only where its `changes` says, and its `then` lines hold. Where it failed with an error, the first `fails` line that fired there is one that gives that error, with that value. (A callee whose own locals call another action is the exception for now: only its result's type is known.) In the bounded pass the callee's own states are tried with at most one entry each, which keeps a planted bug quick to show; the proof for every size has no such limit.
+
+So a caller may rely on a promise of the action it calls. In `crates/usef_verify_ts/tests/calls.rs` the booking's contract says the hold it saves is the booking's own id, which is proven once `Seats.hold` promises `hold.token == key`, and gets a counterexample without that line. The same for `fails`: a rule that a booking's id is never its seat's id is proven once the venue refuses such a key, because a hold that was given means that line didn't fire.
+
+Goals:
 
 - The code calls it at most once on a path, never in a `for`, and never inside a `while (true)` that tries again (that would call it again); a call after the commit is refused.
 - Where it calls it, the arguments are the contract's, as they are at the step the contract is checked at, and the contract's local is the result the code got.
 - It calls it exactly when every `fails` line that doesn't use the result passes: a path that returns such an error after calling, or one that succeeds or fails on the result without calling, is a counterexample.
 - A field of one variant, such as `outcome.reason`, is read only where the value is that variant.
 
-A called action that can fail passes its error through: the caller fails with that same error and changes nothing, and its `errors` line lists it (the checker asks for that). The verifier takes one path where the call gives its result and one for each error the callee lists, with any error of that kind; when the callee fails is its own contract's business.
+A called action that can fail passes its error through: the caller fails with that same error and changes nothing, and its `errors` line lists it (the checker asks for that). The verifier takes one path where the call gives its result and one for each error the callee lists, with what the callee's `fails` lines say about that error.
 
 - Where the call failed, the code returns that very error: another error, one built anew, or a success is a counterexample.
 - The contract is still checked at one step, the last storage call. So a path that returns the callee's error looks once more after the call (the booking example reads its row again), or a request that got in between gives a counterexample.
@@ -130,7 +169,7 @@ A counterexample is reported only when the solver's model is exact for the encod
 
 - `const`/`let` locals (with optional type annotations), assignment, `if`/`else`, `return`, `while (true)`, `throw`, `[]`.
 - `for (const r of found)` over what `search` found, or `for (const x of list)` over an input list or set, whose body fills a map of reads: `rows.set(ref, await ctx.Postgres.get(ref))`, looked up with `$.get(rows, ref)`. Branches, checks and returns inside it are not read yet.
-- `await` on `ctx` calls: another module's action (see above), with its result through `r.ok` and `r.value`; the storage module's `get`, `search` and `transaction` (reads and writes as `new Map([[ref, row]])`, scans as `[{ table, filter, found }]`), and other modules' queries such as `ctx.Clock.now()`.
+- `await` on `ctx` calls: another module's action (see above), with its result through `r.ok` and `r.value`; the storage module's read of one row, search and commit, whatever they are called (reads and writes as `new Map([[ref, row]])`, scans as a list of records with the fields the module's contract gives them, `[{ table, filter, found }]` for Postgres), and other modules' queries such as `ctx.Clock.now()`.
 - The store block's conversions: `todosStore(ctx.Postgres)` and its `place.name`, `ref`, `row`, `value`, `values`, `keyOf` and `where.<column>`; a transaction's result through `r.ok && r.value._tag === "Committed"`.
 - Result objects through the runtime: `$.ok(v)`, `$.err(e)`, error constructors such as `Todos.NotFound(...)`.
 - Record literals and spreads, field access, optional chaining, `??`, `!`, `as T`.
@@ -146,7 +185,7 @@ None of these is proven, so the report lists each one an action relies on under 
 
 - External reads (`Clock.now()`, the session) return the same value within one request.
 - `$.newId()` returns an id that is valid and not yet used in any id-keyed state. This is a trust: it holds for random 128-bit ids but is not proven.
-- The storage module is read through its contract's shape: a table's rows are a state's entries under its store block's key, and `get`, `search` and `transaction` mean what the Postgres contract says of them (`rows[r]`, `matching`, `stillTrue` and `applies`). The contract's own `trust` lines (SERIALIZABLE isolation, cells that keep values exactly) are what make that so.
+- The storage module is read through its store block's shape: a table's rows are a state's entries under the block's key, a `where` filter on a column is a test of the field kept in it, and `Ref { table, key }`, `Row` and `Filter { col, value }` are the types the generated conversions build. This link between the app's state and the module's rows is not proven yet. What the module's functions do to the rows is proven from its contract (see "What a storage module's contract means"), and the contract's own `trust` lines (SERIALIZABLE isolation, cells that keep values exactly) are what make the contract true of a real database.
 
 ## Limits of this first slice
 
@@ -154,7 +193,8 @@ None of these is proven, so the report lists each one an action relies on under 
 - A replay builds its big state from copies of one value, so a counterexample that needs many different entries at once is not found; the answer then stays a bounded proof, named as such. Replays go up to 300 entries.
 - Without a bound, sums and sorts over lists are stated (see `usef_logic/ENCODING.md`), but sums over sets and maps, sorting a filtered list and counting a set built by `map` aren't yet; a path that needs them falls back to the bounded pass.
 - A read's result is compared with its definition when both are a collection found by key (like a map's values, filtered), or a single value. An ordered result (`.sortedBy`) is reported as unreadable, never as proven. An opaque read (no body) is reported "not verified".
-- Helper functions and a second transaction after a commit are not read yet. A called action's `then` and `fails` conditions aren't used: its result is known only by its type, and it may fail with any error it lists.
+- Helper functions and a second transaction after a commit are not read yet.
+- A commit's outcome must be a variant type, and it takes exactly the rows read, the searches made and the rows to write. A storage module shaped another way (a key-value store with one `put`, say) is not read yet: calls to it are reported, never guessed at.
 - A planted bug in an action like shop's `place` or the library's `borrow` is never proven, but the solver usually can't build the example in time either (many storage steps, each with its own state), so the answer is "unknown" and not a counterexample with a trace.
 - When the check without a bound runs out of time, a replay is still tried at the sizes the code's own numbers name (a limit of 100 gives a replay on 100 entries), so a counterexample such as the 101st todo let in by a missing scan is still found and confirmed.
 - Number overflow is not modelled.
