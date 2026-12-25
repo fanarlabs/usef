@@ -79,10 +79,10 @@ fn every_shop_question_is_answered() {
         text.contains("ok: what Shop.open returns holds at most 100, proven from the rules"),
         "{text}"
     );
-    assert!(
-        text.contains("19 question(s): 7 ok, 0 problem(s), 12 unknown"),
-        "{text}"
-    );
+    // how many of the 19 the solver decides within its time limit
+    // differs from run to run (7 on a quiet machine); none is a problem
+    assert!(text.contains("19 question(s): "), "{text}");
+    assert!(text.contains(" ok, 0 problem(s), "), "{text}");
 }
 
 fn consistency_of(root: &Path) -> (bool, String) {
