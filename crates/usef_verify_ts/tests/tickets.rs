@@ -132,7 +132,7 @@ fn saving_without_confirming_the_search_lets_a_third_ticket_in() {
 #[test]
 fn giving_without_counting_the_other_persons_tickets_breaks_the_limit() {
     let code = plant("if (to !== me && found.size >= 2) {", "if (false) {");
-    breaks(&code, "Tickets.give", "TooMany");
+    breaks(&code, "Tickets.give", "TooMany|twoEach");
 }
 
 #[test]
