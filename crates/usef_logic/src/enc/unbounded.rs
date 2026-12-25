@@ -70,6 +70,18 @@ pub(crate) struct KnownStore {
 /// The most counts, or finds, the pairwise facts are stated for.
 const MAX_PAIRED: usize = 8;
 
+/// A set built from one source by `map` (and `filter`): its function,
+/// the function that names the source element a member came from, the
+/// sort of a source element, and the member an element gives (with
+/// `%p` holes for the set's arguments and `%b0` for the element).
+#[derive(Clone, Debug)]
+pub(crate) struct SetRec {
+    name: Sx,
+    from: Sx,
+    source: Sx,
+    elem: Sx,
+}
+
 /// The quantifier that finishes an operation over a collection.
 pub(crate) enum Q {
     All,
@@ -708,7 +720,10 @@ impl Enc<'_> {
         match self.base(ty) {
             Ty::Set(t) if it.elem == b.var => {
                 let _ = t;
-                lambda(&b.var, &b.sort, it.guard)
+                match self.picked_set(&b, &it.guard) {
+                    Some(x) => x,
+                    None => lambda(&b.var, &b.sort, it.guard),
+                }
             }
             Ty::Set(t) => {
                 let s = self.sort(&t);
@@ -724,6 +739,56 @@ impl Enc<'_> {
             }
             _ => self.unknown(ty, "building this collection without a bound"),
         }
+    }
+
+    /// The elements of a sort that pass a test (`m.keys.filter { .. }`),
+    /// as a function of everything the test reads: `set!n(m, ..)`. An
+    /// element is in it exactly when it passes. Two sets picked the same
+    /// way are one function, so they are equal when what they read is,
+    /// and comparing two of them is a comparison of two names (written as
+    /// two tests, the solver has to compare the tests themselves).
+    ///
+    /// `None` when a part of the test can't be made an argument.
+    fn picked_set(&mut self, b: &Binder, guard: &Sx) -> Option<Sx> {
+        let Sx::A(v) = &b.var else { return None };
+        let hole = a("%b0");
+        let holes: HashMap<String, Sx> = [(v.clone(), hole.clone())].into();
+        let mut locals = vec![hole];
+        let mut params: Vec<(Sx, Sx)> = Vec::new();
+        let g = self.abstract_term(&subst(guard, &holes), &a("%none"), &mut locals, &mut params)?;
+        let args: Vec<Sx> = params.iter().map(|(x, _)| x.clone()).collect();
+        let key = format!("picked {} {g}", b.sort);
+        if let Some(name) = self.set_keys.get(&key) {
+            return Some(call(name, args));
+        }
+        self.fresh += 1;
+        let name = sym(&format!("set!{}", self.fresh));
+        let sorts: Vec<Sx> = params.iter().map(|(_, s)| s.clone()).collect();
+        self.funs.push(app(
+            "declare-fun",
+            vec![
+                name.clone(),
+                Sx::L(sorts.clone()),
+                app("Array", vec![b.sort.clone(), a("Bool")]),
+            ],
+        ));
+        let vars: Vec<Sx> = (0..sorts.len()).map(|j| a(format!("p!{j}"))).collect();
+        let k = a("k!p");
+        let mut m: HashMap<String, Sx> = HashMap::new();
+        for (j, v) in vars.iter().enumerate() {
+            m.insert(format!("%p{j}"), v.clone());
+        }
+        m.insert("%b0".into(), k.clone());
+        let mut all: Vec<(Sx, Sx)> = vars.iter().cloned().zip(sorts).collect();
+        all.push((k.clone(), b.sort.clone()));
+        let member = app("select", vec![call(&name, vars), k]);
+        self.set_facts.push(quantified(
+            &all,
+            app("=", vec![member.clone(), subst(&g, &m)]),
+            vec![member],
+        ));
+        self.set_keys.insert(key, name.clone());
+        Some(call(&name, args))
     }
 
     /// A list built from a list by `filter` and `map`, in the list's own
@@ -762,17 +827,98 @@ impl Enc<'_> {
             vec![
                 Sx::L(vec![
                     Sx::L(vec![acc.clone(), out_sort.clone()]),
-                    Sx::L(vec![e, source_sort]),
+                    Sx::L(vec![e.clone(), source_sort.clone()]),
                 ]),
                 ite(
-                    pass,
-                    app("seq.++", vec![acc.clone(), app("seq.unit", vec![value])]),
+                    pass.clone(),
+                    app(
+                        "seq.++",
+                        vec![acc.clone(), app("seq.unit", vec![value.clone()])],
+                    ),
                     acc,
                 ),
             ],
         );
-        let empty = Sx::L(vec![a("as"), a("seq.empty"), out_sort]);
-        Some(app("seq.foldl", vec![step, empty, list]))
+        let empty = Sx::L(vec![a("as"), a("seq.empty"), out_sort.clone()]);
+        let plain = app("seq.foldl", vec![step, empty.clone(), list.clone()]);
+        // the same list as a named function of what it reads, so that
+        // what follows from the fold can be said once for every argument
+        let Sx::A(e_name) = &e else {
+            return Some(plain);
+        };
+        let hole = a("%b0");
+        let holes: HashMap<String, Sx> = [(e_name.clone(), hole.clone())].into();
+        let mut locals = vec![hole.clone()];
+        let mut params: Vec<(Sx, Sx)> = Vec::new();
+        let nothing = a("%none");
+        let (Some(g), Some(v)) = (
+            self.abstract_term(&subst(&pass, &holes), &nothing, &mut locals, &mut params),
+            self.abstract_term(&subst(&value, &holes), &nothing, &mut locals, &mut params),
+        ) else {
+            return Some(plain);
+        };
+        let mut args: Vec<Sx> = params.iter().map(|(x, _)| x.clone()).collect();
+        args.push(list);
+        let key = format!("list {out_sort} {source_sort} {g} {v}");
+        if let Some(name) = self.set_keys.get(&key) {
+            return Some(call(name, args));
+        }
+        self.fresh += 1;
+        let name = sym(&format!("list!{}", self.fresh));
+        let mut sorts: Vec<Sx> = params.iter().map(|(_, s)| s.clone()).collect();
+        let vars: Vec<Sx> = (0..sorts.len()).map(|j| a(format!("p!{j}"))).collect();
+        let src = a("l!");
+        let src_sort = app("Seq", vec![source_sort.clone()]);
+        sorts.push(src_sort.clone());
+        self.funs.push(app(
+            "declare-fun",
+            vec![name.clone(), Sx::L(sorts.clone()), out_sort.clone()],
+        ));
+        let mut all: Vec<(Sx, Sx)> = vars.iter().cloned().zip(sorts.clone()).collect();
+        all.push((src.clone(), src_sort));
+        let mut fargs = vars.clone();
+        fargs.push(src.clone());
+        let built = call(&name, fargs);
+        let fill = |t: &Sx, at: &Sx| -> Sx {
+            let mut m: HashMap<String, Sx> = HashMap::new();
+            for (j, v) in vars.iter().enumerate() {
+                m.insert(format!("%p{j}"), v.clone());
+            }
+            m.insert("%b0".into(), at.clone());
+            subst(t, &m)
+        };
+        // what it is for a list of each short length, element by element.
+        // (The fold itself is left out: the solver unrolls it poorly, and
+        // with it in sight it loses the proofs these facts give. So of a
+        // longer list's filter nothing is known, which can only cost a
+        // proof, never make a wrong one.)
+        for n in 0..=self.list_bound {
+            let parts: Vec<Sx> = (0..n)
+                .map(|i| {
+                    let at = app("seq.nth", vec![src.clone(), int(i as i64)]);
+                    ite(
+                        fill(&g, &at),
+                        app("seq.unit", vec![fill(&v, &at)]),
+                        empty.clone(),
+                    )
+                })
+                .collect();
+            let whole = match parts.len() {
+                0 => empty.clone(),
+                1 => parts[0].clone(),
+                _ => app("seq.++", parts),
+            };
+            self.set_facts.push(quantified(
+                &all,
+                implies(
+                    app("=", vec![app("seq.len", vec![src.clone()]), int(n as i64)]),
+                    app("=", vec![built.clone(), whole]),
+                ),
+                vec![built.clone()],
+            ));
+        }
+        self.set_keys.insert(key, name.clone());
+        Some(call(&name, args))
     }
 
     /// A set built from other collections (`m.map { .. }.toSet`), as a
@@ -894,8 +1040,149 @@ impl Enc<'_> {
             implies(member.clone(), comes),
             vec![member],
         ));
+        if let ([sort], [(_, e)]) = (bsorts.as_slice(), items.as_slice()) {
+            self.set_recs.push(SetRec {
+                name: name.clone(),
+                from: sym(&format!("from!{n}.0")),
+                source: sort.clone(),
+                elem: e.clone(),
+            });
+        }
         self.set_keys.insert(key, name.clone());
         Some(call(&name, args))
+    }
+
+    /// Two counts over keys of different sorts, one never more than the
+    /// other when its keys can be sent to the other's keys with no two
+    /// sent to the same one (`INJ` in `BUILTIN.md`, where it is proven by
+    /// induction). The way to send them comes from a fact that says two
+    /// built sets are equal, `setA(..) == setB(..)`: an element of A's
+    /// source gives a member, and that member names the element of B's
+    /// source it came from. For each such fact and each pair of counts
+    /// written outside any quantifier, over the two sources' sorts:
+    ///
+    /// ```text
+    /// count_a <= count_b, or d1 counts in a and where it is sent doesn't
+    /// count in b, or d1 and d2 both count in a, differ, and are sent to
+    /// the same key
+    /// ```
+    ///
+    /// with `d1` and `d2` new constants. Both ways round give "as many".
+    pub(crate) fn inj_lemmas(&mut self) {
+        let fns = self.count_fns.clone();
+        let recs = self.set_recs.clone();
+        let ground: Vec<(usize, Vec<Sx>, Sx)> = self
+            .ground_counts
+            .iter()
+            .filter_map(|x| {
+                let Sx::L(parts) = x else { return None };
+                let i = fns.iter().position(|cf| Some(&cf.name) == parts.first())?;
+                Some((i, parts[1..].to_vec(), x.clone()))
+            })
+            .collect();
+        if ground.len() > MAX_PAIRED || recs.is_empty() {
+            return;
+        }
+        // the facts that say two built sets are equal
+        fn equalities(x: &Sx, out: &mut Vec<(Sx, Sx)>) {
+            let Sx::L(parts) = x else { return };
+            match parts.first() {
+                Some(h) if *h == a("and") => {
+                    for p in &parts[1..] {
+                        equalities(p, out);
+                    }
+                }
+                Some(h) if *h == a("=") && parts.len() == 3 => {
+                    out.push((parts[1].clone(), parts[2].clone()));
+                }
+                _ => {}
+            }
+        }
+        let mut eqs = Vec::new();
+        for (_, x) in &self.asserts {
+            equalities(x, &mut eqs);
+        }
+        let built = |x: &Sx| -> Option<(SetRec, Vec<Sx>)> {
+            let Sx::L(parts) = x else { return None };
+            let r = recs.iter().find(|r| Some(&r.name) == parts.first())?;
+            Some((r.clone(), parts[1..].to_vec()))
+        };
+        let mut links = Vec::new();
+        for (l, r) in &eqs {
+            if let (Some(x), Some(y)) = (built(l), built(r)) {
+                links.push((x.clone(), y.clone()));
+                links.push((y, x));
+            }
+        }
+        links.dedup_by(|x, y| format!("{x:?}") == format!("{y:?}"));
+        let mut stated = 0;
+        for ((ra, args_a), (rb, args_b)) in &links {
+            if ra.source == rb.source {
+                continue;
+            }
+            // where an element of A's source is sent
+            let send = |x: &Sx| -> Sx {
+                let mut m: HashMap<String, Sx> = HashMap::new();
+                for (j, v) in args_a.iter().enumerate() {
+                    m.insert(format!("%p{j}"), v.clone());
+                }
+                m.insert("%b0".into(), x.clone());
+                let mut args = args_b.clone();
+                args.push(subst(&ra.elem, &m));
+                call(&rb.from, args)
+            };
+            for (i, at_a, a_count) in &ground {
+                if fns[*i].key_sort != ra.source {
+                    continue;
+                }
+                for (j, at_b, b_count) in &ground {
+                    if fns[*j].key_sort != rb.source {
+                        continue;
+                    }
+                    // the fact that links the two sets is about two
+                    // maps at one moment. A count that takes a map of
+                    // either's kind must take that very map (one over
+                    // another map, or the same map at another moment,
+                    // learns nothing from sending keys across), and one
+                    // of the two counts must
+                    let takes = |at: &[Sx], args: &[Sx]| -> Option<bool> {
+                        let m = args.first()?;
+                        let sort = self.sort_of(m)?;
+                        let same: Vec<&Sx> = at
+                            .iter()
+                            .filter(|x| self.sort_of(x).as_ref() == Some(&sort))
+                            .collect();
+                        if same.is_empty() {
+                            None
+                        } else {
+                            Some(same.iter().all(|x| *x == m))
+                        }
+                    };
+                    let (ta, tb) = (takes(at_a, args_a), takes(at_b, args_b));
+                    if ta == Some(false) || tb == Some(false) || (ta.is_none() && tb.is_none()) {
+                        continue;
+                    }
+                    stated += 1;
+                    if stated > 4 * MAX_PAIRED {
+                        return;
+                    }
+                    let d1 = self.fresh_const("sent", ra.source.clone());
+                    let d2 = self.fresh_const("sent", ra.source.clone());
+                    let in_a = |d: &Sx| instantiate(&fns[*i].template, at_a, d);
+                    let in_b = |d: &Sx| instantiate(&fns[*j].template, at_b, d);
+                    self.side(or(vec![
+                        app("<=", vec![a_count.clone(), b_count.clone()]),
+                        and(vec![in_a(&d1), not(in_b(&send(&d1)))]),
+                        and(vec![
+                            in_a(&d1),
+                            in_a(&d2),
+                            not(eq(d1.clone(), d2.clone())),
+                            eq(send(&d1), send(&d2)),
+                        ]),
+                    ]));
+                }
+            }
+        }
     }
 
     /// Whether a bound variable is in scope, so that a term may mention
@@ -1024,6 +1311,40 @@ impl Enc<'_> {
     /// Tell the encoder that `named` is `store(base, key, _)`, so that
     /// counts over it can be related to counts over `base`.
     pub fn register_store(&mut self, named: Sx, base: Sx, key: Sx, sort: Sx) {
+        // wherever one of the two maps is read, the other is read at the
+        // same key: the changed map holds what the first one holds
+        // everywhere but at the changed key. It follows from how the
+        // changed map is defined, and it is what lets a fact about every
+        // entry of one map be used for the other.
+        if let Sx::L(parts) = &sort
+            && parts.len() == 3
+            && parts[0] == a("Array")
+        {
+            let b = a("b!s");
+            let read = |m: &Sx, k: &Sx| app("select", vec![m.clone(), k.clone()]);
+            let fact = app(
+                "=",
+                vec![
+                    read(&named, &b),
+                    ite(
+                        app("=", vec![b.clone(), key.clone()]),
+                        read(&named, &key),
+                        read(&base, &b),
+                    ),
+                ],
+            );
+            // the changed entry is read by name, so that it is in sight
+            // as one of the reads these facts start from
+            let at = self.fresh_const("changed", parts[2].clone());
+            self.set_facts.push(app("=", vec![at, read(&named, &key)]));
+            for m in [&base, &named] {
+                self.set_facts.push(quantified(
+                    &[(b.clone(), parts[1].clone())],
+                    fact.clone(),
+                    vec![read(m, &b)],
+                ));
+            }
+        }
         self.known_stores.push(KnownStore {
             named,
             base,
@@ -1174,6 +1495,20 @@ impl Enc<'_> {
                     Some(param(i))
                 }
                 None if self.scopes.iter().any(|(v, _)| mentions(x, v)) => None,
+                // a term built from a lemma's variables is taken apart
+                // until its parts have a sort
+                None if self.lemma_vars.iter().any(|(v, _)| mentions(x, v)) => {
+                    let Sx::L(items) = x else { return None };
+                    let mut out = Vec::new();
+                    for (i, it) in items.iter().enumerate() {
+                        if i == 0 && matches!(it, Sx::A(_)) {
+                            out.push(it.clone());
+                        } else {
+                            out.push(self.abstract_term(it, k, locals, params)?);
+                        }
+                    }
+                    Some(Sx::L(out))
+                }
                 None => Some(x.clone()),
             };
         }
@@ -1233,6 +1568,9 @@ impl Enc<'_> {
                     return Some(a("Real"));
                 }
                 if let Some((_, srt)) = self.scopes.iter().rev().find(|(v, _)| v == x) {
+                    return Some(srt.clone());
+                }
+                if let Some((_, srt)) = self.lemma_vars.iter().rev().find(|(v, _)| v == x) {
                     return Some(srt.clone());
                 }
                 for c in &self.consts {

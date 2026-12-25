@@ -36,7 +36,7 @@ pub(crate) enum Place {
     /// An automatic action's `on` block.
     On,
     Within,
-    /// A store block's right-hand sides.
+    /// A store line: its place and its value.
     Store,
 }
 
@@ -71,8 +71,6 @@ pub(crate) struct Cx {
     pub vars: Vec<(String, Ty)>,
     /// What `it` is, innermost last.
     pub it: Vec<Ty>,
-    /// In a store block: the storage module named after `in`.
-    pub provider: Option<ModuleId>,
     /// Whether the expression read the module's own state directly.
     pub reads_state: bool,
     /// The functions it called.
@@ -94,7 +92,6 @@ impl Cx {
             place,
             vars: Vec::new(),
             it: Vec::new(),
-            provider: None,
             reads_state: false,
             calls: Vec::new(),
             used: HashSet::new(),
@@ -396,16 +393,6 @@ impl<'p> Checker<'p> {
                         self.report(d);
                         return err(span);
                     }
-                    if cx.place == Place::Store {
-                        self.report(
-                            Diagnostic::error(
-                                STORE_NAME_CLASH,
-                                format!("`{n}` is state of this module"),
-                            )
-                            .primary(span, "names here come from the storage module"),
-                        );
-                        return err(span);
-                    }
                     cx.reads_state = true;
                     return mk(
                         ExprKind::State {
@@ -465,13 +452,6 @@ impl<'p> Checker<'p> {
             Static::Collection(c)
         } else if let Some(m) = self.alias(UsesOf::Module(cx.module), first) {
             Static::Module(m?)
-        } else if let Some(p) = cx.provider
-            && let Some(&i) = self.info(p).types.get(first)
-        {
-            Static::Type(DefId {
-                module: p,
-                index: i,
-            })
         } else {
             let mut d = if crate::collect::BUILTIN_TYPES.contains(&first) {
                 Diagnostic::error(NOT_HERE, format!("the type `{first}` is not a value"))
@@ -736,8 +716,19 @@ impl<'p> Checker<'p> {
                 (l, r, Ty::Bool)
             }
             B::Eq | B::Ne => {
-                let l = self.expr(cx, lhs, None);
-                let r = self.expr(cx, rhs, Some(&l.ty));
+                // a plain name on the right says what a call on the left
+                // gives, where its arguments alone don't (`read(c, x) == v`)
+                let (l, r) = if matches!(rhs.kind, ast::ExprKind::Name(_))
+                    && matches!(lhs.kind, ast::ExprKind::Call { .. })
+                {
+                    let r = self.expr(cx, rhs, None);
+                    let l = self.expr(cx, lhs, Some(&r.ty));
+                    (l, r)
+                } else {
+                    let l = self.expr(cx, lhs, None);
+                    let r = self.expr(cx, rhs, Some(&l.ty));
+                    (l, r)
+                };
                 self.check_compare(&l, &r, sym);
                 (l, r, Ty::Bool)
             }
@@ -1216,17 +1207,6 @@ impl<'p> Checker<'p> {
                         module: cx.module,
                         index: i,
                     };
-                    if cx.place == Place::Store {
-                        self.report(
-                            Diagnostic::error(
-                                STORE_NAME_CLASH,
-                                format!("`{n}` is declared in this module, so it can't be used in a store block"),
-                            )
-                            .primary(callee.span, "names here come from the storage module")
-                            .note("rename the declaration in this module"),
-                        );
-                        return err(span);
-                    }
                     return self.call_own(
                         cx,
                         def,
@@ -1239,16 +1219,6 @@ impl<'p> Checker<'p> {
                 }
                 if n == "eventually" {
                     return self.eventually(cx, args, span);
-                }
-                if let Some(p) = cx.provider
-                    && let Some(&i) = self.info(p).values.get(n.as_str())
-                {
-                    let def = DefId {
-                        module: p,
-                        index: i,
-                    };
-                    self.check_visible(def, callee.span);
-                    return self.call_other(cx, def, callee.span, args, span, expected);
                 }
                 let mut d = Diagnostic::error(UNKNOWN_NAME, format!("there is no function `{n}`"))
                     .primary(callee.span, "unknown function");

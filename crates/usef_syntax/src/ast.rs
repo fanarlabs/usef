@@ -20,7 +20,7 @@ pub struct Path {
     pub span: Span,
 }
 
-/// `Module.name`, as in `expose Api.add` or `store x in Postgres.table(..)`.
+/// `Module.name`, as in `expose Api.add` or `store Postgres.table(..) = ..`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct QualifiedName {
     pub module: Ident,
@@ -248,19 +248,13 @@ pub struct MigrationDecl {
     pub body: Body,
 }
 
+/// `store Db.table("todos") = todos.map { ... }.toSet`: the place always
+/// holds exactly the value.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StoreDecl {
-    pub state: Ident,
     pub place: QualifiedName,
     pub args: Vec<Expr>,
-    pub items: Vec<StoreItem>,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct StoreItem {
-    pub name: Ident,
-    pub expr: Expr,
-    pub span: Span,
+    pub value: Expr,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

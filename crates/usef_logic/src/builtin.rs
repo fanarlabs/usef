@@ -1,6 +1,7 @@
-//! The two facts the encoding states about counts and finds without a
-//! bound (`subset_lemmas` and `find_lemmas` in `enc/unbounded.rs`), each
-//! with its proof as solver queries. Neither is taken on trust: the tests
+//! The three facts the encoding states about counts and finds without a
+//! bound (`subset_lemmas`, `find_lemmas` and `inj_lemmas` in
+//! `enc/unbounded.rs`), each
+//! with its proof as solver queries. None is taken on trust: the tests
 //! below ask Z3 every query, and each must come back "no example".
 //! `BUILTIN.md` explains them in words.
 //!
@@ -142,6 +143,120 @@ pub fn first() -> Vec<Step> {
     steps
 }
 
+/// INJ. Two counts over keys of different sorts. If each key A counts is
+/// sent to a key B counts, and no two to the same one, A counts at most
+/// as many as B.
+///
+/// In two parts. REMOVE: taking one counted key out of B lowers its count
+/// by exactly one (induction along B's keys). Then INJ itself, by
+/// induction along A's keys, for every B at once: for one more key of A,
+/// take the key it is sent to out of B; the keys before it are all sent
+/// into what is left (no two are sent to the same key), so by the claim
+/// for them they are at most one fewer than B.
+pub fn inj() -> Vec<Step> {
+    // REMOVE, along B's keys numbered from 0: `c` is in B, and B' is B
+    // without it. After the first `t` keys B' has one fewer if `c` is
+    // among them, and as many if not.
+    let remove = "\
+(declare-fun inB (Int) Bool)
+(declare-const c Int)
+(define-fun inB2 ((x Int)) Bool (and (inB x) (not (= x c))))
+(define-fun-rec countB ((i Int)) Int
+  (ite (<= i 0) 0 (+ (countB (- i 1)) (ite (inB (- i 1)) 1 0))))
+(define-fun-rec countB2 ((i Int)) Int
+  (ite (<= i 0) 0 (+ (countB2 (- i 1)) (ite (inB2 (- i 1)) 1 0))))
+(define-fun claim ((t Int)) Bool
+  (= (countB2 t) (- (countB t) (ite (and (<= 0 c) (< c t)) 1 0))))
+(declare-const k Int)
+(assert (>= k 0))
+";
+    let c_in_b = "(assert (inB c))\n";
+    // INJ, along A's keys numbered from 0. `sizeB` is how many B counts
+    // and `sizeB2` how many it counts without the key `k` is sent to.
+    // What is assumed for the first `k` keys is the claim itself for B
+    // without that key.
+    let inj = "\
+(declare-fun inA (Int) Bool)
+(declare-fun inB (Int) Bool)
+(declare-fun to (Int) Int)
+(define-fun-rec countA ((i Int)) Int
+  (ite (<= i 0) 0 (+ (countA (- i 1)) (ite (inA (- i 1)) 1 0))))
+(declare-const k Int)
+(declare-const sizeB Int)
+(declare-const sizeB2 Int)
+(assert (>= k 0))
+(define-fun inB2 ((x Int)) Bool (and (inB x) (not (= x (to k)))))
+; the claim for the first k keys: for B itself, and for B without (to k)
+(assert (=> (forall ((j Int)) (=> (and (<= 0 j) (< j k) (inA j)) (inB (to j))))
+            (<= (countA k) sizeB)))
+(assert (=> (forall ((j Int)) (=> (and (<= 0 j) (< j k) (inA j)) (inB2 (to j))))
+            (<= (countA k) sizeB2)))
+; REMOVE: without a key it counts, B counts one fewer
+(assert (=> (inB (to k)) (= sizeB2 (- sizeB 1))))
+";
+    let into = "\
+(assert (forall ((j Int)) (=> (and (<= 0 j) (< j (+ k 1)) (inA j)) (inB (to j)))))
+";
+    let apart = "\
+(assert (forall ((i Int) (j Int))
+  (=> (and (<= 0 i) (< i j) (< j (+ k 1)) (inA i) (inA j)) (not (= (to i) (to j))))))
+";
+    let breaks = "\
+(assert (not (<= (countA (+ k 1)) sizeB)))
+(check-sat)
+";
+    vec![
+        Step {
+            name: "remove: no keys",
+            script: format!("{remove}{c_in_b}(assert (not (claim 0)))\n(check-sat)\n"),
+            control: false,
+        },
+        Step {
+            name: "remove: one more key",
+            script: format!(
+                "{remove}{c_in_b}(assert (claim k))\n(assert (not (claim (+ k 1))))\n(check-sat)\n"
+            ),
+            control: false,
+        },
+        Step {
+            name: "remove: the count does change",
+            script: format!(
+                "{remove}{c_in_b}(assert (< c k))\n(assert (>= c 0))\n(assert (claim k))\n(assert (= (countB2 k) (countB k)))\n(check-sat)\n"
+            ),
+            control: false,
+        },
+        Step {
+            name: "inj: no keys",
+            script: "\
+(declare-fun inA (Int) Bool)
+(define-fun-rec countA ((i Int)) Int
+  (ite (<= i 0) 0 (+ (countA (- i 1)) (ite (inA (- i 1)) 1 0))))
+(declare-const sizeB Int)
+(assert (>= sizeB 0))
+(assert (not (<= (countA 0) sizeB)))
+(check-sat)
+"
+            .to_string(),
+            control: false,
+        },
+        Step {
+            name: "inj: one more key",
+            script: format!("{inj}{into}{apart}{breaks}"),
+            control: false,
+        },
+        Step {
+            name: "inj: one more key, when two may be sent to the same key",
+            script: format!("{inj}{into}{breaks}"),
+            control: true,
+        },
+        Step {
+            name: "inj: one more key, when one may be sent outside B",
+            script: format!("{inj}{apart}{breaks}"),
+            control: true,
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,7 +270,7 @@ mod tests {
             eprintln!("z3 not installed; skipping");
             return;
         }
-        for step in subset().into_iter().chain(first()) {
+        for step in subset().into_iter().chain(first()).chain(inj()) {
             let answer = solver.check(&step.script).unwrap();
             if step.control {
                 assert_eq!(answer, Answer::Sat, "{}", step.name);

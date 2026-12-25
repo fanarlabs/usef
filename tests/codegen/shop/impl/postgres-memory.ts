@@ -27,7 +27,7 @@ export class MemoryPostgres implements Postgres.Api {
   private matching(table: Postgres.Name, filter: Postgres.Filter | null): ReadonlySet<Postgres.Ref> {
     return new Set(
       this.rows
-        .filter(([r, row]) => r.table === table && (filter === null || $.equal(row.get(filter.col) ?? null, filter.value)))
+        .filter(([r, row]) => r.table === table && (filter === null || row.some((f) => f.column === filter.col && $.equal(f.cell, filter.value))))
         .map(([r]) => r),
     );
   }
@@ -38,6 +38,16 @@ export class MemoryPostgres implements Postgres.Api {
       this.between = null;
       await f();
     }
+  }
+
+  async table(name: Postgres.Name): Promise<Postgres.Rows> {
+    await this.step();
+    return new Set(this.rows.filter(([r]) => r.table === name).map(([, row]) => row)) as ReadonlySet<Postgres.Row> as Postgres.Rows;
+  }
+
+  async row(name: Postgres.Name): Promise<Postgres.Row | null> {
+    await this.step();
+    return this.rows.find(([r]) => r.table === name)?.[1] ?? null;
   }
 
   async get(r: Postgres.Ref): Promise<Postgres.Row | null> {

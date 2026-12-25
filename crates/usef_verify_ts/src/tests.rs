@@ -21,8 +21,8 @@ fn reads_the_todo_implementation() {
     let add = &i.methods[1];
     assert_eq!(add.params, ["ctx", "title"]);
     assert!(matches!(add.body[1].kind, StmtKind::If { .. }));
-    let StmtKind::Loop(body) = &add.body[4].kind else {
-        panic!("{:?}", add.body[4]);
+    let StmtKind::Loop(body) = &add.body[3].kind else {
+        panic!("{:?}", add.body[3]);
     };
     let StmtKind::Let {
         name, ty: Some(ty), ..

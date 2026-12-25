@@ -89,6 +89,7 @@ fn exposing_an_action_with_needs_is_an_error() {
     for name in [
         "session.usef",
         "clock.usef",
+        "ids.usef",
         "todos.usef",
         "postgres.usef",
         "worker.usef",
@@ -108,7 +109,7 @@ fn exposing_an_action_with_needs_is_an_error() {
         .collect();
     let msgs = messages(
         &refs,
-        Some("trust = [\"Clock\", \"Session\", \"Postgres\"]"),
+        Some("trust = [\"Clock\", \"Session\", \"Postgres\", \"Ids\"]"),
     );
     assert_eq!(
         msgs,
@@ -583,46 +584,121 @@ pub fn inside(): Box = Box(List.of())
     assert!(!codes(src).contains(&"C0607".to_string()));
 }
 
-/// A store block takes any external module with the right shape, and
-/// names what is missing from one without it.
+const KV: &str = "// kv.usef: a key-value store (Redis, DynamoDB, a browser's localStorage)
+external module Kv
+
+pub type Key = String { it.length >= 1 && it.length <= 512 }
+
+trust \"a value as the key-value store holds it: bytes; only the adapter looks inside\"
+pub type Bytes
+
+pub type Entry = { key: Key, value: Bytes }
+
+trust \"only this app writes these keys, and only through this module\"
+state data : Map<Key, Bytes>
+
+// Places a store can name
+// One key.
+pub fn at(k: Key): Bytes? = data[k]
+
+// Every key that starts with a prefix.
+pub fn under(prefix: Key): Set<Entry> =
+  data.filter { (k, v) -> k.startsWith(prefix) }.map { (k, v) -> Entry(k, v) }.toSet
+
+// Saving and loading one value
+trust \"the JSON wire form of a value, as UTF-8 bytes\"
+pub fn json<T>(v: T): Bytes
+
+trust \"parses the JSON wire form back\"
+pub fn fromJson<T>(b: Bytes, like: T): T?
+
+trust \"the JSON wire form keeps every value: what goes in comes out\"
+lemma jsonKeeps<T>(v: T) = fromJson(json(v), v) == v
+
+// A key made of a prefix and an id, such as session:abc123
+trust \"the prefix, then the id as written\"
+pub fn keyFor(prefix: Key, id: Id): Key
+
+trust \"two different ids never give the same key\"
+lemma keyForKeeps(p: Key, a: Id, b: Id) = (keyFor(p, a) == keyFor(p, b)) == (a == b)
+
+trust \"a key made from a prefix starts with it\"
+lemma keyForUnder(p: Key, a: Id) = keyFor(p, a).startsWith(p)
+";
+
+/// A store line works with any module: the place is a function that
+/// reads that module's state, and the value reads one state of this one.
 #[test]
-fn storage_modules_work_by_shape() {
-    let files = "external module Files
+fn a_store_line_takes_any_module() {
+    let config = Some("trust = [\"Kv\"]");
+    let user = "module Sessions
 
-pub type Column<T> = { path: String }
-pub fn file<T>(path: String): Column<T> = Column(path)
+use Kv
 
-trust \"bytes on disk\"
-pub type Blob
+pub type Session { user: Id, expires: Time }
+pub type Banner = String { it.length <= 200 }
 
-trust \"how a value is saved\"
-pub fn write<T>(c: Column<T>, v: T): Blob
+state sessions : Map<Id, Session>
 
-trust \"how a value is loaded\"
-READ
+store Kv.under(\"session:\") =
+  sessions.map { (id, session) ->
+    Kv.Entry(Kv.keyFor(\"session:\", id), Kv.json(session))
+  }.toSet
+
+state banner : Banner?
+
+store Kv.at(\"banner\") =
+  if (banner == null) null else Kv.json(banner)
 ";
-    let user = "module Notes
-
-use Files
-
-state note : String
-
-store note in Files.file(\"note\") {
-  value = file(\"note.txt\")
-}
-";
-    let config = Some("trust = [\"Files\", \"Notes\"]");
-    let good = files.replace("READ", "pub fn read<T>(c: Column<T>, b: Blob): T?");
-    let m = messages(&[("files.usef", &good), ("notes.usef", user)], config);
-    assert!(m.iter().all(|x| !x.contains("C0502")), "{m:?}");
-    // `read` not public: the error names the declaration the shape needs
-    let bad = files.replace("READ", "fn read<T>(c: Column<T>, b: Blob): T?");
-    let m = messages(&[("files.usef", &bad), ("notes.usef", user)], config);
+    let m = messages(&[("kv.usef", KV), ("sessions.usef", user)], config);
+    assert!(m.is_empty(), "{m:?}");
+    let with = |line: &str| -> Vec<String> {
+        let src = format!("{user}\n{line}\n");
+        messages(&[("kv.usef", KV), ("sessions.usef", &src)], config)
+    };
+    // a function that reads no state of its module is not a place
+    let m = with("state a : Set<Id>\nstore Kv.json(\"x\") = a");
     assert!(
-        m.iter().any(|x| x.contains("C0502")
-            && x.contains("Files can't be used in a store block: it has no `pub fn read<T>(c: Column<T>, cell: Cell): T?`")),
+        m.iter()
+            .any(|x| x.starts_with("C0502 `json` is not a place")),
         "{m:?}"
     );
+    // the value fits what the place holds
+    let m = with("state a : Set<Id>\nstore Kv.at(\"a\") = a");
+    assert!(
+        m.iter()
+            .any(|x| x.starts_with("C0205 what this place holds must be `Kv.Bytes?`")),
+        "{m:?}"
+    );
+    // it reads exactly one state
+    let m = with("store Kv.at(\"a\") = Kv.json(1)");
+    assert!(
+        m.iter()
+            .any(|x| x == "C0501 this store line stores no state"),
+        "{m:?}"
+    );
+    let m =
+        with("state a : Set<Id>\nstore Kv.at(\"a\") = if (banner == null) null else Kv.json(a)");
+    assert!(
+        m.iter()
+            .any(|x| x.starts_with("C0501 this store line reads 2 states")),
+        "{m:?}"
+    );
+    // one place, one store
+    let m =
+        with("state a : Set<Id>?\nstore Kv.at(\"banner\") = if (a == null) null else Kv.json(a)");
+    assert!(m.iter().any(|x| x.starts_with("C0506")), "{m:?}");
+    // a state that always has a value gets its first one from a migration
+    let m = with("state n : Int\nstore Kv.at(\"n\") = Kv.json(n)");
+    assert!(
+        m.iter()
+            .any(|x| x == "C0509 `n` always has a value, but nothing gives it its first one"),
+        "{m:?}"
+    );
+    let m = with(
+        "state n : Int\nstore Kv.at(\"n\") = Kv.json(n)\nmigration start {\n  changes { n }\n  then { after.n == 0 }\n}",
+    );
+    assert!(m.is_empty(), "{m:?}");
 }
 
 #[test]
@@ -652,4 +728,30 @@ fn pairs(xs: Set<Int>): Set<Int> = xs.flatMap { x -> Set.of(x, x + 1) }",
         "module M\nfn f(xs: List<Int>): List<Int> = xs.flatMap { x -> x + 1 }",
         "C0205",
     );
+}
+
+/// Every example project checks clean.
+#[test]
+fn every_example_project_checks() {
+    for name in [
+        "todo", "shop", "library", "booking", "tickets", "tips", "tags", "facts",
+    ] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/projects")
+            .join(name);
+        let (project, diags) = Project::load(&root);
+        assert!(
+            diags.is_empty(),
+            "{name}: {:?}",
+            diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        let c = check(&project);
+        let errors: Vec<String> = c
+            .diagnostics
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| format!("{} {}", d.code.0, d.message))
+            .collect();
+        assert!(errors.is_empty(), "{name}: {errors:#?}");
+    }
 }

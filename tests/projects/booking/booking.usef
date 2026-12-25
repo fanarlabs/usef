@@ -19,13 +19,15 @@ pub error AlreadyBooked { id: Id }
 
 state bookings : Map<Id, Booking>
 
-store bookings in Postgres.table("bookings") {
-  key  = id("id")
-  id   = key
-  by   = id("by_id")
-  seat = id("seat")
-  hold = id("hold")
-}
+store Postgres.table("bookings") =
+  bookings.map { (id, booking) ->
+    List.of(
+      Postgres.key(id, Postgres.id("id")),
+      Postgres.put(booking.by, Postgres.id("by_id")),
+      Postgres.put(booking.seat, Postgres.id("seat")),
+      Postgres.put(booking.hold, Postgres.id("hold"))
+    )
+  }.toSet
 
 rule keyIsId = bookings.all { (k, b) -> k == b.id }
 

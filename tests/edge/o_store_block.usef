@@ -1,7 +1,10 @@
 state notes : Map<NoteId, Note>
 
-store notes in Postgres.table("notes") {
-  key   = id("id")
-  owner = id("owner_id")
-  body  = text("body")
-}
+store Postgres.table("notes") =
+  notes.map { (id, note) ->
+    List.of(
+      Postgres.key(id, Postgres.id("id")),
+      Postgres.put(note.owner, Postgres.id("owner_id")),
+      Postgres.put(note.body, Postgres.text("body"))
+    )
+  }.toSet

@@ -36,6 +36,9 @@ pub(crate) struct LemmaFact {
     /// `(name sort)` pairs.
     pub binders: Vec<Sx>,
     pub fact: Sx,
+    /// The lemma, when it is a plain one: a hint that only holds if the
+    /// lemma itself is proven.
+    pub hint: Option<DefId>,
 }
 
 impl LemmaFact {
@@ -52,16 +55,241 @@ impl LemmaFact {
             .collect()
     }
 
-    fn quantified(&self) -> Sx {
+    /// The lemma as a quantifier. `apps` are its opaque applications: one
+    /// that names every bound variable, and whose function the lemma uses
+    /// only there, tells the solver where the lemma applies (wherever that
+    /// one term stands, such as a written value, before anything reads it
+    /// back). Without such a term the solver chooses for itself.
+    fn quantified(&self, apps: &[Sx]) -> Sx {
         if self.binders.is_empty() {
-            self.fact.clone()
+            return self.fact.clone();
+        }
+        let vars = self.vars();
+        let covers = |t: &Sx| {
+            vars.iter()
+                .all(|v| super::unbounded::mentions(t, &a(v.clone())))
+        };
+        let alone = |t: &Sx| apps.iter().filter(|u| head(u) == head(t)).count() == 1;
+        // a named text pattern is never where a lemma applies: the lemma
+        // may say the same pattern of a text it builds, and would then
+        // apply to that one too, without end
+        let named = is_pattern;
+        let fit: Vec<&Sx> = apps
+            .iter()
+            .filter(|t| !named(t) && covers(t) && alone(t))
+            .collect();
+        // the smallest ones: no other fitting term inside
+        let patterns: Vec<Sx> = fit
+            .iter()
+            .filter(|t| !fit.iter().any(|u| u != *t && holds(t, u)))
+            .map(|t| (*t).clone())
+            .collect();
+        // a variable the term names only as a present optional (`some v`)
+        // is bound as the optional itself, so that the term is found
+        // wherever any optional stands there
+        let mut binders = self.binders.clone();
+        let mut fact = self.fact.clone();
+        let mut patterns = patterns;
+        for b in &mut binders {
+            let Sx::L(p) = b else { continue };
+            let [Sx::A(v), Sx::A(sort)] = p.as_slice() else {
+                continue;
+            };
+            let raw = sort.trim_matches('|');
+            let some = app(unsym(&sym(&format!("some {raw}"))), vec![a(v.clone())]);
+            if !patterns.iter().any(|t| holds(t, &some)) {
+                continue;
+            }
+            let w = format!("{v}?");
+            let w = unsym(&sym(&w));
+            let whole = a(w.clone());
+            let inner = app(unsym(&sym(&format!("val {raw}"))), vec![whole.clone()]);
+            let lift = |x: &Sx| {
+                let x = replace(x, &some, &whole);
+                replace(&x, &a(v.clone()), &inner)
+            };
+            fact = implies(
+                Sx::L(vec![
+                    Sx::L(vec![a("_"), a("is"), sym(&format!("some {raw}"))]),
+                    whole.clone(),
+                ]),
+                lift(&fact),
+            );
+            patterns = patterns.iter().map(lift).collect();
+            *b = Sx::L(vec![whole.clone(), sym(&format!("Opt {raw}"))]);
+        }
+        let mut body = vec![fact];
+        if patterns.is_empty() {
+            // the solver chooses for itself, but not those
+            let mut seen = Vec::new();
+            for t in apps.iter().filter(|t| named(t)) {
+                if !seen.contains(t) {
+                    seen.push(t.clone());
+                    body.push(a(":no-pattern"));
+                    body.push(t.clone());
+                }
+            }
+        }
+        for t in patterns {
+            body.push(a(":pattern"));
+            body.push(Sx::L(vec![t]));
+        }
+        let body = if body.len() == 1 {
+            body.remove(0)
         } else {
-            app(
-                "forall",
-                vec![Sx::L(self.binders.clone()), self.fact.clone()],
-            )
+            app("!", body)
+        };
+        app("forall", vec![Sx::L(binders), body])
+    }
+}
+
+/// Whether a term is a named text pattern said of some text.
+fn is_pattern(t: &Sx) -> bool {
+    matches!(head(t), Some(h) if h.starts_with("|matches!"))
+}
+
+fn unsym(x: &Sx) -> String {
+    match x {
+        Sx::A(s) => s.clone(),
+        Sx::L(_) => String::new(),
+    }
+}
+
+/// `x` with every `from` replaced by `to`.
+fn replace(x: &Sx, from: &Sx, to: &Sx) -> Sx {
+    if x == from {
+        return to.clone();
+    }
+    match x {
+        Sx::L(xs) => Sx::L(xs.iter().map(|y| replace(y, from, to)).collect()),
+        Sx::A(_) => x.clone(),
+    }
+}
+
+/// Whether the expression reads a state, itself or through the functions
+/// it calls.
+pub(crate) fn reads_state(p: &Program, e: &Expr, seen: &mut BTreeSet<DefId>) -> bool {
+    let mut found = false;
+    let mut calls: Vec<DefId> = Vec::new();
+    e.visit(&mut |x: &Expr| match &x.kind {
+        ExprKind::State { .. } => found = true,
+        ExprKind::Call { def, .. } => calls.push(*def),
+        _ => {}
+    });
+    if found {
+        return true;
+    }
+    for def in calls {
+        if seen.insert(def)
+            && let DefKind::Fn(f) = &p.def(def).kind
+            && let Some(b) = &f.body
+            && reads_state(p, b, seen)
+        {
+            return true;
         }
     }
+    false
+}
+
+/// The declared functions `x` names.
+pub(crate) fn names(x: &Sx, declared: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+    match x {
+        Sx::A(s) => {
+            if declared.contains(s) {
+                out.insert(s.clone());
+            }
+        }
+        Sx::L(xs) => {
+            for y in xs {
+                names(y, declared, out);
+            }
+        }
+    }
+}
+
+/// Whether `part` stands somewhere inside `x`.
+fn holds(x: &Sx, part: &Sx) -> bool {
+    x == part
+        || match x {
+            Sx::L(xs) => xs.iter().any(|y| holds(y, part)),
+            Sx::A(_) => false,
+        }
+}
+
+/// `fact` with every `(selector (constructor a b ..))` read off, for the
+/// selectors in `sels` (selector name to its constructor and position).
+pub(crate) fn read_fields(x: &Sx, sels: &HashMap<String, (String, usize)>) -> Sx {
+    let Sx::L(xs) = x else { return x.clone() };
+    let ys: Vec<Sx> = xs.iter().map(|y| read_fields(y, sels)).collect();
+    if let [Sx::A(f), Sx::L(inner)] = ys.as_slice()
+        && let Some((ctor, i)) = sels.get(f)
+        && let Some(Sx::A(c)) = inner.first()
+        && c == ctor
+        && let Some(v) = inner.get(i + 1)
+    {
+        return v.clone();
+    }
+    Sx::L(ys)
+}
+
+/// Bound Bool variables the fact's own conditions pin (`b`, `(not b)`),
+/// replaced by their value, and bound variables the fact doesn't mention,
+/// dropped.
+pub(crate) fn pin_binders(binders: Vec<Sx>, fact: Sx) -> (Vec<Sx>, Sx) {
+    fn conditions(x: &Sx, out: &mut Vec<Sx>) {
+        let Sx::L(xs) = x else { return };
+        if let [Sx::A(op), p, q] = xs.as_slice()
+            && op == "=>"
+        {
+            conjuncts(p, out);
+            conditions(q, out);
+        }
+    }
+    fn conjuncts(x: &Sx, out: &mut Vec<Sx>) {
+        if let Sx::L(xs) = x
+            && let Some(Sx::A(op)) = xs.first()
+            && op == "and"
+        {
+            for y in &xs[1..] {
+                conjuncts(y, out);
+            }
+        } else {
+            out.push(x.clone());
+        }
+    }
+    let mut conds = Vec::new();
+    conditions(&fact, &mut conds);
+    let mut map: HashMap<String, Sx> = HashMap::new();
+    for b in &binders {
+        let Sx::L(p) = b else { continue };
+        let [Sx::A(n), Sx::A(sort)] = p.as_slice() else {
+            continue;
+        };
+        if sort != "Bool" {
+            continue;
+        }
+        if conds.contains(&a(n.clone())) {
+            map.insert(n.clone(), tru());
+        } else if conds.contains(&app("not", vec![a(n.clone())])) {
+            map.insert(n.clone(), fls());
+        }
+    }
+    let fact = if map.is_empty() {
+        fact
+    } else {
+        subst(&fact, &map)
+    };
+    let binders = binders
+        .into_iter()
+        .filter(|b| match b {
+            Sx::L(p) => match p.first() {
+                Some(v @ Sx::A(_)) => super::unbounded::mentions(&fact, v),
+                _ => true,
+            },
+            _ => true,
+        })
+        .collect();
+    (binders, fact)
 }
 
 /// Each opaque application in `x`, with whether its arguments mention a
@@ -228,6 +456,11 @@ pub(crate) struct LooseLemma {
     pub funs: BTreeSet<String>,
 }
 
+/// The lemma facts to assert (each with the lemma it came from, when it
+/// has one), the loose lemmas the query would have needed, and the
+/// lemmas used.
+pub(crate) type Stated = (Vec<(Label, Sx, Option<DefId>)>, Vec<String>, Vec<DefId>);
+
 /// What to assert for the lemmas, given the rest of the query, and which
 /// loose lemmas the query would have needed.
 pub(crate) fn state(
@@ -235,7 +468,7 @@ pub(crate) fn state(
     loose: &[LooseLemma],
     query: &[&Sx],
     declared: &BTreeSet<String>,
-) -> (Vec<(Label, Sx)>, Vec<String>) {
+) -> Stated {
     // the opaque functions each lemma speaks of, and its applications
     let mut opaque = BTreeSet::new();
     let mut apps = Vec::new();
@@ -244,11 +477,18 @@ pub(crate) fn state(
         applications(&l.fact, declared, &mut l.vars(), &mut found);
         let mut seen: Vec<Sx> = Vec::new();
         for (t, _) in found {
+            // the name of a type's facts is a condition on the lemma's
+            // inputs, not something the lemma speaks of
+            if head(&t).is_some_and(|h| h.starts_with("|fits!")) {
+                continue;
+            }
             if !seen.contains(&t) {
                 seen.push(t);
             }
         }
-        for t in &seen {
+        // nor is a named text pattern: it is a condition too, and one
+        // that many unrelated lemmas share
+        for t in seen.iter().filter(|t| !is_pattern(t)) {
             opaque.insert(head(t).unwrap_or_default().to_string());
         }
         apps.push(seen);
@@ -256,6 +496,7 @@ pub(crate) fn state(
     let fns = |i: usize| -> BTreeSet<String> {
         apps[i]
             .iter()
+            .filter(|t| !is_pattern(t))
             .filter_map(|t| head(t).map(str::to_string))
             .collect()
     };
@@ -338,12 +579,12 @@ pub(crate) fn state(
             continue;
         }
         let Some(t) = local(i) else {
-            out.push((l.label.clone(), l.quantified()));
+            out.push((l.label.clone(), l.quantified(&apps[i]), l.hint));
             continue;
         };
         let f = head(t).unwrap_or_default().to_string();
         if !instantiable.contains(&f) {
-            out.push((l.label.clone(), l.quantified()));
+            out.push((l.label.clone(), l.quantified(&apps[i]), l.hint));
             continue;
         }
         let Sx::L(params) = t else { continue };
@@ -359,9 +600,102 @@ pub(crate) fn state(
                 .collect();
             let fact = subst(&l.fact, &map);
             if fact != tru() {
-                out.push((l.label.clone(), fact));
+                out.push((l.label.clone(), fact, l.hint));
             }
         }
     }
-    (out, missing)
+    let mut hints: Vec<DefId> = Vec::new();
+    for (i, l) in lemmas.iter().enumerate() {
+        if keep[i]
+            && let Some(d) = l.hint
+            && !hints.contains(&d)
+        {
+            hints.push(d);
+        }
+    }
+    (out, missing, hints)
+}
+
+/// Where each hole (a placeholder variable) stands as a whole argument of
+/// a function: the function and the argument's position.
+pub(crate) fn argument_places(
+    x: &Sx,
+    holes: &[(Sx, usef_hir::Ty)],
+    out: &mut [Vec<(String, usize)>],
+) {
+    let Sx::L(xs) = x else { return };
+    if let Some(Sx::A(f)) = xs.first() {
+        for (i, arg) in xs[1..].iter().enumerate() {
+            if let Some(k) = holes.iter().position(|(h, _)| h == arg)
+                && !out[k].contains(&(f.clone(), i))
+            {
+                out[k].push((f.clone(), i));
+            }
+        }
+    }
+    for y in xs {
+        argument_places(y, holes, out);
+    }
+}
+
+/// The arguments at those places in `x` that mention no variable bound
+/// around them.
+pub(crate) fn ground_arguments(
+    x: &Sx,
+    places: &[(String, usize)],
+    bound: &mut Vec<String>,
+    out: &mut Vec<Sx>,
+) {
+    let Sx::L(xs) = x else { return };
+    match xs.first() {
+        Some(Sx::A(q)) if matches!(q.as_str(), "forall" | "exists" | "lambda" | "let") => {
+            let names: Vec<String> = match xs.get(1) {
+                Some(Sx::L(bs)) => bs
+                    .iter()
+                    .filter_map(|b| match b {
+                        Sx::L(p) => match p.first() {
+                            Some(Sx::A(n)) => Some(n.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if q == "let"
+                && let Some(Sx::L(bs)) = xs.get(1)
+            {
+                for b in bs {
+                    ground_arguments(b, places, bound, out);
+                }
+            }
+            let n = bound.len();
+            bound.extend(names);
+            for y in &xs[2..] {
+                ground_arguments(y, places, bound, out);
+            }
+            bound.truncate(n);
+        }
+        Some(Sx::A(f)) => {
+            for (g, i) in places {
+                if g == f
+                    && let Some(arg) = xs.get(i + 1)
+                    && !bound
+                        .iter()
+                        .any(|b| super::unbounded::mentions(arg, &a(b.clone())))
+                    && !out.contains(arg)
+                {
+                    out.push(arg.clone());
+                }
+            }
+            for y in &xs[1..] {
+                ground_arguments(y, places, bound, out);
+            }
+        }
+        _ => {
+            for y in xs {
+                ground_arguments(y, places, bound, out);
+            }
+        }
+    }
 }

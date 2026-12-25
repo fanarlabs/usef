@@ -22,8 +22,9 @@ const refused = (_tag: string, more = {}) => ({ ok: false, error: { _tag: `Ticke
 
 /** Who holds each seat. */
 function holders(db: MemoryPostgres): Record<string, string> {
-  const s = Tickets.ticketsStore(db);
-  return Object.fromEntries(db.rows.map(([, row]) => [s.value(row).seat, s.value(row).holder]));
+  const cell = (row: Postgres.Row, column: string) =>
+    (row.find((f) => f.column === column)!.cell as unknown as { v: string }).v;
+  return Object.fromEntries(db.rows.map(([, row]) => [cell(row, "seat"), cell(row, "holder_id")]));
 }
 
 test("buy saves a ticket for the signed-in user, once per seat, and at most 2 each", async () => {
@@ -91,6 +92,8 @@ async function race(db: MemoryPostgres, order: string, buys: Record<"a" | "b", [
       return f(...args);
     };
     const store: Postgres.Api = {
+      table: call((t: Postgres.Name) => db.table(t)),
+      row: call((t: Postgres.Name) => db.row(t)),
       get: call((r: Postgres.Ref) => db.get(r)),
       search: call((t: Postgres.Name, f: Postgres.Filter | null) => db.search(t, f)),
       transaction: call((r, s, w) => db.transaction(r, s, w)),

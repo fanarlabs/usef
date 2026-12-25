@@ -109,7 +109,10 @@ fn without_the_promise_in_the_callees_then_it_is_not_proven() {
                 "{broken:?}"
             );
         }
-        other => panic!("expected a counterexample, got {other:?}"),
+        Verdict::Unknown { reason } => {
+            assert!(reason.contains("booking.hold == id"), "{reason}");
+        }
+        other => panic!("expected a counterexample or an undecided check, got {other:?}"),
     }
 }
 

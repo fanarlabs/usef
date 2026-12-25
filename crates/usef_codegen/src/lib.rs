@@ -11,7 +11,6 @@
 mod facts;
 pub mod ir;
 mod lower;
-mod store;
 
 pub use lower::CANT_GENERATE;
 use usef_diagnostics::Diagnostic;

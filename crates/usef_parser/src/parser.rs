@@ -730,49 +730,22 @@ impl<'s> Parser<'s> {
 
     fn store_decl(&mut self) -> PResult<StoreDecl> {
         self.bump(); // `store`
-        let state = self.expect_name()?;
-        self.expect(T::KwIn, "`in`")?;
         if self.at(T::Name) {
             let span = self.here();
             return Err(self.special(
                 codes::UNQUALIFIED_PLACE,
-                "the storage place must name its provider module",
+                "a store line starts with the place, and the place names its provider module",
                 span,
-                "add the module name here",
-                "write it as `Provider.place(...)`, for example `Postgres.table(\"notes\")`",
+                "a place such as `Postgres.table(\"notes\")` goes here",
+                "write `store Provider.place(...) = expression`, for example `store Postgres.table(\"notes\") = notes.map { ... }.toSet`",
             ));
         }
         let place = self.qualified_name()?;
         let args = self.args()?;
-        self.eat(T::Newline);
-        self.expect(T::LBrace, "`{`")?;
-        let mut items = Vec::new();
-        if self.eat(T::RBrace).is_none() {
-            loop {
-                match self.store_item() {
-                    Ok(i) => items.push(i),
-                    Err(Fail) => self.recover_in_block(),
-                }
-                if self.eat(T::Newline).is_none() {
-                    break;
-                }
-            }
-            self.expect(T::RBrace, "a line break or `}`")?;
-        }
-        Ok(StoreDecl {
-            state,
-            place,
-            args,
-            items,
-        })
-    }
-
-    fn store_item(&mut self) -> PResult<StoreItem> {
-        let name = self.expect_name()?;
         self.expect(T::Eq, "`=`")?;
-        let expr = self.expr()?;
-        let span = self.span_from(name.span);
-        Ok(StoreItem { name, expr, span })
+        self.eat(T::Newline);
+        let value = self.expr()?;
+        Ok(StoreDecl { place, args, value })
     }
 
     fn body(&mut self) -> PResult<Body> {

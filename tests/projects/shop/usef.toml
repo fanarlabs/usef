@@ -1,1 +1,1 @@
-trust = ["Session", "Postgres", "Std/Text", "Std/Money"]
+trust = ["Session", "Postgres", "Ids", "Std/Text", "Std/Money"]

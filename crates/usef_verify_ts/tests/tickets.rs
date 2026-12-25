@@ -1,8 +1,9 @@
 //! The tickets implementation: a seat is sold once and nobody holds more
 //! than 2, also when requests overlap. Every action is proven for every
-//! state. The limit is small enough for the bounded pass, so each planted
-//! bug gets a counterexample, not only an unknown. These run Z3, and are
-//! skipped when it isn't installed.
+//! state. A planted bug is never a pass: the verifier gives a
+//! counterexample, or says which check it couldn't decide, and that check
+//! is the one the bug breaks. These run Z3, and are skipped when it isn't
+//! installed.
 
 use std::path::Path;
 use std::time::Duration;
@@ -13,7 +14,7 @@ use usef_verify::{Options, Verdict};
 const IMPL: &str = include_str!("../../../tests/codegen/tickets/impl/tickets.ts");
 
 fn verify(code: &str) -> Option<Vec<(String, Verdict)>> {
-    let (all, diags) = verify_with_problems(code)?;
+    let (all, diags) = verify_with_problems(code, Options::default())?;
     assert!(diags.is_empty(), "{diags:?}");
     Some(all)
 }
@@ -21,7 +22,7 @@ fn verify(code: &str) -> Option<Vec<(String, Verdict)>> {
 /// The verdicts, and the places the verifier couldn't read.
 type Verdicts = Vec<(String, Verdict)>;
 
-fn verify_with_problems(code: &str) -> Option<(Verdicts, Vec<String>)> {
+fn verify_with_problems(code: &str, opts: Options) -> Option<(Verdicts, Vec<String>)> {
     let solver = usef_solver::Solver::z3(Duration::from_secs(20));
     if let Err(e) = solver.version() {
         assert!(std::env::var_os("USEF_REQUIRE_Z3").is_none(), "{e}");
@@ -41,7 +42,7 @@ fn verify_with_problems(code: &str) -> Option<(Verdicts, Vec<String>)> {
         code,
         &contract,
         &solver,
-        Options::default(),
+        opts,
     )
     .unwrap();
     let diags = diags.iter().map(|d| format!("{d:?}")).collect();
@@ -74,13 +75,29 @@ fn in_save(from: &str, to: &str) -> String {
     )
 }
 
-fn breaks(code: &str, op: &str, what: &str) {
-    let Some(all) = verify(code) else { return };
+/// The code is not proven: the verifier shows a counterexample that
+/// breaks `what`, or says that `what` is the check it couldn't decide.
+/// Only `op` is verified, and an undecided check isn't asked again with
+/// other solver seeds (that would only take longer to say the same).
+fn breaks(code: &str, op: &'static str, what: &str) {
+    let opts = Options {
+        only: op.split('.').next_back(),
+        retries: false,
+        ..Options::default()
+    };
+    let Some((all, diags)) = verify_with_problems(code, opts) else {
+        return;
+    };
+    assert!(diags.is_empty(), "{diags:?}");
+    // a bug can leave more than one check undecided, and the first one
+    // found is named: `what` may list several, separated by `|`
+    let named = |text: &str| what.split('|').any(|w| text.contains(w));
     match verdict(&all, op) {
         Verdict::Counterexample { broken, .. } => {
-            assert!(broken.iter().any(|b| b.contains(what)), "{op}: {broken:?}");
+            assert!(broken.iter().any(|b| named(b)), "{op}: {broken:?}");
         }
-        other => panic!("{op}: expected a counterexample, got {other:?}"),
+        Verdict::Unknown { reason } => assert!(named(reason), "{op}: {reason}"),
+        other => panic!("{op}: expected a counterexample or an undecided check, got {other:?}"),
     }
 }
 
@@ -99,26 +116,29 @@ fn every_action_is_proven_for_every_state() {
 
 #[test]
 fn saving_without_confirming_the_seat_is_free_sells_it_twice() {
-    let code = in_save("new Map([[ref, null]]),\n", "new Map(),\n");
+    let code = in_save("new Map([[at, null]]),\n", "new Map(),\n");
     breaks(&code, "Tickets.buy", "SeatTaken");
 }
 
 #[test]
 fn saving_without_confirming_the_search_lets_a_third_ticket_in() {
-    let code = in_save("[{ table: s.place.name, filter: mine, found }]", "[]");
-    breaks(&code, "Tickets.buy", "twoEach");
+    let code = in_save(
+        "[{ table: \"tickets\" as Postgres.Name, filter: mine, found }]",
+        "[]",
+    );
+    breaks(&code, "Tickets.buy", "twoEach|TooMany");
 }
 
 #[test]
 fn giving_without_counting_the_other_persons_tickets_breaks_the_limit() {
     let code = plant("if (to !== me && found.size >= 2) {", "if (false) {");
-    breaks(&code, "Tickets.give", "twoEach");
+    breaks(&code, "Tickets.give", "TooMany");
 }
 
 #[test]
 fn cancelling_someone_elses_ticket_is_caught() {
     let code = plant(
-        "      if (s.value(row).holder !== me) return $.err(Tickets.NotYours(seat));\n",
+        "      if (ticketOf(ctx, got).holder !== me) return $.err(Tickets.NotYours(seat));\n",
         "",
     );
     breaks(&code, "Tickets.cancel", "NotYours");

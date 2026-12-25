@@ -222,48 +222,19 @@ pub struct Function {
     pub body: Option<Expr>,
     /// The reason on its `trust` line, if it has one.
     pub trust: Option<String>,
+    /// For a function with a body: the modules whose providers it
+    /// reaches (through the functions without a body it calls, however
+    /// deep). Such a function takes them as its first argument.
+    pub needs: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 pub struct StateDecl {
     pub name: String,
     pub ty: Type,
-    /// Where it lives: its store block.
-    pub store: Option<StoreDecl>,
-}
-
-/// A store block: which storage module keeps a state, and how each part
-/// of it becomes the module's cells. The generated code converts values;
-/// it never reads or saves (the implementation calls the storage module).
-#[derive(Clone, Debug)]
-pub struct StoreDecl {
-    /// The storage module's path: `Postgres`.
-    pub provider: String,
-    /// The place, such as `Postgres.table("todos")`.
-    pub place: Expr,
-    pub shape: StoreShape,
-    /// Each line but a field equal to the key: `key`, `value` or a
-    /// record field, its type, and its column.
-    pub columns: Vec<(String, Type, Expr)>,
-    /// Record fields written `= key`.
-    pub key_fields: Vec<String>,
-    /// The storage module keeps rows in tables: its `Ref` is
-    /// `{ table, key: Cell }`, its `Row` maps a column's `name` to a cell,
-    /// and its place and columns have a `name`. Then rows and refs are
-    /// generated too.
-    pub tables: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StoreShape {
-    /// A map of records: key and fields.
-    Records { key: Type, record: Type },
-    /// A map of plain values.
-    Values { key: Type, value: Type },
-    /// A set: keys only.
-    Keys { key: Type },
-    /// One value.
-    Single { value: Type },
+    /// Whether a store line of its module says where it lives. Reading
+    /// and saving it is then the implementation's, through that module.
+    pub stored: bool,
 }
 
 /// A method an implementation provides.

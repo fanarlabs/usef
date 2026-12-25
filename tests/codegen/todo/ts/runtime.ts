@@ -285,6 +285,21 @@ export function has<T>(c: Coll<T> | ReadonlyMap<T, unknown>, x: T): boolean {
   return values(c as Coll<T>).some((v) => equal(v, x));
 }
 
+/**
+ * Sets a map's value at a key, found by value as `get` finds it: a key
+ * equal to one the map has replaces that one. (`m.set` finds an object
+ * key by identity, so it would keep both.)
+ */
+export function put<K, V>(m: Map<K, V>, k: K, v: V): void {
+  for (const have of m.keys()) {
+    if (equal(have, k)) {
+      m.set(have, v);
+      return;
+    }
+  }
+  m.set(k, v);
+}
+
 export function get<K, V>(m: ReadonlyMap<K, V>, k: K): V | null {
   const direct = m.get(k);
   if (direct !== undefined) return direct;
@@ -599,18 +614,6 @@ export function refine<A, B>(p: Parser<A>, make: (v: A, at: string) => Result<B,
     const r = p(raw, at);
     return r.ok ? make(r.value, at) : r;
   };
-}
-
-// ---- new ids
-
-/**
- * A new Id that no stored value uses: 32 random hex digits (122 random
- * bits). The verifier takes it as unused, the one thing about it that it
- * trusts.
- */
-export function newId(): Id {
-  const c = (globalThis as unknown as { crypto: { randomUUID(): string } }).crypto;
-  return c.randomUUID().replace(/-/g, "") as Id;
 }
 
 // ---- writing values in the form the door reads

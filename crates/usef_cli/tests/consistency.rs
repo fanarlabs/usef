@@ -80,7 +80,7 @@ fn every_shop_question_is_answered() {
         "{text}"
     );
     assert!(
-        text.contains("14 question(s): 4 ok, 0 problem(s), 10 unknown"),
+        text.contains("19 question(s): 7 ok, 0 problem(s), 12 unknown"),
         "{text}"
     );
 }
@@ -148,13 +148,15 @@ fn every_tips_question_is_answered() {
     let (ok, text) = consistency_of(&root);
     assert!(ok, "{text}");
     assert!(
-        text.contains("10 question(s): 10 ok, 0 problem(s), 0 unknown"),
+        text.contains("13 question(s): 13 ok, 0 problem(s), 0 unknown"),
         "{text}"
     );
 }
 
 /// Booking calls `Seats.hold`, which can fail: each question is asked
-/// where the call gave its result, and each is answered with a real example.
+/// where the call gave its result. All but one are answered with a real
+/// example; whether `Postgres.transaction` can succeed, the solver
+/// doesn't decide.
 #[test]
 fn every_booking_question_is_answered() {
     if !ready() {
@@ -164,7 +166,7 @@ fn every_booking_question_is_answered() {
     let (ok, text) = consistency_of(&root);
     assert!(ok, "{text}");
     assert!(
-        text.contains("10 question(s): 10 ok, 0 problem(s), 0 unknown"),
+        text.contains("13 question(s): 12 ok, 0 problem(s), 1 unknown"),
         "{text}"
     );
 }

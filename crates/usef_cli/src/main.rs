@@ -22,6 +22,7 @@ const USAGE: &str = "usage:
       [--bound N]             the most entries per collection when a path
                               can only be checked up to a size (default 3)
       [--bounded]             skip the proof for every size
+      [--only NAME]           verify only the operation with this name
   usef smt <folder> <Module.name> [relaxed|pooled|full] [--bound N]
                               print the solver queries about one declaration
   usef parse <file.usef>        print the syntax tree
@@ -222,6 +223,16 @@ fn describe(p: &usef_hir::Program, q: &usef_logic::Question) -> String {
         }
         Q::LemmaFalse(l) => format!("lemma {} holds", p.qualified_name(*l)),
         Q::SizeAbove(f, n) => format!("what {} returns holds at most {n}", p.qualified_name(*f)),
+        Q::StoreLoses(d) => format!("the store line of {} loses nothing", stored(p, *d)),
+        Q::StoreMisfits(d) => format!("the place of {} can hold what is stored", stored(p, *d)),
+    }
+}
+
+/// The state a store line stores, as `Todos.todos`.
+fn stored(p: &usef_hir::Program, d: usef_hir::DefId) -> String {
+    match &p.def(d).kind {
+        usef_hir::DefKind::Store(s) => p.qualified_name(s.state),
+        _ => p.qualified_name(d),
     }
 }
 
@@ -277,7 +288,12 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    let verdicts: Vec<Verdict> = verdicts.into_iter().map(|v| v.expect("answered")).collect();
+    let mut verdicts: Vec<Verdict> = verdicts.into_iter().map(|v| v.expect("answered")).collect();
+    // a "no" that used a lemma as a hint only counts if the lemma is proven
+    if let Err(e) = usef_logic::reask(&queries, &mut verdicts, &solver) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     // size bounds: the smallest one proven, per result
     let mut sizes: Vec<(usef_hir::DefId, u64)> = Vec::new();
     let mut asked = 0;
@@ -287,6 +303,44 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
             asked += 1;
             if verdict == Verdict::Proven && !sizes.iter().any(|(g, _)| g == f) {
                 sizes.push((*f, *n));
+            }
+            continue;
+        }
+        if let Q::StoreLoses(_) | Q::StoreMisfits(_) = &q.question {
+            // only a proof for every state settles these
+            match verdict {
+                Verdict::Proven => ok += 1,
+                Verdict::NoExample { .. } => {
+                    unknown += 1;
+                    println!(
+                        "unknown: {what}: no counterexample with up to {bound} entries in each collection, but not proven for every state"
+                    );
+                }
+                Verdict::Unknown { reason } => {
+                    unknown += 1;
+                    println!("unknown: {what}: {reason}");
+                }
+                Verdict::Example => {
+                    problems += 1;
+                    let (code, message, note) = if matches!(q.question, Q::StoreLoses(_)) {
+                        (
+                            Code("S0006"),
+                            "this store line can lose something: two different states are stored as the same value",
+                            "every part of the state must be readable back from what is stored; a part a rule pins down (such as an id equal to its key) need not be stored twice",
+                        )
+                    } else {
+                        (
+                            Code("S0007"),
+                            "the place can't always hold what this store line stores",
+                            "the type of the place says what it can hold, such as one row for each key",
+                        )
+                    };
+                    let d = Diagnostic::error(code, message)
+                        .in_file(p.module(q.module).file)
+                        .primary(q.span, "a counterexample exists")
+                        .note(note);
+                    eprint!("{}", render_in(&d, &project.files, opts));
+                }
             }
             continue;
         }
@@ -344,7 +398,9 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
                         Code("S0003"),
                         "this `fails` line can never fire".to_string(),
                     ),
-                    Q::LemmaFalse(_) | Q::SizeAbove(..) => continue,
+                    Q::LemmaFalse(_) | Q::SizeAbove(..) | Q::StoreLoses(_) | Q::StoreMisfits(_) => {
+                        continue;
+                    }
                 };
                 let mut d = match q.question {
                     Q::FailsLineFires(..) => Diagnostic::warning(code, message),
@@ -424,6 +480,11 @@ fn smt(path: &str, name: &str, mode: &str, bound: usize) -> ExitCode {
             | Q::FailsLineFires(a, _)
             | Q::LemmaFalse(a)
             | Q::SizeAbove(a, _) => p.qualified_name(*a),
+            // a store line goes by the state it stores
+            Q::StoreLoses(d) | Q::StoreMisfits(d) => match &p.def(*d).kind {
+                usef_hir::DefKind::Store(st) => p.qualified_name(st.state),
+                _ => p.qualified_name(*d),
+            },
         };
         if subject != name {
             continue;
@@ -635,11 +696,20 @@ fn thousands(n: &str) -> String {
 fn verify(path: &str, rest: &[String]) -> ExitCode {
     let mut bound = 3;
     let mut bounded_only = false;
+    let mut only: Option<&'static str> = None;
     let mut files = Vec::new();
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         if a == "--bounded" {
             bounded_only = true;
+        } else if a == "--only" {
+            match it.next() {
+                Some(name) => only = Some(String::leak(name.clone())),
+                None => {
+                    eprintln!("error: --only takes the name of an operation");
+                    return ExitCode::from(2);
+                }
+            }
         } else if a == "--bound" {
             match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) if n > 0 => bound = n,
@@ -703,6 +773,8 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
                 bound,
                 unbounded: !bounded_only,
                 progress: Some(report::progress),
+                only,
+                retries: true,
             },
         );
         let (reports, diags) = match result {

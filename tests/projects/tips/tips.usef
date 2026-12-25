@@ -21,12 +21,14 @@ pub error PaymentTimedOut {}
 
 state tips : Map<Id, Tip>
 
-store tips in Postgres.table("tips") {
-  key    = id("id")
-  id     = key
-  from   = id("from_id")
-  amount = decimal("amount")
-}
+store Postgres.table("tips") =
+  tips.map { (id, tip) ->
+    List.of(
+      Postgres.key(id, Postgres.id("id")),
+      Postgres.put(tip.from, Postgres.id("from_id")),
+      Postgres.put(tip.amount, Postgres.decimal("amount"))
+    )
+  }.toSet
 
 rule keyIsId = tips.all { (k, t) -> k == t.id }
 
