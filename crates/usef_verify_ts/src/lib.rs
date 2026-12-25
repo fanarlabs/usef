@@ -95,8 +95,14 @@ impl Lower<'_> {
     fn program(&mut self, p: &ast::Program) -> Option<Impl> {
         let mut imports = Vec::new();
         let mut found = None;
+        let mut helpers = Vec::new();
         for s in &p.body {
             match s {
+                ast::Statement::FunctionDeclaration(f) => {
+                    if let Some(h) = self.helper(f) {
+                        helpers.push(h);
+                    }
+                }
                 ast::Statement::ImportDeclaration(d) => {
                     let source = d.source.value.as_str();
                     let stem = source
@@ -145,8 +151,62 @@ impl Lower<'_> {
         }
         found.map(|mut i| {
             i.imports = imports;
+            i.helpers = helpers;
             i
         })
+    }
+
+    /// `function name(a: T, b: U): R { ... }` at the top of the file.
+    fn helper(&mut self, f: &ast::Function) -> Option<Helper> {
+        let Some(id) = &f.id else {
+            self.unsupported(f.span, "a function without a name");
+            return None;
+        };
+        if f.r#async || f.generator {
+            self.unsupported(
+                f.span,
+                "an async helper function (make the calls in the method, and pass what they gave)",
+            );
+            return None;
+        }
+        let mut params = Vec::new();
+        for p in &f.params.items {
+            match &p.pattern.kind {
+                ast::BindingPatternKind::BindingIdentifier(b) => {
+                    let ty = p
+                        .pattern
+                        .type_annotation
+                        .as_ref()
+                        .and_then(|a| self.quiet_type_ref(&a.type_annotation));
+                    params.push((b.name.to_string(), ty));
+                }
+                _ => self.unsupported(p.span, "a destructured parameter"),
+            }
+        }
+        let ret = f
+            .return_type
+            .as_ref()
+            .and_then(|a| self.quiet_type_ref(&a.type_annotation));
+        let body = match &f.body {
+            Some(b) => self.block(&b.statements),
+            None => Vec::new(),
+        };
+        Some(Helper {
+            name: id.name.to_string(),
+            params,
+            ret,
+            body,
+            span: sp(f.span),
+        })
+    }
+
+    /// A type the verifier may not know (such as the type of `ctx`):
+    /// none then, without a complaint.
+    fn quiet_type_ref(&mut self, t: &ast::TSType) -> Option<TypeRef> {
+        let n = self.diagnostics.len();
+        let r = self.type_ref(t);
+        self.diagnostics.truncate(n);
+        r
     }
 
     /// `impl: Mod.Api = { ... }`.
@@ -215,6 +275,7 @@ impl Lower<'_> {
             file: self.file,
             module: ty.path[0].clone(),
             imports: Vec::new(),
+            helpers: Vec::new(),
             methods,
             span: sp(d.span),
         })
@@ -712,10 +773,19 @@ impl Lower<'_> {
                 }
             }
         }
+        let mut type_args = Vec::new();
+        if let Some(ts) = &c.type_arguments {
+            for t in &ts.params {
+                if let Some(t) = self.quiet_type_ref(t) {
+                    type_args.push(t);
+                }
+            }
+        }
         Expr {
             kind: ExprKind::Call {
                 callee: Box::new(self.expr(&c.callee)),
                 args,
+                type_args,
                 optional: c.optional,
             },
             span: sp(c.span),

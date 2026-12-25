@@ -1,0 +1,7 @@
+external module Ids
+
+// a new Id for each read; the outside world makes them up
+trust "the id generator gives an Id it has not given before"
+state next : Id
+
+pub fn fresh(): Id = next

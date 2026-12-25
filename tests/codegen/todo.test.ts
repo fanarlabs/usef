@@ -16,6 +16,7 @@ function app(user: string | null, db = new MemoryPostgres()) {
     ctx: {
       Clock: { now: async () => 1_700_000_000_000 as $.Time },
       Session: { user: async () => user as $.Id | null },
+      Ids: { fresh: async () => crypto.randomUUID().replace(/-/g, "") as $.Id },
       Postgres: db,
     },
   });
@@ -84,27 +85,33 @@ test("rows are saved in the store block's columns", async () => {
   const { api, db } = app("ana");
   const r = await api["Todos.add"]({ title: "buy milk" });
   assert.ok(r.ok);
-  const [[ref, row]] = db.rows as unknown as [[unknown, ReadonlyMap<string, unknown>]];
-  assert.deepEqual(ref, { table: "todos", key: { v: r.value.id } });
-  assert.deepEqual([...row.keys()], ["id", "owner_id", "title", "done", "created_at", "completed_at"]);
+  const [ref, row] = db.rows[0]!;
+  assert.deepEqual(ref, { table: "todos", key: [{ column: "id", key: true, cell: { v: r.value.id } }] });
+  assert.deepEqual(row.map((f) => f.column), ["id", "owner_id", "title", "done", "created_at", "completed_at"]);
+  assert.deepEqual(row.map((f) => f.key), [true, false, false, false, false, false]);
 });
 
-test("a stored value that breaks its type is a defect, not a value", async () => {
+// The implementation reads rows itself now, so nothing generated checks a
+// stored row against its type when it is read. The proof covers every row
+// the verified code writes; a row something else left in the table, one
+// that breaks a rule of its type, is passed on as it is. (The store helper
+// that used to be generated stopped such a row with a defect.)
+test("a stored row that breaks its type is not checked when read", async () => {
   const db = new MemoryPostgres();
-  const s = Todos.todosStore(db);
-  const bad = new Map(s.row("t1" as Todos.TodoId, {
-    id: "t1" as Todos.TodoId, owner: "ana" as $.Id, title: "x" as Todos.Title,
-    done: true, createdAt: 0 as $.Time, completedAt: null,
-  }));
-  db.rows.push([s.ref("t1" as Todos.TodoId), bad]);
-  const { api } = app("ana", db);
-  await assert.rejects(api["Todos.complete"]({ id: "t1" }), (e: Error) =>
-    e instanceof $.Defect && /done == \(completedAt != null\)/.test(e.message));
-  const empty = new Map(bad);
-  empty.set(s.columns.title.name, db.write(s.columns.title, "" as Todos.Title));
-  empty.set(s.columns.done.name, db.write(s.columns.done, false));
-  db.rows = [[s.ref("t1" as Todos.TodoId), empty]];
-  await assert.rejects(api["Todos.complete"]({ id: "t1" }), $.Defect);
+  const field = (column: string, v: unknown, key = false) =>
+    ({ column, key, cell: { v } }) as unknown as Postgres.Field;
+  const row = (title: string, done: boolean) => [
+    field("id", "t1", true), field("owner_id", "ana"), field("title", title),
+    field("done", done), field("created_at", 0), field("completed_at", null),
+  ] as ReadonlyArray<Postgres.Field> as Postgres.Row;
+  const ref = { table: "todos", key: [field("id", "t1", true)] } as unknown as Postgres.Ref;
+  // done without a completion time, and an empty title
+  db.rows.push([ref, row("", true)]);
+  const mine = await app("ana", db).api["Todos.mine"](undefined);
+  assert.ok(mine.ok);
+  assert.deepEqual(mine.value.map((t) => [t.title, t.done, t.completedAt]), [["", true, null]]);
+  // the type's own check still refuses it when asked
+  assert.equal(Todos.makeTodo(mine.value[0]!).ok, false);
 });
 
 test("a conflict is retried: the action looks again", async () => {
@@ -162,24 +169,21 @@ test("mine returns only the signed-in user's todos", async () => {
   assert.deepEqual(nobody, { ok: true, value: [] });
 });
 
-test("mine never mixes moments: a change between its reads makes it look again", async () => {
+test("mine never mixes moments: it reads the todos in one call", async () => {
   const { api, db } = app("ana");
   const a = await api["Todos.add"]({ title: "a" });
   assert.ok((await api["Todos.add"]({ title: "b" })).ok);
   assert.ok(a.ok);
-  // search, get a, then a is completed before get b
-  db.between = async () => {
-    db.between = async () => {
-      db.between = async () => { await api["Todos.complete"]({ id: a.value.id }); };
-    };
-  };
+  // mine asks for the whole table in one call, so nothing can get in
+  // between its reads; a change right before that call is simply seen
+  db.between = async () => { await api["Todos.complete"]({ id: a.value.id }); };
   const before = db.transactions;
   const mine = await api["Todos.mine"](undefined);
   assert.ok(mine.ok);
   const got = new Map(mine.value.map((t) => [t.title, t.done]));
   assert.deepEqual(got, new Map([["a", true], ["b", false]]));
-  // complete's commit, the read's check that failed, and the one that held
-  assert.equal(db.transactions - before, 3);
+  // complete's commit only: the read needs no transaction of its own
+  assert.equal(db.transactions - before, 1);
 });
 
 // Trust lines are checked at the door's edge: every answer an external
@@ -192,6 +196,7 @@ test("a provider answer the contract rules out stops the request", async () => {
       ctx: {
         Clock: { now: async () => 1_700_000_000_000 as $.Time },
         Session: { user: async () => "ana" as $.Id | null },
+        Ids: { fresh: async () => "t1" as $.Id },
         Postgres: new MemoryPostgres(),
         ...ctx,
       } as never,
@@ -210,7 +215,7 @@ test("a provider answer the contract rules out stops the request", async () => {
   await assert.rejects(
     mobileApp({
       impl: { Todos: impl },
-      ctx: { Clock: { now: async () => 1_700_000_000_000 as $.Time }, Session: { user: async () => "ana" as $.Id }, Postgres: odd },
+      ctx: { Clock: { now: async () => 1_700_000_000_000 as $.Time }, Session: { user: async () => "ana" as $.Id }, Ids: { fresh: async () => "t1" as $.Id }, Postgres: odd },
     })["Todos.add"]({ title: "buy milk" }),
     (e: Error) => e instanceof $.Defect && /Postgres\.transaction/.test(e.message) && /SERIALIZABLE/.test(e.message),
   );

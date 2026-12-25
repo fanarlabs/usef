@@ -30,6 +30,9 @@ So nothing needs a quantifier: an operation over a collection is a formula over 
 | `.filter { p }` | the same items, guard `guard and p(elem)` |
 | `.map { f }` | the same items, element `f(elem)` |
 | `.keys`, `.values` | the same items, element the key or the value |
+| `.toSet`, `.toList` | the same items, as a set (equal ones count once) or as a list (each element once) |
+| `.indexed` | the list's items, each under its position as key |
+| `.flatMap { f }` | for each item, the items of `f(elem)`, guard `guard and inner guard` |
 | `.count { p }` | sum over items of `ite(guard and p(elem), 1, 0)`; for a set, an item equal to an earlier present one counts 0 |
 | `.size` | `seq.len` for a list; otherwise as `count` with `p = true` |
 | `.sum` | sum over items of `ite(guard, elem, 0)` (Decimal sums are Real) |
@@ -45,6 +48,9 @@ So nothing needs a quantifier: an operation over a collection is a formula over 
 The verifier (`usef verify`) first tries to prove each path for collections of every size, with `Enc::new_unbounded` (`src/enc/unbounded.rs`). Only "no example" is used there; everything else falls back to the bounded encoding above.
 
 - A map, set or list is its array or sequence, with no entries made up. An operation over its elements has one bound variable (a key, a set element or a list index): `.all` is `forall`, `.any` and `in` on a built collection are `exists`, `.filter` and `.map` change the item's guard and element as before, and a built set or map is a `lambda`.
+- A set built from other collections (`m.map { .. }.toSet`, `m.values.toSet`, a `.flatMap`) is a function of everything it reads, `set!n(m, ..)`, so two sets built the same way from equal parts are equal. Two facts say what is in it, for every argument: each element of the source that passes puts its value in the set, matched where the source is read at that element (`select m k`); and each value in the set comes from an element that a function of the value names (`from!n(m, y)`). Stated this way the solver never has to search for the element: a plain "for every value, some element gives it" in both directions sends it round in circles, and never finishes.
+- A list built from a list by `.filter` and `.map` is the solver's own fold over the source, `seq.foldl`, appending each element that passes. It works through equalities: once a list is known to be `List.of(a, b, c)`, its filter is known too. A list built from a map or a set has no order of its own and isn't stated.
+- `.flatMap` has one bound variable for the outer collection and one for each inner one; `.all`, `.any`, `in` and a built set quantify over all of them. Counting, summing, sorting or `.find` over what it built isn't stated (loose). `.indexed` is the list's index as the key. `.toList` of a set built by `map` isn't stated either: one value may come from two elements.
 - `.count` and `.size` are functions. The condition is kept with the bound variable as a hole, and every other part becomes an argument, so `m.values.count { it.owner == u }` is `count!3(m, u)`, and two counts of the same shape are one function. Its facts: never negative; an element that counts makes it at least 1; and for each write `x = store(y, k, v)` the verifier made, `count(x, ..) = count(y, ..) - [k counted in y] + [k counts in x]`, which holds because the condition reads the map only at the bound key. Two more: a count of at least 1 names an element that counts (`witness!n`, the same arguments); and a count against an optional value, `it.owner == Session.user()`, equals the count of the same shape against a plain value when that one is used too, at `some(x)`. The size of a filtered collection is the count of what passes, and a function with no parameters is looked through to its body, so `mine().size` is a count.
 - A value made up inside a quantifier (a part encoded loosely) is a function of the bound variables, never one value for all of them.
 - `Id` is a free predicate plus its length, which is weaker than the regular expression and keeps it out of quantifiers.
@@ -87,16 +93,12 @@ An `Id` is 1 to 128 characters from `[A-Za-z0-9_.:-]`. Z3 is slow on that check 
 
 ## Functions, lemmas and the rest
 
-- A function with a body is inlined at each call (the checker rules out recursion). A function without one is an uninterpreted function; only the trusted lemmas of its module say anything about it, as `forall` facts. Lemmas that are generic or about collections are left out (listed as loose). Std's plain lemmas are stated the same way, once proven: when a lemma is being proven, only the Std lemmas before it (and those of other Std modules) are, so none is used to prove itself.
+- A function with a body is inlined at each call (the checker rules out recursion). A function without one is an uninterpreted function; only the trusted lemmas of its module say anything about it, as `forall` facts. Lemmas that are generic or about collections are left out (listed as loose). A plain lemma (no `trust`) of any module is stated the same way, as a hint: `usef consistency` proves each one in the same run. When a lemma is being proven, only the lemmas before it in its own module are stated, and those of modules that don't use its module (directly or through others), so none is used to prove itself. A plain lemma that is generic, about collections or about a state is left out, which only drops a hint.
 - A plain lemma is asked as "can it be false", first for collections of any size, then by induction on its first parameter of type `String` (two queries: the parameter is `""`; the parameter is `c ++ t` with `str.len c = 1`, and the lemma holds for `t` with the other parameters the same). Unsat for both proves it for every string. Induction on a refined string isn't tried: the shorter string may not be of the type.
 - `it.matches("...")` becomes a Z3 regular expression (classes, ranges, `\s`, escapes, quantifiers, `{m,n}`). A pattern it can't read is loose.
 - `.scale` is exact for up to 12 decimal places.
 - `eventually(c, d)` is about later states, so any state now can still meet it: it is a free flag.
 - Calling another action in a local: only the type of its result is known (loose).
-
-## Real results
-
-`real.rs`. A query that calls Std's text functions also keeps a second form (`Query::witness`): the same assertions without the trusted lemmas about those functions, and the list of its calls of them. Given a table of real results (`real::Call`), each call becomes a fresh constant held to one row of the table: `(or (and (= arg "A") (= r "a")) ...)`. The solver then sees no function at all, only strings, and any model is real. The first 8 rows a call are tried first, then 32, then all: a smaller search is far faster and its examples are as real. `.scale` is made exact by asking every scaled number to have at most 12 places. Unsat here means nothing.
 
 ## Actions
 

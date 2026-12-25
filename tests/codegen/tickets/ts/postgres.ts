@@ -16,10 +16,6 @@ export function makeName(it: string, at = "value"): $.Result<Name, $.Invalid> {
 export const parseName: $.Parser<Name> = $.refine($.string, makeName);
 export const wireName: $.Wire<Name> = $.wire.string;
 
-export type Table = { readonly name: Name };
-export const parseTable: $.Parser<Table> = $.record({ name: parseName });
-export const wireTable: $.Wire<Table> = $.wire.record({ name: wireName });
-
 export type BigInt = $.Brand<bigint, "Postgres.BigInt">;
 function checkBigInt(it: bigint): string | null {
   if (!(((it >= (-9223372036854775808n)) && (it <= 9223372036854775807n)))) return "it >= -9_223_372_036_854_775_808 && it <= 9_223_372_036_854_775_807";
@@ -59,13 +55,40 @@ export type Cell = $.Opaque<"Postgres.Cell">;
 export const parseCell: $.Parser<Cell> = $.never("Postgres.Cell");
 export const wireCell: $.Wire<Cell> = $.wire.never("Postgres.Cell");
 
-export type Row = ReadonlyMap<Name, Cell>;
-export const parseRow: $.Parser<Row> = $.map_(parseName, parseCell);
-export const wireRow: $.Wire<Row> = $.wire.map_(wireName, wireCell);
+export type Field = { readonly column: Name; readonly key: boolean; readonly cell: Cell };
+export const parseField: $.Parser<Field> = $.record({ column: parseName, key: $.bool, cell: parseCell });
+export const wireField: $.Wire<Field> = $.wire.record({ column: wireName, key: $.wire.bool, cell: wireCell });
 
-export type Ref = { readonly table: Name; readonly key: Cell };
-export const parseRef: $.Parser<Ref> = $.record({ table: parseName, key: parseCell });
-export const wireRef: $.Wire<Ref> = $.wire.record({ table: wireName, key: wireCell });
+export type Row = $.Brand<ReadonlyArray<Field>, "Postgres.Row">;
+function checkRow(it: ReadonlyArray<Field>): string | null {
+  if (!($.all(it, ((a: { readonly column: Name; readonly key: boolean; readonly cell: Cell }) => $.all(it, ((b: { readonly column: Name; readonly key: boolean; readonly cell: Cell }) => (!(a.column === b.column) || $.equal(a, b)))))))) return "it.all { a -> it.all { b -> a.column == b.column => a == b } }";
+  return null;
+}
+/** Check a value: the Row it is, or what it breaks. */
+export function makeRow(it: ReadonlyArray<Field>, at = "value"): $.Result<Row, $.Invalid> {
+  const bad = checkRow(it);
+  return bad === null ? $.ok(it as Row) : $.invalid(at, bad);
+}
+export const parseRow: $.Parser<Row> = $.refine($.list(parseField), makeRow);
+export const wireRow: $.Wire<Row> = $.wire.list(wireField);
+
+export type Rows = $.Brand<ReadonlySet<Row>, "Postgres.Rows">;
+function checkRows(it: ReadonlySet<Row>): string | null {
+  if (!($.all(it, ((a: ReadonlyArray<{ readonly column: Name; readonly key: boolean; readonly cell: Cell }>) => $.all(it, ((b: ReadonlyArray<{ readonly column: Name; readonly key: boolean; readonly cell: Cell }>) => $.equal(columns((a as Row)), columns((b as Row))))))))) return "it.all { a -> it.all { b -> columns(a) == columns(b) } }";
+  if (!($.all(it, ((a: ReadonlyArray<{ readonly column: Name; readonly key: boolean; readonly cell: Cell }>) => $.all(it, ((b: ReadonlyArray<{ readonly column: Name; readonly key: boolean; readonly cell: Cell }>) => (!$.equal(keyOf((a as Row)), keyOf((b as Row))) || $.equal(a, b)))))))) return "it.all { a -> it.all { b -> keyOf(a) == keyOf(b) => a == b } }";
+  return null;
+}
+/** Check a value: the Rows it is, or what it breaks. */
+export function makeRows(it: ReadonlySet<Row>, at = "value"): $.Result<Rows, $.Invalid> {
+  const bad = checkRows(it);
+  return bad === null ? $.ok(it as Rows) : $.invalid(at, bad);
+}
+export const parseRows: $.Parser<Rows> = $.refine($.set(parseRow), makeRows);
+export const wireRows: $.Wire<Rows> = $.wire.set(wireRow);
+
+export type Ref = { readonly table: Name; readonly key: ReadonlyArray<Field> };
+export const parseRef: $.Parser<Ref> = $.record({ table: parseName, key: $.list(parseField) });
+export const wireRef: $.Wire<Ref> = $.wire.record({ table: wireName, key: $.wire.list(wireField) });
 
 export type Filter = { readonly col: Name; readonly value: Cell };
 export const parseFilter: $.Parser<Filter> = $.record({ col: parseName, value: parseCell });
@@ -81,10 +104,6 @@ export type Outcome =
   | { readonly _tag: "Unknown" };
 export const parseOutcome: $.Parser<Outcome> = $.union<Outcome>({ Committed: null, Conflict: null, Unknown: null });
 export const wireOutcome: $.Wire<Outcome> = $.wire.union<Outcome>({ Committed: null, Conflict: null, Unknown: null });
-
-export function table(name: Name): Table {
-  return ({ name: (name as Name) } as Table);
-}
 
 export function id(name: Name): Column<$.Id> {
   return ({ name: (name as Name), kind: ({ _tag: "Id" } as Kind), nullable: false } as Column<$.Id>);
@@ -129,24 +148,44 @@ export function nullable<T>(c: Column<T>): Column<T | null> {
 
 
 
+export function put<T>(ctx: { readonly Postgres: Api }, v: T, c: Column<T>): Field {
+  return ({ column: (c.name as Name), key: false, cell: ctx.Postgres.write(c, v) } as Field);
+}
+
+export function key<T>(ctx: { readonly Postgres: Api }, v: T, c: Column<T>): Field {
+  return ({ column: (c.name as Name), key: true, cell: ctx.Postgres.write(c, v) } as Field);
+}
+
+export function keyOf(row: Row): ReadonlyArray<Field> {
+  return ($.filter(row, ((f: { readonly column: Name; readonly key: boolean; readonly cell: Cell }) => f.key)) as ReadonlyArray<Field>);
+}
+
+export function columns(row: Row): ReadonlyArray<Name> {
+  return ($.map(row, ((f: { readonly column: Name; readonly key: boolean; readonly cell: Cell }) => f.column)) as ReadonlyArray<Name>);
+}
+
 export function find(db: ReadonlyMap<Ref, Row>, t: Name, col: Name, value: Cell): ReadonlySet<Ref> {
-  return ($.filter($.keys(db), ((r: { readonly table: Name; readonly key: Cell }) => ((r.table === t) && $.equal($.get(($.get(db, r) ?? ($.emptyMap() as ReadonlyMap<string, Cell>)), col), value)))) as ReadonlySet<Ref>);
+  return ($.filter($.keys(db), ((r: { readonly table: Name; readonly key: ReadonlyArray<Field> }) => ((r.table === t) && $.any(($.get(db, r) ?? ([] as ReadonlyArray<{ readonly column: Name; readonly key: boolean; readonly cell: Cell }>)), ((f: { readonly column: Name; readonly key: boolean; readonly cell: Cell }) => ((f.column === col) && $.equal(f.cell, value))))))) as ReadonlySet<Ref>);
 }
 
 function matching(s: ReadonlyMap<Ref, Row>, table: Name, filter: Filter | null): ReadonlySet<Ref> {
-  return (((filter === null) ? $.filter($.keys(s), ((r: { readonly table: Name; readonly key: Cell }) => (r.table === table))) : find((s as ReadonlyMap<Ref, Row>), (table as Name), (filter!.col as Name), filter!.value)) as ReadonlySet<Ref>);
+  return (((filter === null) ? $.filter($.keys(s), ((r: { readonly table: Name; readonly key: ReadonlyArray<Field> }) => (r.table === table))) : find((s as ReadonlyMap<Ref, Row>), (table as Name), (filter!.col as Name), filter!.value)) as ReadonlySet<Ref>);
 }
 
 function stillTrue(s: ReadonlyMap<Ref, Row>, reads: ReadonlyMap<Ref, Row | null>, scans: ReadonlyArray<Scan>): boolean {
-  return ($.all(reads, ((r: { readonly table: Name; readonly key: Cell }, v: ReadonlyMap<string, Cell> | null) => $.equal($.get(s, r), v))) && $.all(scans, ((x: { readonly table: Name; readonly filter: Filter | null; readonly found: ReadonlySet<Ref> }) => $.equal(matching((s as ReadonlyMap<Ref, Row>), (x.table as Name), (x.filter as Filter | null)), x.found))));
+  return ($.all(reads, ((r: { readonly table: Name; readonly key: ReadonlyArray<Field> }, v: ReadonlyArray<{ readonly column: Name; readonly key: boolean; readonly cell: Cell }> | null) => $.equal($.get(s, r), v))) && $.all(scans, ((x: { readonly table: Name; readonly filter: Filter | null; readonly found: ReadonlySet<Ref> }) => $.equal(matching((s as ReadonlyMap<Ref, Row>), (x.table as Name), (x.filter as Filter | null)), x.found))));
 }
 
 function applies(old: ReadonlyMap<Ref, Row>, new_: ReadonlyMap<Ref, Row>, writes: ReadonlyMap<Ref, Row | null>): boolean {
-  return (($.all(writes, ((r: { readonly table: Name; readonly key: Cell }, v: ReadonlyMap<string, Cell> | null) => $.equal($.get(new_, r), v))) && $.all($.keys(new_), ((r: { readonly table: Name; readonly key: Cell }) => ($.has(writes, r) || $.equal($.get(new_, r), $.get(old, r)))))) && $.all($.keys(old), ((r: { readonly table: Name; readonly key: Cell }) => ($.has(writes, r) || $.has(new_, r)))));
+  return (($.all(writes, ((r: { readonly table: Name; readonly key: ReadonlyArray<Field> }, v: ReadonlyArray<{ readonly column: Name; readonly key: boolean; readonly cell: Cell }> | null) => $.equal($.get(new_, r), v))) && $.all($.keys(new_), ((r: { readonly table: Name; readonly key: ReadonlyArray<Field> }) => ($.has(writes, r) || $.equal($.get(new_, r), $.get(old, r)))))) && $.all($.keys(old), ((r: { readonly table: Name; readonly key: ReadonlyArray<Field> }) => ($.has(writes, r) || $.has(new_, r)))));
 }
 
 /** What the provider of this external module implements. */
 export interface Api {
+  /** reads state */
+  table(name: Name): Promise<Rows>;
+  /** reads state */
+  row(name: Name): Promise<Row | null>;
   /** reads state */
   get(r: Ref): Promise<Row | null>;
   /** reads state */
@@ -164,6 +203,8 @@ export interface Api {
 /** The provider, with every answer checked against this contract (its trust lines hold, or the request stops). */
 export function checked(api: Api): Api {
   return {
+    async table(name) { return await api.table(name); },
+    async row(name) { return await api.row(name); },
     async get(r) { return await api.get(r); },
     async search(table, filter) { return await api.search(table, filter); },
     async transaction(reads, scans, writes) { return $.providedResult([parseOutcome, wireOutcome], [], await api.transaction(reads, scans, writes), "Postgres.transaction", "SERIALIZABLE isolation: a transaction commits only if it could have run alone, and a commit is durable"); },

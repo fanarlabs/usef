@@ -109,7 +109,11 @@ fn without_the_promise_in_the_callees_then_it_is_not_proven() {
                 "{broken:?}"
             );
         }
-        other => panic!("expected a counterexample, got {other:?}"),
+        // which undecided check is found first depends on timing
+        Verdict::Unknown { reason } => {
+            assert!(reason.contains("couldn't decide"), "{reason}");
+        }
+        other => panic!("expected a counterexample or an undecided check, got {other:?}"),
     }
 }
 

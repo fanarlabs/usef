@@ -153,9 +153,8 @@ def item(t):
     if d == 'migration_decl':
         return f'(migration {c[0]} {body(c[1])})'
     if d == 'store_decl':
-        name, place, args, sb = c
-        return lst('store', [str(name), qref(place), lst('args', (expr(a) for a in args.children)),
-                             lst('items', (f'({i.children[0]} {expr(i.children[1])})' for i in sb.children))])
+        place, args, value = c
+        return lst('store', [qref(place), lst('args', (expr(a) for a in args.children)), expr(value)])
     raise ValueError(d)
 
 

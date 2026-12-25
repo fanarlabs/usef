@@ -9,61 +9,126 @@
 1:31 RANGLE
 1:32 NL
 3:1 store
-3:7 NAME todos
-3:13 in
-3:16 UNAME Postgres
-3:24 .
-3:25 NAME table
-3:30 (
-3:31 STRING "todos"
-3:38 )
-3:40 {
-4:3 NAME key
-4:15 =
-4:17 NAME id
-4:19 (
-4:20 STRING "id"
+3:7 UNAME Postgres
+3:15 .
+3:16 NAME table
+3:21 (
+3:22 STRING "todos"
+3:29 )
+3:31 =
+4:3 NAME todos
+4:8 .
+4:9 NAME map
+4:13 {
+4:15 (
+4:16 NAME id
+4:18 ,
+4:20 NAME todo
 4:24 )
-4:25 NL
-5:3 NAME id
-5:15 =
-5:17 NAME key
-5:20 NL
-6:3 NAME owner
-6:15 =
-6:17 NAME id
+4:26 ->
+5:5 UNAME List
+5:9 .
+5:10 NAME of
+5:12 (
+6:7 UNAME Postgres
+6:15 .
+6:16 NAME key
 6:19 (
-6:20 STRING "owner_id"
-6:30 )
-6:31 NL
-7:3 NAME title
-7:15 =
-7:17 NAME text
-7:21 (
-7:22 STRING "title"
-7:29 )
-7:30 NL
-8:3 NAME done
-8:15 =
-8:17 NAME bool
-8:21 (
-8:22 STRING "done"
-8:28 )
-8:29 NL
-9:3 NAME createdAt
-9:15 =
-9:17 NAME timestamp
-9:26 (
-9:27 STRING "created_at"
-9:39 )
-9:40 NL
-10:3 NAME completedAt
-10:15 =
-10:17 NAME nullable
-10:25 (
-10:26 NAME timestamp
-10:35 (
-10:36 STRING "completed_at"
-10:50 )
-10:51 )
-11:1 }
+6:20 NAME id
+6:22 ,
+6:24 UNAME Postgres
+6:32 .
+6:33 NAME id
+6:35 (
+6:36 STRING "id"
+6:40 )
+6:41 )
+6:42 ,
+7:7 UNAME Postgres
+7:15 .
+7:16 NAME put
+7:19 (
+7:20 NAME todo
+7:24 .
+7:25 NAME owner
+7:30 ,
+7:32 UNAME Postgres
+7:40 .
+7:41 NAME id
+7:43 (
+7:44 STRING "owner_id"
+7:54 )
+7:55 )
+7:56 ,
+8:7 UNAME Postgres
+8:15 .
+8:16 NAME put
+8:19 (
+8:20 NAME todo
+8:24 .
+8:25 NAME title
+8:30 ,
+8:32 UNAME Postgres
+8:40 .
+8:41 NAME text
+8:45 (
+8:46 STRING "title"
+8:53 )
+8:54 )
+8:55 ,
+9:7 UNAME Postgres
+9:15 .
+9:16 NAME put
+9:19 (
+9:20 NAME todo
+9:24 .
+9:25 NAME done
+9:29 ,
+9:31 UNAME Postgres
+9:39 .
+9:40 NAME bool
+9:44 (
+9:45 STRING "done"
+9:51 )
+9:52 )
+9:53 ,
+10:7 UNAME Postgres
+10:15 .
+10:16 NAME put
+10:19 (
+10:20 NAME todo
+10:24 .
+10:25 NAME createdAt
+10:34 ,
+10:36 UNAME Postgres
+10:44 .
+10:45 NAME timestamp
+10:54 (
+10:55 STRING "created_at"
+10:67 )
+10:68 )
+10:69 ,
+11:7 UNAME Postgres
+11:15 .
+11:16 NAME put
+11:19 (
+11:20 NAME todo
+11:24 .
+11:25 NAME completedAt
+11:36 ,
+11:38 UNAME Postgres
+11:46 .
+11:47 NAME nullable
+11:55 (
+11:56 UNAME Postgres
+11:64 .
+11:65 NAME timestamp
+11:74 (
+11:75 STRING "completed_at"
+11:89 )
+11:90 )
+11:91 )
+12:5 )
+13:3 }
+13:4 .
+13:5 NAME toSet

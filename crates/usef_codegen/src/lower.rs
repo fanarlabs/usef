@@ -238,14 +238,11 @@ impl<'a> Lower<'a> {
                         })
                         .collect(),
                 }),
-                DefKind::State(s) if kind == ModuleKind::Module => {
-                    let store = s.store.and_then(|b| self.store(m, b));
-                    out.states.push(StateDecl {
-                        name: d.name.clone(),
-                        ty: self.ty(&s.ty),
-                        store,
-                    })
-                }
+                DefKind::State(s) if kind == ModuleKind::Module => out.states.push(StateDecl {
+                    name: d.name.clone(),
+                    ty: self.ty(&s.ty),
+                    stored: !s.stores.is_empty(),
+                }),
                 DefKind::Fn(f) => {
                     let params: Vec<Field> = f
                         .params
@@ -271,6 +268,11 @@ impl<'a> Lower<'a> {
                         continue;
                     }
                     let body = f.body.as_ref().map(|b| self.expr(m, b));
+                    let needs = if body.is_some() {
+                        self.needs(id)
+                    } else {
+                        Vec::new()
+                    };
                     out.functions.push(Function {
                         name: d.name.clone(),
                         is_pub: d.is_pub,
@@ -279,6 +281,7 @@ impl<'a> Lower<'a> {
                         ret: self.ty(&f.ret),
                         body,
                         trust: d.trust.clone(),
+                        needs,
                     });
                 }
                 DefKind::Action(a) => {

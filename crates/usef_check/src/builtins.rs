@@ -22,6 +22,7 @@ const METHODS: &[&str] = &[
     "filter",
     "find",
     "map",
+    "flatMap",
     "sum",
     "count",
     "isDistinct",
@@ -74,6 +75,9 @@ impl<'p> Checker<'p> {
             ("size", Ty::List(_) | Ty::Set(_) | Ty::Map(..)) => (Builtin::Size, Ty::Int),
             ("keys", Ty::Map(k, _)) => (Builtin::Keys, Ty::Set(k.clone())),
             ("values", Ty::Map(_, v)) => (Builtin::Values, Ty::List(v.clone())),
+            ("toList", Ty::Set(v)) => (Builtin::ToList, Ty::List(v.clone())),
+            ("toSet", Ty::List(v)) => (Builtin::ToSet, Ty::Set(v.clone())),
+            ("indexed", Ty::List(v)) => (Builtin::Indexed, Ty::Map(Box::new(Ty::Int), v.clone())),
             _ => return None,
         };
         let ty = if optional { ty.optional() } else { ty };
@@ -120,7 +124,10 @@ impl<'p> Checker<'p> {
         };
         let base = self.base(recv.ty.non_null());
         let wrap = |t: Ty| if optional { t.optional() } else { t };
-        if matches!(n, "length" | "size" | "scale" | "keys" | "values") {
+        if matches!(
+            n,
+            "length" | "size" | "scale" | "keys" | "values" | "toList" | "toSet" | "indexed"
+        ) {
             let h = self.show(&recv.ty);
             let has = self.property(cx, recv.clone(), n, span, optional).is_some();
             let msg = if has {
@@ -230,6 +237,33 @@ impl<'p> Checker<'p> {
                     _ => Ty::List(Box::new(out)),
                 };
                 (Builtin::Map, vec![l], ty)
+            }
+            "flatMap" => {
+                if !self.arg_count(n, &args, 1, span) {
+                    return err(span);
+                }
+                let l = self.lambda(cx, args[0], &params, n, false);
+                let out = match self.base(&l.ty) {
+                    Ty::List(t) | Ty::Set(t) => *t,
+                    t if t.is_unknown() => Ty::Error,
+                    _ => {
+                        let h = self.show(&l.ty);
+                        self.report(
+                            Diagnostic::error(
+                                MISMATCH,
+                                format!("the lambda of `.flatMap` gives `{h}`"),
+                            )
+                            .primary(l.span, "expected a list or a set")
+                            .note("`.flatMap` joins the collections its lambda gives; use `.map` for one value each"),
+                        );
+                        Ty::Error
+                    }
+                };
+                let ty = match coll {
+                    Coll::Set(_) => Ty::Set(Box::new(out)),
+                    _ => Ty::List(Box::new(out)),
+                };
+                (Builtin::FlatMap, vec![l], ty)
             }
             "sum" => {
                 let (args_out, num_ty) = match args.len() {

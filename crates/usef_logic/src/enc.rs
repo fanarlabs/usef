@@ -12,7 +12,7 @@
 //! [`Enc::approx`]; a "yes" from a query that used one is reported as
 //! unknown, never as a pass.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use usef_hir::{
     self as hir, Builtin, DefId, DefKind, ExprKind, ModuleId, Program, StateView, Ty, TypeBody,
@@ -58,6 +58,12 @@ pub fn is_id_chars(s: &str) -> bool {
     (1..=128).contains(&s.chars().count())
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+}
+
+/// The line that marks the next line of a script as a hint from this
+/// lemma.
+pub fn hint_mark(d: DefId) -> String {
+    format!("; hint {}.{}\n", d.module.0, d.index)
 }
 
 /// Where an assertion comes from, for explaining an unsat core.
@@ -106,6 +112,17 @@ pub(crate) struct Coll {
     /// With no bound: the one item stands for every element, through
     /// this variable.
     binder: Option<Binder>,
+    /// More bound variables the items range over (`.flatMap`: one for
+    /// the outer collection, one for each inner one), outermost first.
+    more: Vec<Binder>,
+}
+
+impl Coll {
+    /// With no bound: one item over one bound variable, which is what
+    /// counts, sums, finds and sorts are stated for.
+    pub(crate) fn single(&self) -> bool {
+        self.more.is_empty() && self.items.len() == 1
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +179,12 @@ pub struct Enc<'a> {
     dt_keys: HashMap<String, usize>,
     funs: Vec<Sx>,
     fun_keys: HashSet<String>,
+    /// The name of each text pattern (`matches!n`), by pattern.
+    match_names: BTreeMap<String, (Sx, Sx)>,
+    /// The name of each type's facts (`fits!n`), by type.
+    inv_names: HashMap<String, Sx>,
+    /// Type facts are being written out to prove (see [`Enc::inv_goal`]).
+    open_facts: bool,
     consts: Vec<Sx>,
     const_keys: HashSet<String>,
     /// Assertions, with a label when they come from the contract.
@@ -169,6 +192,10 @@ pub struct Enc<'a> {
     enums: HashMap<Sx, Vec<Entry>>,
     states: HashMap<(DefId, StateView), Sx>,
     /// Modules whose rules hold, and whether in the after state.
+    /// The most elements a list holds in the bounded encoding: the bound,
+    /// or the longest list the contracts write out (`List.of(a, b, ..)`),
+    /// so that a written list is never cut short.
+    pub list_bound: usize,
     pub rules_for: BTreeSet<(ModuleId, bool)>,
     /// Modules whose opaque functions are used, so their trusted lemmas
     /// are needed.
@@ -186,8 +213,8 @@ pub struct Enc<'a> {
     /// The numbers whose `.scale` is asked outside a quantifier, and
     /// whether it is asked inside one.
     scales: (Vec<Sx>, bool),
-    /// Every string and whole-number literal the query uses.
-    texts: (BTreeSet<String>, BTreeSet<i64>),
+    /// The type arguments generic opaque functions were called with.
+    targs_seen: Vec<Vec<Ty>>,
     in_quant: bool,
     /// Whether a count, sum or size of a bounded collection was used,
     /// so that "no example" may only mean "no small example".
@@ -205,6 +232,8 @@ pub struct Enc<'a> {
     pub unbounded: bool,
     /// Bound variables in scope, innermost last.
     scopes: Vec<(Sx, Sx)>,
+    /// The variables of the lemma being stated, with their sorts.
+    lemma_vars: Vec<(Sx, Sx)>,
     count_fns: Vec<CountFn>,
     count_keys: HashMap<String, usize>,
     /// List sum functions made, by sort and term shape.
@@ -212,6 +241,12 @@ pub struct Enc<'a> {
     /// Lists sorted without a bound, by source and key, so that one sort
     /// written twice is one list.
     sorted_keys: HashMap<String, Sx>,
+    /// Sets built without a bound, by what builds them (`built_set`), and
+    /// what is known of each, stated with the script.
+    set_keys: HashMap<String, Sx>,
+    set_facts: Vec<Sx>,
+    /// How each built set with one source is made (see `inj_lemmas`).
+    set_recs: Vec<unbounded::SetRec>,
     known_stores: Vec<KnownStore>,
     /// Replaying on states of this size (see `new_pinned`).
     pub pinned: Option<usize>,
@@ -244,11 +279,15 @@ impl<'a> Enc<'a> {
             dt_keys: HashMap::new(),
             funs: Vec::new(),
             fun_keys: HashSet::new(),
+            inv_names: HashMap::new(),
+            open_facts: false,
+            match_names: BTreeMap::new(),
             consts: Vec::new(),
             const_keys: HashSet::new(),
             asserts: Vec::new(),
             enums: HashMap::new(),
             states: HashMap::new(),
+            list_bound: bound.max(longest_list(p)),
             rules_for: BTreeSet::new(),
             lemmas_for: BTreeSet::new(),
             lemmas_done: HashSet::new(),
@@ -257,8 +296,8 @@ impl<'a> Enc<'a> {
             approx: BTreeSet::new(),
             lazy: Vec::new(),
             literals: BTreeSet::new(),
-            texts: Default::default(),
             scales: Default::default(),
+            targs_seen: Vec::new(),
             in_quant: false,
             counts: false,
             keep_keys: false,
@@ -268,10 +307,14 @@ impl<'a> Enc<'a> {
             id_flags: HashMap::new(),
             unbounded: false,
             scopes: Vec::new(),
+            lemma_vars: Vec::new(),
             count_fns: Vec::new(),
             count_keys: HashMap::new(),
             sum_keys: HashMap::new(),
             sorted_keys: HashMap::new(),
+            set_keys: HashMap::new(),
+            set_facts: Vec::new(),
+            set_recs: Vec::new(),
             known_stores: Vec::new(),
             pinned: None,
             ground_counts: Vec::new(),
@@ -298,23 +341,50 @@ impl<'a> Enc<'a> {
         };
         out.push_str(&self.declarations());
         let mut labels = Vec::new();
-        for (label, x) in self
+        for (label, x, hint) in self
             .asserts
             .iter()
-            .map(|(l, x)| (l.clone(), x.clone()))
+            .map(|(l, x)| (l.clone(), x.clone(), None))
             .chain(
                 self.stated_lemmas()
                     .0
                     .into_iter()
-                    .map(|(l, x)| (Some(l), x)),
+                    .map(|(l, x, h)| (Some(l), x, h)),
             )
         {
+            // a hint is marked, so that the question can be asked again
+            // without it when its lemma turns out not to be proven
+            if let Some(d) = hint {
+                out.push_str(&hint_mark(d));
+            }
             match &label {
                 Some(l) => {
                     out.push_str(&format!("(assert (! {x} :named a{}))\n", labels.len()));
                     labels.push(l.clone());
                 }
                 None => out.push_str(&format!("(assert {x})\n")),
+            }
+        }
+        for x in &self.set_facts {
+            out.push_str(&format!("(assert {x})\n"));
+        }
+        if !self.match_names.is_empty() {
+            // what each named pattern says of each text written out
+            let mut texts = BTreeSet::new();
+            for (_, x) in &self.asserts {
+                written_texts(x, &mut texts);
+            }
+            for x in &self.set_facts {
+                written_texts(x, &mut texts);
+            }
+            for (name, re) in self.match_names.values() {
+                for t in &texts {
+                    let said = eq(
+                        call(name, vec![a(t.clone())]),
+                        app("str.in_re", vec![a(t.clone()), re.clone()]),
+                    );
+                    out.push_str(&format!("(assert {said})\n"));
+                }
             }
         }
         match mode {
@@ -390,85 +460,6 @@ impl<'a> Enc<'a> {
         )
     }
 
-    /// The question with the functions in `real` left to a table of their
-    /// real results (see `crate::real`): their trusted lemmas aren't
-    /// stated, and each call of one is listed so it can be held to the
-    /// table. `None` when a call is under a quantifier, where it can't be.
-    pub(crate) fn witness(&self, real: &BTreeSet<String>) -> Option<crate::real::Witness> {
-        let (stated, missing) = self.stated_lemmas();
-        let mut body: Vec<Sx> = Vec::new();
-        let mut calls: Vec<(Sx, bool)> = Vec::new();
-        let mentions_real = |x: &Sx| {
-            let mut found = Vec::new();
-            lemmas::applications(x, real, &mut Vec::new(), &mut found);
-            !found.is_empty()
-        };
-        for x in self.asserts.iter().map(|(_, x)| x) {
-            lemmas::applications(x, real, &mut Vec::new(), &mut calls);
-            body.push(x.clone());
-        }
-        for x in &self.extra_terms {
-            lemmas::applications(x, real, &mut Vec::new(), &mut calls);
-        }
-        let mut any = !calls.is_empty();
-        for (_, x) in stated {
-            if mentions_real(&x) {
-                any = true;
-                continue;
-            }
-            body.push(x);
-        }
-        // with no text function to table, a witness still helps when the
-        // only loose part is `.scale`: it settles that one
-        let scale_only = self.approx.contains(SCALE_LOOSE) && !self.scales.1;
-        if (!any && !scale_only) || calls.iter().any(|(_, open)| *open) {
-            return None;
-        }
-        let mut seen: Vec<Sx> = Vec::new();
-        for (c, _) in calls {
-            if !seen.contains(&c) {
-                seen.push(c);
-            }
-        }
-        let calls = seen
-            .into_iter()
-            .filter_map(|c| match c {
-                Sx::L(xs) => match xs.split_first() {
-                    Some((Sx::A(f), args)) => Some((lemmas::plain(f), args.to_vec())),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        let plain: BTreeSet<String> = real.iter().map(|f| lemmas::plain(f)).collect();
-        // a lemma about the tabled functions isn't needed any more
-        let mut approx = self.approx.clone();
-        // and `.scale` is exact for an example whose numbers have at most
-        // 12 decimal places
-        if !self.scales.1 {
-            approx.remove(SCALE_LOOSE);
-            for x in &self.scales.0 {
-                let scaled = app("*", vec![x.clone(), a(format!("{}.0", 10_i64.pow(12)))]);
-                body.push(app("is_int", vec![scaled]));
-            }
-        }
-        approx.extend(missing.into_iter().filter(|r| {
-            !self
-                .loose_lemmas
-                .iter()
-                .any(|l| &l.reason == r && !l.funs.is_disjoint(&plain))
-        }));
-        Some(crate::real::Witness {
-            declarations: self.declarations(),
-            asserts: body,
-            pool: self.pool(),
-            calls,
-            approx: approx.into_iter().collect(),
-            texts: self.texts.0.iter().cloned().collect(),
-            ints: self.texts.1.iter().copied().collect(),
-        })
-    }
-
     /// The sorts, datatypes, functions and constants.
     fn declarations(&self) -> String {
         let mut out = String::new();
@@ -509,7 +500,8 @@ impl<'a> Enc<'a> {
 
     /// The trusted lemmas this query states (see `lemmas.rs`), and the
     /// lemmas it would need that can't be stated exactly.
-    fn stated_lemmas(&self) -> (Vec<(Label, Sx)>, Vec<String>) {
+    #[allow(clippy::type_complexity)]
+    fn stated_lemmas(&self) -> (Vec<(Label, Sx, Option<DefId>)>, Vec<String>, Vec<DefId>) {
         let declared: BTreeSet<String> = self
             .funs
             .iter()
@@ -521,13 +513,45 @@ impl<'a> Enc<'a> {
                 _ => None,
             })
             .collect();
-        let query: Vec<&Sx> = self
+        let mut query: Vec<&Sx> = self
             .asserts
             .iter()
             .map(|(_, x)| x)
             .chain(&self.extra_terms)
             .collect();
+        // and what the functions the query names mean (a built set, a
+        // type's facts), which can name further ones
+        let mut named: BTreeSet<String> = BTreeSet::new();
+        for x in &query {
+            lemmas::names(x, &declared, &mut named);
+        }
+        let mut taken = vec![false; self.set_facts.len()];
+        loop {
+            let mut grew = false;
+            for (i, f) in self.set_facts.iter().enumerate() {
+                if taken[i] {
+                    continue;
+                }
+                let mut own = BTreeSet::new();
+                lemmas::names(f, &declared, &mut own);
+                if !own.is_disjoint(&named) {
+                    taken[i] = true;
+                    named.extend(own);
+                    query.push(f);
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
         lemmas::state(&self.lemma_facts, &self.loose_lemmas, &query, &declared)
+    }
+
+    /// The plain lemmas this query uses as hints. Its "no example" holds
+    /// only if each of them is proven.
+    pub fn hints(&self) -> Vec<DefId> {
+        self.stated_lemmas().2
     }
 
     /// What this query encodes loosely: a "yes" that leans on any of it
@@ -536,6 +560,13 @@ impl<'a> Enc<'a> {
         let mut all = self.approx.clone();
         all.extend(self.stated_lemmas().1);
         all.into_iter().collect()
+    }
+
+    /// How many facts have been assumed so far. They are written to a
+    /// script in this order, one to a line, before anything else that is
+    /// asserted.
+    pub fn assert_count(&self) -> usize {
+        self.asserts.len()
     }
 
     pub fn assume(&mut self, label: Option<Label>, x: Sx) {
@@ -880,7 +911,15 @@ impl<'a> Enc<'a> {
 
     pub fn select_field(&mut self, recv_ty: &Ty, recv: Sx, field: &str) -> Option<(Sx, Ty)> {
         if let Some((ctor, fields)) = self.record_ctor(recv_ty) {
-            let (_, t) = fields.iter().find(|(f, _)| f == field)?.clone();
+            let i = fields.iter().position(|(f, _)| f == field)?;
+            let t = fields[i].1.clone();
+            // a field of a record that is written out: the value written
+            if let Sx::L(v) = &recv
+                && v.len() == fields.len() + 1
+                && v[0] == sym(&ctor)
+            {
+                return Some((v[i + 1].clone(), t));
+            }
             return Some((
                 app(sym(&format!("{ctor}.{field}")).to_string(), vec![recv]),
                 t,
@@ -955,7 +994,7 @@ impl<'a> Enc<'a> {
             }
             Ty::List(_) => self.side(app(
                 "<=",
-                vec![app("seq.len", vec![c.clone()]), int(self.bound as i64)],
+                vec![app("seq.len", vec![c.clone()]), int(self.list_bound as i64)],
             )),
             _ => {}
         }
@@ -1156,7 +1195,13 @@ impl<'a> Enc<'a> {
     /// trusted lemmas of every module whose opaque functions were used.
     pub fn close(&mut self) {
         let mut done: HashSet<(ModuleId, bool)> = HashSet::new();
+        // what a module has proven may help with its own questions
+        if let Some(x) = self.proving {
+            self.lemmas_for.insert(x.module);
+        }
         loop {
+            let own: Vec<ModuleId> = self.rules_for.iter().map(|(m, _)| *m).collect();
+            self.lemmas_for.extend(own);
             let pending: Vec<(ModuleId, bool)> = self
                 .rules_for
                 .iter()
@@ -1202,22 +1247,44 @@ impl<'a> Enc<'a> {
             self.count_lemmas();
             if self.pinned.is_none() {
                 self.subset_lemmas();
+                self.inj_lemmas();
                 self.find_lemmas();
             }
         }
     }
 
+    /// Whether module `a` uses module `b`, directly or through others.
+    fn leans_on(&self, a: ModuleId, b: ModuleId) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![a];
+        while let Some(m) = todo.pop() {
+            if m == b {
+                return true;
+            }
+            if seen.insert(m) {
+                todo.extend(self.p.module(m).uses.iter().copied());
+            }
+        }
+        false
+    }
+
     /// Trusted lemmas are facts about opaque functions: "for every" their
     /// parameters. Generic ones are left out, which only drops facts.
     fn trusted_lemmas(&mut self, m: ModuleId) {
+        let seen = self.targs_seen.clone();
         for (i, d) in self.p.module(m).defs.iter().enumerate() {
             let DefKind::Lemma(l) = &d.kind else { continue };
-            // Std's plain lemmas are proven, each from the ones before it
+            // a plain lemma of any module is proven in the same run, each
+            // from the ones before it: earlier in its own module, and in
+            // the modules that don't lean back on the one being proven
             let proven = d.trust.is_none()
-                && self.p.module(m).is_std
-                && self
-                    .proving
-                    .is_none_or(|x| x.module != m || (i as u32) < x.index);
+                && self.proving.is_none_or(|x| {
+                    if x.module == m {
+                        (i as u32) < x.index
+                    } else {
+                        !self.leans_on(m, x.module)
+                    }
+                });
             if d.trust.is_none() && !proven {
                 continue;
             }
@@ -1225,71 +1292,240 @@ impl<'a> Enc<'a> {
             // query uses one of the functions it speaks of
             let mut funs = BTreeSet::new();
             lemmas::opaque_calls(self.p, &l.body, &mut BTreeSet::new(), &mut funs);
-            if !l.type_params.is_empty() {
-                self.loose_lemmas.push(lemmas::LooseLemma {
-                    reason: format!("generic trusted lemma `{}`", d.name),
-                    funs,
-                });
-                continue;
-            }
+            // a generic lemma is stated for the types the query uses its
+            // kind of function with
+            let instances: Vec<Vec<Ty>> = if l.type_params.is_empty() {
+                vec![Vec::new()]
+            } else {
+                seen.iter()
+                    .filter(|t| t.len() == l.type_params.len())
+                    .cloned()
+                    .collect()
+            };
             let def = DefId {
                 module: m,
                 index: i as u32,
             };
-            let mut env = Env::new(m, StateView::Before);
-            let mut binders = Vec::new();
-            let mut guards = Vec::new();
-            let mut skip = false;
-            let mark = self.asserts.len();
-            self.in_quant = true;
-            for p in &l.params {
-                if matches!(self.base(&p.ty), Ty::List(_) | Ty::Set(_) | Ty::Map(..)) {
-                    skip = true;
+            let mut left_out = instances.is_empty();
+            for targs in instances {
+                if self.state_lemma(def, l, &targs, proven).is_err() {
+                    left_out = true;
                 }
-                let s = self.sort(&p.ty);
-                self.fresh += 1;
-                let v = a(format!("x!{}", self.fresh));
-                binders.push(Sx::L(vec![v.clone(), s]));
-                let g = self.inv(&p.ty, v.clone(), &env);
-                guards.push(g);
-                env.bind(&p.name, v, p.ty.clone());
             }
-            if skip {
-                self.in_quant = false;
-                // the parameters' types may have left side facts about
-                // the bound variables (a list's length), which can't
-                // stand outside the quantifier
-                self.asserts.truncate(mark);
-                self.loose_lemmas.push(lemmas::LooseLemma {
-                    reason: format!("trusted lemma `{}` (about collections)", d.name),
-                    funs,
-                });
-                continue;
-            }
-            let body = self.ex(&l.body, &env);
-            self.in_quant = false;
-            if self.asserts.len() != mark {
-                // it needed side facts about its bound variables, which
-                // can't leave the quantifier
-                self.asserts.truncate(mark);
+            if left_out && d.trust.is_some() {
                 self.loose_lemmas.push(lemmas::LooseLemma {
                     reason: format!("trusted lemma `{}`", d.name),
                     funs,
                 });
-                continue;
             }
-            let fact = implies(and(guards), body);
-            let what = if proven { "proven" } else { "trusted" };
-            let mut label = self.label(def, format!("{what} lemma `{}`", d.name));
+        }
+    }
+
+    /// State one lemma, for one choice of its type parameters. A
+    /// parameter that is a collection can't always be bound by a
+    /// quantifier (its type's facts name entries); the lemma is then
+    /// stated for each collection the query passes to the lemma's opaque
+    /// functions in that parameter's place.
+    fn state_lemma(
+        &mut self,
+        def: DefId,
+        l: &hir::LemmaDef,
+        targs: &[Ty],
+        proven: bool,
+    ) -> Result<(), &'static str> {
+        // a count or a find over a lemma's own variables is none of the
+        // query's
+        let counts = self.ground_counts.len();
+        let finds = self.finds.len();
+        let r = self.state_lemma_inner(def, l, targs, proven);
+        self.lemma_vars.clear();
+        self.ground_counts.truncate(counts);
+        self.finds.truncate(finds);
+        r
+    }
+
+    fn state_lemma_inner(
+        &mut self,
+        def: DefId,
+        l: &hir::LemmaDef,
+        targs: &[Ty],
+        proven: bool,
+    ) -> Result<(), &'static str> {
+        let d = self.p.def(def);
+        // a lemma about a state speaks of one moment, which a hint for
+        // every moment can't name
+        if lemmas::reads_state(self.p, &l.body, &mut BTreeSet::new()) {
+            return Err("it reads a state");
+        }
+        let tys: Vec<Ty> = l.params.iter().map(|p| p.ty.subst(targs)).collect();
+        let is_coll: Vec<bool> = tys
+            .iter()
+            .map(|t| matches!(self.base(t), Ty::List(_) | Ty::Set(_) | Ty::Map(..)))
+            .collect();
+        let what = if proven { "proven" } else { "trusted" };
+        let named = if targs.is_empty() {
+            format!("{what} lemma `{}`", d.name)
+        } else {
+            format!("{what} lemma `{}` for the types in use", d.name)
+        };
+        // every parameter bound by the quantifier
+        if self.unbounded || !is_coll.contains(&true) {
+            let mut env = Env::new(def.module, StateView::Before);
+            env.targs = targs.to_vec();
+            let mut binders = Vec::new();
+            let mut guards = Vec::new();
+            let mark = self.asserts.len();
+            let states = self.rules_for.clone();
+            self.in_quant = true;
+            // a record parameter is bound field by field, so that a term
+            // built from some of its fields still names them
+            let mut sels: HashMap<String, (String, usize)> = HashMap::new();
+            for (p, ty) in l.params.iter().zip(&tys) {
+                let s = self.sort(ty);
+                let v = if let Some((ctor, fields)) = self.record_ctor(ty) {
+                    let mut parts = Vec::new();
+                    for (i, (f, t)) in fields.iter().enumerate() {
+                        let fs = self.sort(t);
+                        self.fresh += 1;
+                        let v = a(format!("x!{}", self.fresh));
+                        self.lemma_vars.push((v.clone(), fs.clone()));
+                        binders.push(Sx::L(vec![v.clone(), fs]));
+                        parts.push(v);
+                        if let (Sx::A(sel), Sx::A(mk)) = (sym(&format!("{ctor}.{f}")), sym(&ctor)) {
+                            sels.insert(sel, (mk, i));
+                        }
+                    }
+                    call(&sym(&ctor), parts)
+                } else {
+                    self.fresh += 1;
+                    let v = a(format!("x!{}", self.fresh));
+                    self.lemma_vars.push((v.clone(), s.clone()));
+                    binders.push(Sx::L(vec![v.clone(), s]));
+                    v
+                };
+                let g = self.inv(ty, v.clone(), &env);
+                guards.push(g);
+                env.bind(&p.name, v, ty.clone());
+            }
+            let body = self.ex(&l.body, &env);
+            self.in_quant = false;
+            if self.rules_for != states {
+                // a lemma about a state speaks of one moment, which a
+                // hint for every moment can't name
+                self.rules_for = states;
+                self.asserts.truncate(mark);
+                return Err("it reads a state");
+            }
+            if self.asserts.len() == mark {
+                let fact = lemmas::read_fields(&implies(and(guards), body), &sels);
+                let (binders, fact) = lemmas::pin_binders(binders, fact);
+                let mut label = self.label(def, named);
+                label.counts = std::mem::take(&mut self.counting);
+                if fact != tru() {
+                    self.lemma_facts.push(lemmas::LemmaFact {
+                        label,
+                        binders,
+                        fact,
+                        hint: proven.then_some(def),
+                    });
+                }
+                return Ok(());
+            }
+            // it needed side facts about its bound variables, which can't
+            // leave the quantifier
+            self.asserts.truncate(mark);
+            if !is_coll.contains(&true) {
+                return Err("its facts need more than a quantifier can say");
+            }
+        }
+        // collection parameters as the collections the query uses
+        let mut env = Env::new(def.module, StateView::Before);
+        env.targs = targs.to_vec();
+        let mut binders = Vec::new();
+        let mut guards = Vec::new();
+        let mut holes: Vec<(Sx, Ty)> = Vec::new();
+        let mark = self.asserts.len();
+        let states = self.rules_for.clone();
+        self.in_quant = true;
+        for ((p, ty), coll) in l.params.iter().zip(&tys).zip(&is_coll) {
+            let s = self.sort(ty);
+            self.fresh += 1;
+            let v = a(format!("x!{}", self.fresh));
+            self.lemma_vars.push((v.clone(), s.clone()));
+            if *coll {
+                holes.push((v.clone(), ty.clone()));
+            } else {
+                binders.push(Sx::L(vec![v.clone(), s]));
+                let g = self.inv(ty, v.clone(), &env);
+                guards.push(g);
+            }
+            env.bind(&p.name, v, ty.clone());
+        }
+        let body = self.ex(&l.body, &env);
+        self.in_quant = false;
+        self.lemma_vars.clear();
+        if self.rules_for != states || self.asserts.len() != mark {
+            self.rules_for = states;
+            self.asserts.truncate(mark);
+            return Err("its facts need more than a quantifier can say");
+        }
+        let template = implies(and(guards), body);
+        // where each hole is an argument of an opaque function
+        let mut places: Vec<Vec<(String, usize)>> = vec![Vec::new(); holes.len()];
+        lemmas::argument_places(&template, &holes, &mut places);
+        if places.iter().any(|p| p.is_empty()) {
+            return Err("a collection parameter is no argument of an opaque function");
+        }
+        let query: Vec<Sx> = self
+            .asserts
+            .iter()
+            .map(|(_, x)| x.clone())
+            .chain(self.extra_terms.iter().cloned())
+            .chain(self.set_facts.iter().cloned())
+            .collect();
+        let mut choices: Vec<Vec<Sx>> = Vec::new();
+        for ps in &places {
+            let mut found: Vec<Sx> = Vec::new();
+            for x in &query {
+                lemmas::ground_arguments(x, ps, &mut Vec::new(), &mut found);
+            }
+            choices.push(found);
+        }
+        let mut picks: Vec<Vec<Sx>> = vec![Vec::new()];
+        for c in &choices {
+            let mut next = Vec::new();
+            for p in &picks {
+                for x in c {
+                    let mut q = p.clone();
+                    q.push(x.clone());
+                    next.push(q);
+                }
+            }
+            picks = next;
+            if picks.len() > 64 {
+                return Err("too many collections to state it for");
+            }
+        }
+        for pick in picks {
+            let mut map: HashMap<String, Sx> = HashMap::new();
+            let mut typed = Vec::new();
+            for ((hole, ty), x) in holes.iter().zip(&pick) {
+                map.insert(hole.to_string(), x.clone());
+                typed.push(self.inv(ty, x.clone(), &env));
+            }
+            let fact = implies(and(typed), unbounded::subst(&template, &map));
+            let mut label = self.label(def, named.clone());
             label.counts = std::mem::take(&mut self.counting);
             if fact != tru() {
                 self.lemma_facts.push(lemmas::LemmaFact {
                     label,
-                    binders,
+                    binders: binders.clone(),
                     fact,
+                    hint: proven.then_some(def),
                 });
             }
         }
+        Ok(())
     }
 
     // ---- type invariants
@@ -1298,13 +1534,105 @@ impl<'a> Enc<'a> {
     /// field types, and the core types' ranges.
     pub fn inv(&mut self, ty: &Ty, x: Sx, env: &Env) -> Sx {
         self.depth += 1;
-        let r = if self.depth > 6 {
+        let r = if self.depth > 6 && !self.open_facts {
+            // too deep to write out: as something known, leaving the rest
+            // out only loses facts
             tru()
+        } else if self.depth > 6 && self.open_facts && self.names_facts(ty) {
+            // as something to prove nothing may be dropped: a
+            // collection's facts are named instead
+            self.named_inv(ty, x, env)
+        } else if self.depth > 24 {
+            // and a value this deep is left unproven
+            fls()
+        } else if self.names_facts(ty) && !self.open_facts {
+            self.named_inv(ty, x, env)
         } else {
             self.inv_inner(ty, x, env)
         };
         self.depth -= 1;
         r
+    }
+
+    /// The facts of a type about `x`, written out even where `inv` would
+    /// name them, so that a caller can take them one at a time.
+    pub fn inv_open(&mut self, ty: &Ty, x: Sx, env: &Env) -> Sx {
+        self.depth += 1;
+        let r = self.inv_inner(ty, x, env);
+        self.depth -= 1;
+        r
+    }
+
+    /// The facts of a type about `x` as something to prove: written out
+    /// all the way down. A name stands for a "for every", which the
+    /// solver uses easily and proves badly.
+    pub fn inv_goal(&mut self, ty: &Ty, x: Sx, env: &Env) -> Sx {
+        let was = std::mem::replace(&mut self.open_facts, true);
+        let r = self.inv(ty, x, env);
+        self.open_facts = was;
+        r
+    }
+
+    /// Whether the facts of this type get a name of their own: for
+    /// collections of any size they speak of every element, and the
+    /// solver matches a name far more easily than two copies of a
+    /// "for every".
+    fn names_facts(&self, ty: &Ty) -> bool {
+        self.unbounded
+            && self.pinned.is_none()
+            && matches!(self.base(ty), Ty::List(_) | Ty::Set(_) | Ty::Map(..))
+    }
+
+    /// `fits!n(x)`, with one fact that says what it means for every value:
+    /// the type's facts about that value.
+    fn named_inv(&mut self, ty: &Ty, x: Sx, env: &Env) -> Sx {
+        // the type alone says which facts, unless it leaves a type open
+        let mut key = format!("{ty:?}");
+        if key.contains("Param") || key.contains("Refined") {
+            key = format!("{key} {:?}", env.targs);
+        }
+        if let Some(f) = self.inv_names.get(&key) {
+            return call(&f.clone(), vec![x]);
+        }
+        let sort = self.sort(ty);
+        self.fresh += 1;
+        let name = sym(&format!("fits!{}", self.fresh));
+        let v = a(format!("v!{}", self.fresh));
+        // the name is known before its meaning is built, so that a type
+        // that holds itself ends
+        self.inv_names.insert(key, name.clone());
+        self.funs.push(app(
+            "declare-fun",
+            vec![name.clone(), Sx::L(vec![sort.clone()]), a("Bool")],
+        ));
+        let outer = std::mem::take(&mut self.scopes);
+        let lemma_vars = std::mem::take(&mut self.lemma_vars);
+        let mark = self.asserts.len();
+        self.scopes.push((v.clone(), sort.clone()));
+        // a name starts afresh: how deep the value that holds this one
+        // sits says nothing about how much of this one is written out
+        let depth = std::mem::replace(&mut self.depth, 0);
+        let open = std::mem::replace(&mut self.open_facts, false);
+        let body = self.inv_inner(ty, v.clone(), env);
+        self.depth = depth;
+        self.open_facts = open;
+        self.scopes = outer;
+        self.lemma_vars = lemma_vars;
+        // what building it needed is true of every value as well
+        let extra: Vec<Sx> = self.asserts.drain(mark..).map(|(_, x)| x).collect();
+        self.set_facts.extend(extra);
+        let held = call(&name, vec![v.clone()]);
+        self.set_facts.push(app(
+            "forall",
+            vec![
+                Sx::L(vec![Sx::L(vec![v, sort])]),
+                app(
+                    "!",
+                    vec![eq(held.clone(), body), a(":pattern"), Sx::L(vec![held])],
+                ),
+            ],
+        ));
+        call(&name, vec![x])
     }
 
     /// A record type's rules alone, about the value `x`, without its
@@ -1566,19 +1894,13 @@ impl<'a> Enc<'a> {
     pub fn ex(&mut self, e: &hir::Expr, env: &Env) -> Sx {
         let ty = self.ty_of(e, env);
         match &e.kind {
-            ExprKind::Int(s) => {
-                if let Ok(n) = s.parse::<i64>() {
-                    self.texts.1.insert(n);
-                }
-                a(s.clone())
-            }
+            ExprKind::Int(s) => a(s.clone()),
             ExprKind::Decimal(s) => a(if s.starts_with('.') {
                 format!("0{s}")
             } else {
                 s.clone()
             }),
             ExprKind::String(s) => {
-                self.texts.0.insert(s.clone());
                 if is_id_chars(s) && s.chars().count() <= 128 {
                     self.literals.insert(s.clone());
                 }
@@ -2013,6 +2335,8 @@ impl<'a> Enc<'a> {
                 } else {
                     view
                 };
+                // what its module has proven about it may help
+                self.lemmas_for.insert(def.module);
                 let mut inner = Env::new(def.module, v);
                 inner.targs = targs.clone();
                 for ((n, t), x) in params.iter().zip(vals) {
@@ -2026,6 +2350,9 @@ impl<'a> Enc<'a> {
             None => {
                 // an opaque function: only its trusted lemmas are known
                 self.lemmas_for.insert(def.module);
+                if !targs.is_empty() && !self.targs_seen.contains(&targs) {
+                    self.targs_seen.push(targs.clone());
+                }
                 let sorts: Vec<Sx> = params.iter().map(|(_, t)| self.sort(t)).collect();
                 let ret = match &self.p.def(def).kind {
                     DefKind::Fn(f) => f.ret.subst(&targs),
@@ -2108,6 +2435,10 @@ impl<'a> Enc<'a> {
                     | Builtin::Map
                     | Builtin::Keys
                     | Builtin::Values
+                    | Builtin::ToList
+                    | Builtin::ToSet
+                    | Builtin::Indexed
+                    | Builtin::FlatMap
                     | Builtin::SortedBy
                     | Builtin::Take
                     | Builtin::TakeLast
@@ -2120,6 +2451,25 @@ impl<'a> Enc<'a> {
 
     /// The elements of a collection term.
     fn coll_of_term(&mut self, ty: &Ty, x: Sx) -> Coll {
+        // a list written out: its elements, one by one
+        if matches!(self.base(ty), Ty::List(_))
+            && let Some(es) = written_list(&x)
+        {
+            return Coll {
+                items: es
+                    .into_iter()
+                    .map(|elem| Item {
+                        guard: tru(),
+                        key: None,
+                        elem,
+                    })
+                    .collect(),
+                ordered: Some(x),
+                is_set: false,
+                binder: None,
+                more: Vec::new(),
+            };
+        }
         // a replay's pinned maps have known entries: those, exactly
         let pinned = self.pinned.is_some() && self.enums.contains_key(&x);
         if self.unbounded && !pinned {
@@ -2129,10 +2479,10 @@ impl<'a> Enc<'a> {
             Ty::List(t) => {
                 self.side(app(
                     "<=",
-                    vec![app("seq.len", vec![x.clone()]), int(self.bound as i64)],
+                    vec![app("seq.len", vec![x.clone()]), int(self.list_bound as i64)],
                 ));
                 let _ = t;
-                let items = (0..self.bound)
+                let items = (0..self.list_bound)
                     .map(|i| Item {
                         guard: app("<", vec![int(i as i64), app("seq.len", vec![x.clone()])]),
                         key: None,
@@ -2144,6 +2494,7 @@ impl<'a> Enc<'a> {
                     ordered: Some(x),
                     is_set: false,
                     binder: None,
+                    more: Vec::new(),
                 }
             }
             Ty::Set(_) => {
@@ -2160,6 +2511,7 @@ impl<'a> Enc<'a> {
                     ordered: None,
                     is_set: true,
                     binder: None,
+                    more: Vec::new(),
                 }
             }
             Ty::Map(..) => {
@@ -2176,6 +2528,7 @@ impl<'a> Enc<'a> {
                     ordered: None,
                     is_set: false,
                     binder: None,
+                    more: Vec::new(),
                 }
             }
             _ => Coll {
@@ -2183,6 +2536,7 @@ impl<'a> Enc<'a> {
                 ordered: None,
                 is_set: false,
                 binder: None,
+                more: Vec::new(),
             },
         }
     }
@@ -2236,6 +2590,85 @@ impl<'a> Enc<'a> {
                     c.is_set = matches!(self.base(&ty), Ty::Set(_));
                     return c;
                 }
+                Builtin::ToSet => {
+                    let r = receiver.as_deref().expect("a receiver");
+                    let mut c = self.coll(r, env);
+                    for it in &mut c.items {
+                        it.key = None;
+                    }
+                    c.ordered = None;
+                    c.is_set = true;
+                    return c;
+                }
+                Builtin::ToList => {
+                    let r = receiver.as_deref().expect("a receiver");
+                    let mut c = self.coll(r, env);
+                    match &c.binder {
+                        // each element once
+                        None => c.items = self.distinct_items(&c),
+                        // a set built by `map` may hold one value under
+                        // two bound values, and a list would count both
+                        Some(b) if c.items.iter().any(|it| it.elem != b.var) => {
+                            self.end(&c);
+                            let x = self
+                                .unknown(&ty, "a list of a set built by `map`, without a bound");
+                            return self.coll_of_term(&ty, x);
+                        }
+                        Some(_) => {}
+                    }
+                    for it in &mut c.items {
+                        it.key = None;
+                    }
+                    c.ordered = None;
+                    c.is_set = false;
+                    return c;
+                }
+                Builtin::Indexed => {
+                    // the list as a term, then each position with its
+                    // element
+                    let r = receiver.as_deref().expect("a receiver");
+                    let rt = self.ty_of(r, env);
+                    let x = self.ex(r, env);
+                    let x = self.unwrap_opt(&rt, x);
+                    let mut c = self.coll_of_term(rt.non_null(), x);
+                    let var = c.binder.as_ref().map(|b| b.var.clone());
+                    for (i, it) in c.items.iter_mut().enumerate() {
+                        it.key = Some(var.clone().unwrap_or(int(i as i64)));
+                    }
+                    c.ordered = None;
+                    c.is_set = false;
+                    return c;
+                }
+                Builtin::FlatMap => {
+                    let r = receiver.as_deref().expect("a receiver");
+                    let rt = self.ty_of(r, env);
+                    let outer = self.coll(r, env);
+                    let mut items = Vec::new();
+                    let mut more = outer.more.clone();
+                    for it in &outer.items {
+                        let Some((inner_env, body)) = self.lambda_env(&args[0], it, &rt, env)
+                        else {
+                            continue;
+                        };
+                        let inner = self.coll(body, &inner_env);
+                        more.extend(inner.binder.clone());
+                        more.extend(inner.more.clone());
+                        for x in inner.items {
+                            items.push(Item {
+                                guard: and(vec![it.guard.clone(), x.guard]),
+                                key: None,
+                                elem: x.elem,
+                            });
+                        }
+                    }
+                    return Coll {
+                        items,
+                        ordered: None,
+                        is_set: matches!(self.base(&ty), Ty::Set(_)),
+                        binder: outer.binder,
+                        more,
+                    };
+                }
                 Builtin::ListOf | Builtin::SetOf => {
                     let elem_ty = match self.base(&ty) {
                         Ty::List(t) | Ty::Set(t) => *t,
@@ -2257,6 +2690,7 @@ impl<'a> Enc<'a> {
                         ordered: None,
                         is_set: *op == Builtin::SetOf,
                         binder: None,
+                        more: Vec::new(),
                     };
                 }
                 Builtin::ListEmpty | Builtin::SetEmpty | Builtin::MapEmpty => {
@@ -2265,6 +2699,7 @@ impl<'a> Enc<'a> {
                         ordered: None,
                         is_set: *op == Builtin::SetEmpty,
                         binder: None,
+                        more: Vec::new(),
                     };
                 }
                 Builtin::SortedBy | Builtin::Take | Builtin::TakeLast => {
@@ -2308,8 +2743,22 @@ impl<'a> Enc<'a> {
 
     /// Apply a lambda to one element.
     fn apply(&mut self, lambda: &hir::Expr, it: &Item, coll_ty: &Ty, env: &Env) -> Sx {
+        match self.lambda_env(lambda, it, coll_ty, env) {
+            Some((inner, body)) => self.ex(body, &inner),
+            None => self.unknown(&Ty::Bool, "a lambda of another shape"),
+        }
+    }
+
+    /// A lambda's body, and the scope it is read in for one element.
+    fn lambda_env<'e>(
+        &mut self,
+        lambda: &'e hir::Expr,
+        it: &Item,
+        coll_ty: &Ty,
+        env: &Env,
+    ) -> Option<(Env, &'e hir::Expr)> {
         let ExprKind::Lambda { params, body } = &lambda.kind else {
-            return self.unknown(&Ty::Bool, "an operation without a lambda");
+            return None;
         };
         let (kt, vt) = match self.base(coll_ty.non_null()) {
             Ty::List(t) | Ty::Set(t) => (None, *t),
@@ -2324,9 +2773,9 @@ impl<'a> Enc<'a> {
             }
             ([one], _) if one == "it" => inner.it = Some((it.elem.clone(), vt.clone())),
             ([one], _) => inner.bind(one, it.elem.clone(), vt.clone()),
-            _ => return self.unknown(&Ty::Bool, "a lambda of another shape"),
+            _ => return None,
         }
-        self.ex(body, &inner)
+        Some((inner, body))
     }
 
     /// Element type of a collection type, as lambdas see it.
@@ -2444,6 +2893,29 @@ impl<'a> Enc<'a> {
                 let s = scalar(self);
                 match &args[0].kind {
                     ExprKind::String(p) => match regex::translate(p) {
+                        Some(re) if self.unbounded && self.pinned.is_none() => {
+                            // for proofs each pattern is a name. What it
+                            // means is said only of the texts that are
+                            // written out (see `script`): with the pattern
+                            // itself in sight the solver stalls on
+                            // questions that never needed it. Knowing less
+                            // can cost a proof, never fake one.
+                            let key = re.to_string();
+                            let name = match self.match_names.get(&key) {
+                                Some((n, _)) => n.clone(),
+                                None => {
+                                    self.fresh += 1;
+                                    let name = sym(&format!("matches!{}", self.fresh));
+                                    self.match_names.insert(key, (name.clone(), re));
+                                    self.funs.push(app(
+                                        "declare-fun",
+                                        vec![name.clone(), Sx::L(vec![a("String")]), a("Bool")],
+                                    ));
+                                    name
+                                }
+                            };
+                            call(&name, vec![s])
+                        }
                         Some(re) => app("str.in_re", vec![s, re]),
                         None => self.unknown(&Ty::Bool, "a pattern this version can't translate"),
                     },
@@ -2464,12 +2936,37 @@ impl<'a> Enc<'a> {
                 } else {
                     self.scales.0.push(x.clone());
                 }
+                // for proofs the count has a name, with one fact that says
+                // what it means: written out at every use, the arithmetic
+                // keeps the solver from seeing that two uses are the same
+                let named = self.unbounded && self.pinned.is_none();
+                let of = if named { a("s!") } else { x.clone() };
                 let mut out = int(13);
                 for n in (0..=12).rev() {
-                    let scaled = app("*", vec![x.clone(), a(format!("{}.0", 10_i64.pow(n)))]);
+                    let scaled = app("*", vec![of.clone(), a(format!("{}.0", 10_i64.pow(n)))]);
                     out = ite(app("is_int", vec![scaled]), int(n as i64), out);
                 }
-                out
+                if !named {
+                    return out;
+                }
+                if self.fun_keys.insert("usef.scale".into()) {
+                    self.funs.push(app(
+                        "declare-fun",
+                        vec![a("usef.scale"), Sx::L(vec![a("Real")]), a("Int")],
+                    ));
+                    let held = app("usef.scale", vec![of.clone()]);
+                    self.set_facts.push(app(
+                        "forall",
+                        vec![
+                            Sx::L(vec![Sx::L(vec![of, a("Real")])]),
+                            app(
+                                "!",
+                                vec![eq(held.clone(), out), a(":pattern"), Sx::L(vec![held])],
+                            ),
+                        ],
+                    ));
+                }
+                app("usef.scale", vec![x])
             }
             Builtin::Size => {
                 let r = receiver.expect("a receiver");
@@ -2515,12 +3012,26 @@ impl<'a> Enc<'a> {
                     out.push((it.guard.clone(), p));
                 }
                 if c.binder.is_some() {
-                    let (g, p) = out.pop().expect("one item");
+                    let each = |out: &[(Sx, Sx)]| -> Sx {
+                        and(out
+                            .iter()
+                            .map(|(g, p)| implies(g.clone(), p.clone()))
+                            .collect())
+                    };
+                    let some = |out: &[(Sx, Sx)]| -> Sx {
+                        or(out
+                            .iter()
+                            .map(|(g, p)| and(vec![g.clone(), p.clone()]))
+                            .collect())
+                    };
                     return match op {
-                        Builtin::All => self.wrap(&c, Q::All, implies(g, p)),
-                        Builtin::Any => self.wrap(&c, Q::Any, and(vec![g, p])),
-                        Builtin::None => not(self.wrap(&c, Q::Any, and(vec![g, p]))),
-                        _ => self.count_coll(&c, vec![p], ty),
+                        Builtin::All => self.wrap(&c, Q::All, each(&out)),
+                        Builtin::Any => self.wrap(&c, Q::Any, some(&out)),
+                        Builtin::None => not(self.wrap(&c, Q::Any, some(&out))),
+                        _ => {
+                            let ps = out.into_iter().map(|(_, p)| p).collect();
+                            self.count_coll(&c, ps, ty)
+                        }
                     };
                 }
                 match op {
@@ -2543,6 +3054,10 @@ impl<'a> Enc<'a> {
                 let real = matches!(self.base(ty), Ty::Decimal);
                 let zero = if real { a("0.0") } else { int(0) };
                 let elem_ty = self.elem_ty(&recv_ty);
+                if c.binder.is_some() && !c.single() {
+                    self.end(&c);
+                    return self.unknown(ty, "a sum over what `.flatMap` built, without a bound");
+                }
                 if c.binder.is_some() {
                     let it = c.items[0].clone();
                     let (v, vty) = match args.first() {
@@ -2588,6 +3103,10 @@ impl<'a> Enc<'a> {
             Builtin::Find => {
                 let r = receiver.expect("a receiver");
                 let c = self.coll(r, env);
+                if c.binder.is_some() && !c.single() {
+                    self.end(&c);
+                    return self.unknown(ty, "`.find` over what `.flatMap` built, without a bound");
+                }
                 if c.binder.is_some() {
                     let it = c.items[0].clone();
                     let p = self.apply(&args[0], &it, &recv_ty, env);
@@ -2630,6 +3149,10 @@ impl<'a> Enc<'a> {
             | Builtin::Map
             | Builtin::Keys
             | Builtin::Values
+            | Builtin::ToList
+            | Builtin::ToSet
+            | Builtin::Indexed
+            | Builtin::FlatMap
             | Builtin::ListOf
             | Builtin::SetOf => {
                 let c = self.coll(
@@ -2715,8 +3238,16 @@ impl<'a> Enc<'a> {
                 }
             }
             Ty::Set(_) => {
-                let mut term = Sx::L(vec![Sx::L(vec![a("as"), a("const"), sort]), fls()]);
+                let mut term = Sx::L(vec![Sx::L(vec![a("as"), a("const"), sort.clone()]), fls()]);
+                // each step uses the set so far twice: past a few items it
+                // is given a name, or the term doubles with every item
+                let name = c.items.len() > 4;
                 for it in c.items {
+                    if name {
+                        let named = self.fresh_const("set", sort.clone());
+                        self.side(eq(named.clone(), term));
+                        term = named;
+                    }
                     term = ite(
                         it.guard,
                         app("store", vec![term.clone(), it.elem, tru()]),
@@ -2728,8 +3259,14 @@ impl<'a> Enc<'a> {
             Ty::Map(_, v) => {
                 let opt = Ty::Optional(v);
                 let n = self.none(&opt);
-                let mut term = Sx::L(vec![Sx::L(vec![a("as"), a("const"), sort]), n]);
+                let mut term = Sx::L(vec![Sx::L(vec![a("as"), a("const"), sort.clone()]), n]);
+                let name = c.items.len() > 4;
                 for it in c.items {
+                    if name {
+                        let named = self.fresh_const("map", sort.clone());
+                        self.side(eq(named.clone(), term));
+                        term = named;
+                    }
                     let Some(k) = it.key else {
                         return self.unknown(ty, "a map without keys");
                     };
@@ -2747,7 +3284,7 @@ impl<'a> Enc<'a> {
     fn sorted(&mut self, c: Coll, key: &hir::Expr, coll_ty: &Ty, ty: &Ty, env: &Env) -> Sx {
         let sort = self.sort(ty);
         let r = self.fresh_const("sorted", sort);
-        let n = self.bound;
+        let n = c.items.len();
         let len = app("seq.len", vec![r.clone()]);
         let count = plus(
             c.items
@@ -2835,5 +3372,38 @@ impl<'a> Enc<'a> {
         }
         let _ = elem_ty;
         r
+    }
+}
+
+/// The longest list any contract writes out with `List.of`.
+fn longest_list(p: &Program) -> usize {
+    let mut n = 0;
+    for m in &p.modules {
+        for d in &m.defs {
+            for e in d.exprs() {
+                e.visit(&mut |x| {
+                    if let ExprKind::Builtin {
+                        op: Builtin::ListOf,
+                        args,
+                        ..
+                    } = &x.kind
+                    {
+                        n = n.max(args.len());
+                    }
+                });
+            }
+        }
+    }
+    n
+}
+
+/// Every text written out in a term.
+fn written_texts(x: &Sx, out: &mut BTreeSet<String>) {
+    match x {
+        Sx::A(s) if s.starts_with('"') => {
+            out.insert(s.clone());
+        }
+        Sx::A(_) => {}
+        Sx::L(xs) => xs.iter().for_each(|x| written_texts(x, out)),
     }
 }

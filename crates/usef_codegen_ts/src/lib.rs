@@ -450,6 +450,9 @@ struct Scope {
     /// Inside a fact that runs against a provider: the name it goes by,
     /// for calls to the module's functions without a body.
     provider: Option<String>,
+    /// Inside a function that reaches providers: the name of the argument
+    /// that holds them.
+    ctx: Option<String>,
 }
 
 impl Scope {
@@ -458,6 +461,7 @@ impl Scope {
             it: None,
             vars: HashMap::new(),
             provider: None,
+            ctx: None,
         }
     }
 }
@@ -543,21 +547,15 @@ impl<'a> Emit<'a> {
             self.out.push('\n');
             self.function(f);
         }
-        if m.states.iter().any(|s| s.store.is_none()) {
+        if m.states.iter().any(|s| !s.stored) {
             self.out.push('\n');
             self.line("/** The module's state, read and written only through its store. */");
             self.line("export interface Store {");
-            for s in m.states.iter().filter(|s| s.store.is_none()) {
+            for s in m.states.iter().filter(|s| !s.stored) {
                 let t = self.store_ty(&s.ty);
                 let _ = writeln!(self.out, "  readonly {}: {t};", s.name);
             }
             self.line("}");
-        }
-        for s in &m.states {
-            if let Some(st) = &s.store {
-                self.out.push('\n');
-                self.store_decl(&s.name, st);
-            }
         }
         self.api();
         self.facts();
@@ -620,174 +618,6 @@ impl<'a> Emit<'a> {
                 params.join(", "),
             );
         }
-    }
-
-    /// `function todosStore(db)`: a store block as conversions between the
-    /// state's values and its storage module's cells. Nothing here reads or
-    /// saves: the implementation does, through the storage module.
-    fn store_decl(&mut self, state: &str, st: &StoreDecl) {
-        let provider = self
-            .g
-            .modules
-            .get(st.provider.as_str())
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| st.provider.clone());
-        let sc = Scope::new();
-        let p = |n: &str| format!("{provider}.{n}");
-        let _ = writeln!(
-            self.out,
-            "/**\n * How `{state}` is kept in {provider}, from its store block. These only\n * convert: reading and saving is the implementation's, through {provider}.\n */"
-        );
-        let _ = writeln!(
-            self.out,
-            "export function {state}Store(db: {}) {{",
-            p("Api")
-        );
-        let place = self.ex(&st.place, &sc);
-        let _ = writeln!(self.out, "  const place = {place};");
-        self.line("  const columns = {");
-        for (name, _, x) in &st.columns {
-            let c = self.ex(x, &sc);
-            let _ = writeln!(self.out, "    {}: {c},", ident(name));
-        }
-        self.line("  };");
-        let _ = writeln!(self.out, "  const at = {};", lit(state));
-        let (key_ty, value_ty) = match &st.shape {
-            StoreShape::Records { key, record } => (Some(key.clone()), Some(record.clone())),
-            StoreShape::Values { key, value } => (Some(key.clone()), Some(value.clone())),
-            StoreShape::Keys { key } => (Some(key.clone()), None),
-            StoreShape::Single { value } => (None, Some(value.clone())),
-        };
-        let has = |n: &str| st.columns.iter().any(|(c, _, _)| c == n);
-        if !st.tables {
-            self.line("  return { place, columns };");
-            self.line("}");
-            return;
-        }
-        let cell = p("Cell");
-        let _ = writeln!(
-            self.out,
-            "  /** The cell a row has for a column; a missing one is a defect. */\n  const cell = (row: {}, c: {{ readonly name: {} }}): {cell} => $.present(row.get(c.name) ?? null, `${{at}}.${{c.name}}`);",
-            p("Row"),
-            p("Name"),
-        );
-        // the value a row holds, which `value` and `values` share
-        let fields: Vec<Field> = match (&st.shape, &value_ty) {
-            (StoreShape::Records { .. }, Some(Type::Named { path, args })) => {
-                self.g.fields(path, args).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
-        if let Some(v) = &value_ty {
-            let vt = self.ty(v);
-            let vp = self.parser(v);
-            let vw = self.encoder(v);
-            let read = |n: &str, ty: &Type| -> String {
-                let r = format!("db.read(columns.{n}, cell(row, columns.{n}))");
-                if matches!(ty, Type::Optional(_)) {
-                    r
-                } else {
-                    format!("$.present({r}, `${{at}}.${{columns.{n}.name}}`)")
-                }
-            };
-            let body = match &st.shape {
-                StoreShape::Records { .. } => {
-                    let mut parts = Vec::new();
-                    for f in &fields {
-                        let n = ident(&f.name);
-                        if st.key_fields.contains(&f.name) {
-                            parts.push(format!("{n}: {}", read("key", &Type::Id)));
-                        } else if has(&f.name) {
-                            parts.push(format!("{n}: {}", read(&f.name, &f.ty)));
-                        }
-                    }
-                    format!("{{\n      {},\n    }}", parts.join(",\n      "))
-                }
-                _ => read("value", v),
-            };
-            let _ = writeln!(
-                self.out,
-                "  /** The value a row holds, checked like input at the door. */\n  const value = (row: {}): {vt} =>\n    $.stored({vp}, {vw}, {body} as unknown as {vt}, at);",
-                p("Row")
-            );
-        }
-        self.line("  return {");
-        self.line("    place,");
-        self.line("    columns,");
-        if let (Some(k), true) = (&key_ty, has("key")) {
-            let kt = self.ty(k);
-            let kp = self.parser(k);
-            let kw = self.encoder(k);
-            let _ = writeln!(
-                self.out,
-                "    /** Where the value at a key is kept. */\n    ref: (k: {kt}): {} => ({{ table: place.name, key: db.write(columns.key, k) }}),",
-                p("Ref")
-            );
-            let _ = writeln!(
-                self.out,
-                "    /** The key a ref holds, checked like input at the door. */\n    keyOf: (r: {}): {kt} => $.stored({kp}, {kw}, $.present(db.read(columns.key, r.key), `${{at}} key`) as {kt}, `${{at}} key`),",
-                p("Ref")
-            );
-        }
-        // the row a value is saved as
-        if let Some(k) = &key_ty {
-            let kt = self.ty(k);
-            let mut cells = vec!["[columns.key.name, db.write(columns.key, k)]".to_string()];
-            let vparam = match &value_ty {
-                Some(v) => format!(", v: {}", self.ty(v)),
-                None => String::new(),
-            };
-            match &st.shape {
-                StoreShape::Records { .. } => {
-                    for (name, _, _) in &st.columns {
-                        if name == "key" {
-                            continue;
-                        }
-                        let n = ident(name);
-                        cells.push(format!("[columns.{n}.name, db.write(columns.{n}, v.{n})]"));
-                    }
-                }
-                StoreShape::Values { .. } if has("value") => {
-                    cells.push("[columns.value.name, db.write(columns.value, v)]".into());
-                }
-                _ => {}
-            }
-            let _ = writeln!(
-                self.out,
-                "    /** The row a value is saved as. */\n    row: (k: {kt}{vparam}): {} => new Map([\n      {},\n    ]),",
-                p("Row"),
-                cells.join(",\n      ")
-            );
-        }
-        if let Some(v) = &value_ty {
-            let vt = self.ty(v);
-            self.line(
-                "    /** The value a row holds, checked like input at the door. */\n    value,",
-            );
-            if key_ty.is_some() {
-                let _ = writeln!(
-                    self.out,
-                    "    /** The values of the rows read that are there, in no particular order. */\n    values: (rows: ReadonlyMap<{}, {} | null>): ReadonlyArray<{vt}> =>\n      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),",
-                    p("Ref"),
-                    p("Row")
-                );
-            }
-        }
-        // filters for search, one per column
-        let filter = p("Filter");
-        self.line("    /** The rows whose column holds a value, for search. */");
-        self.line("    where: {");
-        for (name, ty, _) in &st.columns {
-            let n = ident(name);
-            let t = self.ty(ty);
-            let _ = writeln!(
-                self.out,
-                "      {n}: (v: {t}): {filter} => ({{ col: columns.{n}.name, value: db.write(columns.{n}, v) }}),"
-            );
-        }
-        self.line("    },");
-        self.line("  };");
-        self.line("}");
     }
 
     fn store_ty(&mut self, t: &Type) -> String {
@@ -1210,9 +1040,29 @@ impl<'a> Emit<'a> {
             .collect();
         let ret = self.ty(&f.ret);
         let export = if f.is_pub { "export " } else { "" };
+        // a function that reaches providers takes them first
+        let mut params = params;
+        if !f.needs.is_empty() {
+            let parts: Vec<String> = f
+                .needs
+                .iter()
+                .filter_map(|n| {
+                    let m = self.g.modules.get(n.as_str())?;
+                    Some(if n == &self.m.path {
+                        format!("readonly {}: Api", m.name)
+                    } else {
+                        format!("readonly {0}: {0}.Api", m.name)
+                    })
+                })
+                .collect();
+            params.insert(0, format!("ctx: {{ {} }}", parts.join("; ")));
+        }
         match &f.body {
             Some(body) => {
                 let mut sc = Scope::new();
+                if !f.needs.is_empty() {
+                    sc.ctx = Some("ctx".into());
+                }
                 for p in &f.params {
                     sc.vars.insert(p.name.clone(), ident(&p.name));
                 }
@@ -1251,7 +1101,7 @@ impl<'a> Emit<'a> {
             .filter_map(|n| {
                 let m = self.g.modules.get(n.as_str())?;
                 if n == &self.m.path {
-                    if m.states.iter().all(|s| s.store.is_some()) {
+                    if m.states.iter().all(|s| s.stored) {
                         None
                     } else {
                         Some(format!("readonly {}: Store", m.name))
@@ -1588,6 +1438,7 @@ impl<'a> Emit<'a> {
                     it: sc.it.clone(),
                     vars: sc.vars.clone(),
                     provider: sc.provider.clone(),
+                    ctx: sc.ctx.clone(),
                 };
                 let ps: Vec<String> = params
                     .iter()
@@ -1623,6 +1474,7 @@ impl<'a> Emit<'a> {
             it: sc.it.clone(),
             vars: sc.vars.clone(),
             provider: sc.provider.clone(),
+            ctx: sc.ctx.clone(),
         };
         let types: Vec<Type> = match (params.len(), k) {
             (2, Some(k)) => vec![k, v],
@@ -1762,26 +1614,48 @@ impl<'a> Emit<'a> {
             .get(path.module.as_str())
             .is_some_and(|m| m.kind == ModuleKind::Std);
         let own = path.module == self.m.path;
-        if f.body.is_none()
-            && !std
-            && own
-            && let Some(api) = &sc.provider
-        {
-            let api = api.clone();
+        let module = self
+            .g
+            .modules
+            .get(path.module.as_str())
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        if f.body.is_none() && !std {
+            // its provider: the one a fact runs against, or the one the
+            // function was given
+            let api = match (&sc.provider, &sc.ctx) {
+                (Some(api), _) if own => Some(api.clone()),
+                (_, Some(ctx)) => Some(format!("{ctx}.{module}")),
+                _ => None,
+            };
+            let Some(api) = api else {
+                self.errors.push(format!(
+                    "{}.{} has no body and its provider isn't reachable here; only actions can use it",
+                    path.module, path.name
+                ));
+                return "null".into();
+            };
             let mut xs = Vec::new();
             for a in args {
                 xs.push(self.ex(a, sc));
             }
             return format!("{api}.{}({})", ident(&path.name), xs.join(", "));
         }
-        if f.body.is_none() && !std {
-            self.errors.push(format!(
-                "{}.{} has no body and its provider isn't reachable here; only actions can use it",
-                path.module, path.name
-            ));
-            return "null".into();
-        }
         let mut xs = Vec::new();
+        if !f.needs.is_empty() {
+            let own_only = f.needs.len() == 1 && f.needs[0] == self.m.path;
+            match (&sc.ctx, &sc.provider) {
+                (Some(ctx), _) => xs.push(ctx.clone()),
+                (None, Some(api)) if own_only => xs.push(format!("{{ {module}: {api} }}")),
+                _ => {
+                    self.errors.push(format!(
+                        "{}.{} reaches a provider that isn't reachable here; only actions can use it",
+                        path.module, path.name
+                    ));
+                    return "null".into();
+                }
+            }
+        }
         for (a, p) in args.iter().zip(&f.params) {
             let c = self.ex(a, sc);
             let target = self.g.val(&p.ty);
@@ -1931,6 +1805,10 @@ impl<'a> Emit<'a> {
             Builtin::TakeLast => format!("$.takeLast({r}, {})", a[0]),
             Builtin::Keys => format!("$.keys({r})"),
             Builtin::Values => format!("$.valuesOf({r})"),
+            Builtin::ToList => format!("$.toList({r})"),
+            Builtin::ToSet => format!("$.toSet({r})"),
+            Builtin::Indexed => format!("$.indexed({r})"),
+            Builtin::FlatMap => format!("$.flatMap({r}, {})", a[0]),
             Builtin::ListEmpty => {
                 let t = self.ty(ty);
                 format!("([] as {t})")
@@ -2121,7 +1999,7 @@ fn system(g: &Index, s: &System) -> String {
             continue;
         };
         if m.kind == ModuleKind::Module {
-            if m.states.iter().any(|s| s.store.is_none()) {
+            if m.states.iter().any(|s| !s.stored) {
                 ctx_parts.push(format!("readonly {}: {}.Store", m.name, m.name));
             }
         } else {
@@ -2204,7 +2082,7 @@ fn system(g: &Index, s: &System) -> String {
         };
         if m.kind == ModuleKind::External {
             ctx_init.push(format!("{0}: {0}.checked(deps.ctx.{0})", m.name));
-        } else if m.states.iter().any(|s| s.store.is_none()) {
+        } else if m.states.iter().any(|s| !s.stored) {
             ctx_init.push(format!("{0}: deps.ctx.{0}", m.name));
         }
     }

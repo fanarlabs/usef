@@ -24,10 +24,34 @@ jobs:
           node-version: "22"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # the verifier's own tests run beside this, one job per file (below)
+      - run: cargo test --workspace --exclude usef_verify_ts
         env:
           USEF_REQUIRE_Z3: "1"
           USEF_REQUIRE_NODE: "1"
+      # (its reader's unit tests are quick and stay here)
+      - run: cargo test -p usef_verify_ts --lib
+
+  verify:
+    # Each test here is a whole proof attempt on an example (half a
+    # minute to a few minutes), so the files run side by side.
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [booking, calls, library, shop, storage, tickets, tips, verify]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install z3-solver && z3 --version
+      - run: cargo test -p usef_verify_ts --test ${{ matrix.file }}
+        env:
+          USEF_REQUIRE_Z3: "1"
 
   reference:
     # The golden .tokens files must match what the reference parser says.

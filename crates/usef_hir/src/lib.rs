@@ -209,8 +209,8 @@ pub struct ErrorDef {
 #[derive(Debug)]
 pub struct StateDef {
     pub ty: Ty,
-    /// The store block that names this state, if any.
-    pub store: Option<DefId>,
+    /// The store lines whose value reads this state.
+    pub stores: Vec<DefId>,
 }
 
 #[derive(Debug)]
@@ -280,25 +280,19 @@ pub struct MigrationDef {
     pub then: Vec<Expr>,
 }
 
+/// `store P = E`: the place `P` always holds exactly `E`.
 #[derive(Debug)]
 pub struct StoreDef {
-    /// The state this block stores.
+    /// The one state the value reads.
     pub state: DefId,
-    /// The storage module, named after `in`.
+    /// The module the place belongs to.
     pub provider: ModuleId,
     /// The place function, such as `Postgres.table`.
-    pub place: DefId,
-    /// The place's arguments: string literals.
-    pub args: Vec<String>,
-    pub items: Vec<StoreItem>,
-}
-
-#[derive(Debug)]
-pub struct StoreItem {
-    /// A record field, or `key` or `value`.
-    pub name: String,
-    pub expr: Expr,
-    pub span: Span,
+    pub place_fn: DefId,
+    /// The place: a call of that function, which reads its module's state.
+    pub place: Expr,
+    /// The value, read from this module's state.
+    pub value: Expr,
 }
 
 #[derive(Debug)]
@@ -491,6 +485,14 @@ pub enum Builtin {
     TakeLast,
     Keys,
     Values,
+    /// A set as a list, in no promised order.
+    ToList,
+    /// A list as a set.
+    ToSet,
+    /// A list as a map from position (0, 1, ...) to element.
+    Indexed,
+    /// `.map` whose lambda gives a collection, all of them joined.
+    FlatMap,
     Each,
     // collection values
     ListEmpty,
@@ -524,6 +526,10 @@ impl Builtin {
             Builtin::TakeLast => "takeLast",
             Builtin::Keys => "keys",
             Builtin::Values => "values",
+            Builtin::ToList => "toList",
+            Builtin::ToSet => "toSet",
+            Builtin::Indexed => "indexed",
+            Builtin::FlatMap => "flatMap",
             Builtin::Each => "each",
             Builtin::ListEmpty => "List.empty",
             Builtin::ListOf => "List.of",
@@ -565,6 +571,89 @@ impl fmt::Display for ObligationKind {
             ObligationKind::Fits(t) => write!(f, "fits {t:?}"),
             ObligationKind::NonZero => write!(f, "not zero"),
             ObligationKind::Variant(v) => write!(f, "is {v}"),
+        }
+    }
+}
+
+impl Expr {
+    /// Call `f` on this expression and every one inside it.
+    pub fn visit(&self, f: &mut impl FnMut(&Expr)) {
+        f(self);
+        match &self.kind {
+            ExprKind::Call { args, .. } | ExprKind::Construct { args, .. } => {
+                for a in args {
+                    a.visit(f);
+                }
+            }
+            ExprKind::Duration { count, .. } => count.visit(f),
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Is { expr, .. }
+            | ExprKind::Field { expr, .. } => expr.visit(f),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                lhs.visit(f);
+                rhs.visit(f);
+            }
+            ExprKind::If { cond, then, els } => {
+                cond.visit(f);
+                then.visit(f);
+                els.visit(f);
+            }
+            ExprKind::When { error, cond } => {
+                error.visit(f);
+                cond.visit(f);
+            }
+            ExprKind::Index { expr, key } => {
+                expr.visit(f);
+                key.visit(f);
+            }
+            ExprKind::Builtin { receiver, args, .. } => {
+                if let Some(r) = receiver {
+                    r.visit(f);
+                }
+                for a in args {
+                    a.visit(f);
+                }
+            }
+            ExprKind::Lambda { body, .. } => body.visit(f),
+            ExprKind::Eventually { cond, within } => {
+                cond.visit(f);
+                within.visit(f);
+            }
+            ExprKind::Int(_)
+            | ExprKind::Decimal(_)
+            | ExprKind::String(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null
+            | ExprKind::Var(_)
+            | ExprKind::It
+            | ExprKind::State { .. }
+            | ExprKind::Variant { .. }
+            | ExprKind::Error => {}
+        }
+    }
+}
+
+impl Def {
+    /// The expressions a declaration is written with, outermost only.
+    pub fn exprs(&self) -> Vec<&Expr> {
+        match &self.kind {
+            DefKind::Fn(f) => f.body.iter().collect(),
+            DefKind::Rule(r) => vec![&r.expr],
+            DefKind::Lemma(l) => vec![&l.body],
+            DefKind::Action(a) => {
+                let mut out: Vec<&Expr> = a.locals.iter().map(|l| &l.expr).collect();
+                for part in [&a.needs, &a.fails, &a.changes, &a.then] {
+                    out.extend(part.iter().flatten());
+                }
+                if let Some(auto) = &a.auto {
+                    out.extend(&auto.on);
+                    out.push(&auto.within);
+                }
+                out
+            }
+            DefKind::Migration(m) => m.changes.iter().chain(&m.then).collect(),
+            DefKind::Store(s) => vec![&s.place, &s.value],
+            _ => Vec::new(),
         }
     }
 }

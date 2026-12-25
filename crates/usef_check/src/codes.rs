@@ -24,7 +24,6 @@ pub const PRIVATE_IN_PUB: Code = Code("C0104");
 pub const PRIVATE: Code = Code("C0105");
 pub const ALIAS_CYCLE: Code = Code("C0106");
 pub const RECURSION: Code = Code("C0107");
-pub const STORE_PLACEMENT: Code = Code("C0108");
 pub const SLOT_ORDER: Code = Code("C0109");
 
 // ---- names and types (C02xx)
@@ -66,12 +65,10 @@ pub const SLOT_NOT_ALLOWED: Code = Code("C0408");
 // ---- storage (C05xx)
 pub const STORE_STATE: Code = Code("C0501");
 pub const STORE_PROVIDER: Code = Code("C0502");
-pub const STORE_SHAPE: Code = Code("C0503");
-pub const STORE_COLUMN: Code = Code("C0504");
-pub const STORE_NAME_CLASH: Code = Code("C0505");
 pub const PLACE_TAKEN: Code = Code("C0506");
 pub const ONE_STORE: Code = Code("C0507");
 pub const NO_STORE: Code = Code("C0508");
+pub const STORE_FIRST_VALUE: Code = Code("C0509");
 
 // ---- systems (C06xx)
 pub const NOT_EXPOSABLE: Code = Code("C0601");

@@ -22,11 +22,13 @@ pub error TooMany     { limit: Number.Nat }
 
 state tickets : Map<Seat, Ticket>
 
-store tickets in Postgres.table("tickets") {
-  key    = id("seat")
-  seat   = key
-  holder = id("holder_id")
-}
+store Postgres.table("tickets") =
+  tickets.map { (seat, ticket) ->
+    List.of(
+      Postgres.key(seat, Postgres.id("seat")),
+      Postgres.put(ticket.holder, Postgres.id("holder_id"))
+    )
+  }.toSet
 
 rule keyIsSeat = tickets.all { (k, t) -> k == t.seat }
 

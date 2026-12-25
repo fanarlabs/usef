@@ -90,6 +90,33 @@ pub fn and(xs: Vec<Sx>) -> Sx {
     }
 }
 
+/// The facts an `and` joins, or the one fact itself.
+pub fn conjuncts(x: &Sx) -> Vec<Sx> {
+    match x {
+        Sx::L(v) if v.first() == Some(&a("and")) => v[1..].to_vec(),
+        x if *x == tru() => Vec::new(),
+        x => vec![x.clone()],
+    }
+}
+
+/// The elements of a list that is written out (`List.of(a, b)`, or
+/// lists like it joined): every element is known by position.
+pub fn written_list(x: &Sx) -> Option<Vec<Sx>> {
+    let Sx::L(v) = x else { return None };
+    match v.first() {
+        Some(h) if *h == a("seq.unit") && v.len() == 2 => Some(vec![v[1].clone()]),
+        Some(h) if *h == a("seq.++") => {
+            let mut out = Vec::new();
+            for part in &v[1..] {
+                out.extend(written_list(part)?);
+            }
+            Some(out)
+        }
+        Some(h) if *h == a("as") && v.get(1) == Some(&a("seq.empty")) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
 pub fn or(xs: Vec<Sx>) -> Sx {
     let mut out = Vec::new();
     for x in xs {
@@ -138,7 +165,33 @@ pub fn eq(x: Sx, y: Sx) -> Sx {
     if x == y {
         return tru();
     }
-    app("=", vec![x, y])
+    // a value equal to a written-out list: its length and each of its
+    // positions are said outright too. They follow from the equality, so
+    // the meaning is the same, and the solver no longer has to take the
+    // list apart itself (which it often fails to do in time).
+    let spelled = match (written_list(&x), written_list(&y)) {
+        (Some(items), None) if !items.is_empty() => Some((y.clone(), items)),
+        (None, Some(items)) if !items.is_empty() => Some((x.clone(), items)),
+        _ => None,
+    };
+    let whole = app("=", vec![x, y]);
+    let Some((list, items)) = spelled else {
+        return whole;
+    };
+    let mut all = vec![
+        whole,
+        app(
+            "=",
+            vec![app("seq.len", vec![list.clone()]), int(items.len() as i64)],
+        ),
+    ];
+    for (i, item) in items.into_iter().enumerate() {
+        all.push(app(
+            "=",
+            vec![app("seq.nth", vec![list.clone(), int(i as i64)]), item],
+        ));
+    }
+    and(all)
 }
 
 pub fn ite(c: Sx, t: Sx, e: Sx) -> Sx {

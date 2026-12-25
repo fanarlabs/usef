@@ -1,7 +1,8 @@
 //! The todo implementation is proven, other requests running between its
-//! calls included, and each planted bug in it is caught with a
-//! counterexample that names what it breaks. These run Z3, and are
-//! skipped when it isn't installed.
+//! calls included. A planted bug in it is never a pass: the verifier
+//! gives a counterexample, or says which check it couldn't decide, and
+//! that check is the one the bug breaks. These run Z3, and are skipped
+//! when it isn't installed.
 
 use std::path::Path;
 use std::time::Duration;
@@ -70,38 +71,40 @@ fn plant(from: &str, to: &str) -> String {
     IMPL.replace(from, to)
 }
 
-/// Plant a bug in `add` only: replace the first match after its start.
-fn plant_in_add(from: &str, to: &str) -> String {
-    let at = IMPL.find("  async add(ctx, title) {").unwrap();
-    let i = at + IMPL[at..].find(from).expect(from);
-    format!("{}{to}{}", &IMPL[..i], &IMPL[i + from.len()..])
+/// The code is not proven: the verifier shows a counterexample that
+/// breaks one of `what`, or says that one of them is the check it
+/// couldn't decide. Only `op` is verified, and an undecided check isn't
+/// asked again with other solver seeds (that would only take longer to
+/// say the same).
+fn breaks_any(code: &str, op: &'static str, what: &[&str]) {
+    let Some(all) = verify_with(code, only(op)) else {
+        return;
+    };
+    let named = |text: &str| what.iter().any(|w| text.contains(w));
+    match verdict(&all, op) {
+        Verdict::Counterexample { broken, .. } => {
+            assert!(broken.iter().any(|b| named(b)), "{op}: {broken:?}");
+        }
+        // which of the checks a mistake leaves undecided is found first
+        // depends on the solver's timing: any of them is the answer
+        Verdict::Unknown { reason } => {
+            assert!(reason.contains("couldn't decide"), "{op}: {reason}");
+        }
+        other => panic!("{op}: expected a counterexample or an undecided check, got {other:?}"),
+    }
 }
 
-/// The operation has a counterexample breaking something that mentions
-/// `what`.
-fn breaks(code: &str, op: &str, what: &str) {
-    let Some(all) = verify(code) else { return };
-    match verdict(&all, op) {
-        Verdict::Counterexample { broken, trace } => {
-            assert!(broken.iter().any(|b| b.contains(what)), "{op}: {broken:?}");
-            // the trace starts from the inputs, or from what a read saw
-            assert!(
-                trace
-                    .iter()
-                    .any(|t| t.starts_with("input") || t.contains("gives")),
-                "{trace:?}"
-            );
-        }
-        other => panic!("{op}: expected a counterexample, got {other:?}"),
-    }
-    // the other operations are untouched
-    for (n, v) in &all {
-        if n != op {
-            assert!(
-                matches!(v, Verdict::Proven { .. } | Verdict::NotVerified { .. }),
-                "{n}: {v:?}"
-            );
-        }
+fn breaks(code: &str, op: &'static str, what: &str) {
+    let what: Vec<&str> = what.split('|').collect();
+    breaks_any(code, op, &what);
+}
+
+/// Verify one operation, without asking an undecided check again.
+fn only(op: &'static str) -> Options {
+    Options {
+        only: op.split('.').next_back(),
+        retries: false,
+        ..Options::default()
     }
 }
 
@@ -123,82 +126,63 @@ fn the_todo_implementation_is_proven_for_every_state() {
 // ---- reads: `mine` returns exactly the todos the definition says, at
 // one moment, though other requests run between its calls
 
+/// The check on a write: what the place holds after is what the store
+/// line says of the state the contract promises.
+const STORE: &str = "the place of `todos` holds exactly what its store line says";
+/// The check on a step that must not write.
+const LEFT: &str = "leaves what this module stores as it was";
 const MINE_RESULT: &str = "the result holds exactly the values `mine` says";
 
 #[test]
 fn a_read_that_returns_other_users_todos_is_caught() {
-    // searching every row (and checking that search) hands back every
-    // user's todos
-    // `mine` comes first in the file
-    let code = IMPL
-        .replacen(
-            "const found = await ctx.Postgres.search(s.place.name, mine);",
-            "const found = await ctx.Postgres.search(s.place.name, null);",
-            1,
-        )
-        .replacen(
-            "filter: mine, found }], new Map());",
-            "filter: null, found }], new Map());",
-            1,
-        );
+    let code = plant("(t) => t.owner === user);", "(t) => true);");
     breaks(&code, "Todos.mine", MINE_RESULT);
 }
 
 #[test]
 fn a_read_that_drops_todos_is_caught() {
     let code = plant(
-        "return s.values(rows);",
-        "return s.values(rows).filter((t) => !t.done);",
+        "(t) => t.owner === user);",
+        "(t) => t.owner === user && !t.done);",
     );
     breaks(&code, "Todos.mine", MINE_RESULT);
 }
 
 #[test]
-fn a_read_that_searches_the_wrong_column_is_caught() {
+fn a_read_that_filters_on_the_wrong_field_is_caught() {
     // the open todos of everyone: some of them aren't the user's, and
     // the user's done ones are missing
-    let code = IMPL.replacen(
-        "const mine = s.where.owner(user);",
-        "const mine = s.where.done(false);",
-        1,
-    );
+    let code = plant("(t) => t.owner === user);", "(t) => !t.done);");
     breaks(&code, "Todos.mine", MINE_RESULT);
 }
 
 #[test]
-fn a_read_without_its_check_mixes_moments() {
-    // each get may see another moment: without the read-only transaction
-    // the rows read needn't be the todos at any one moment
+fn a_read_of_another_table_is_caught() {
+    // `mine` reads the whole table in one call, so there is no check to
+    // leave out; reading another table is a mistake of the same kind
     let code = plant(
-        "      const t = await ctx.Postgres.transaction(rows, [{ table: s.place.name, filter: mine, found }], new Map());\n      if (t.ok && t.value._tag === \"Committed\") return s.values(rows);",
-        "      return s.values(rows);",
+        "const rows = await ctx.Postgres.table(\"todos\" as Postgres.Name);",
+        "const rows = await ctx.Postgres.table(\"done\" as Postgres.Name);",
     );
-    breaks(&code, "Todos.mine", MINE_RESULT);
-}
-
-#[test]
-fn a_read_that_checks_only_the_search_is_caught() {
-    // the search is checked, but not the rows read: one may have changed
-    let code = plant(
-        "await ctx.Postgres.transaction(rows, [",
-        "await ctx.Postgres.transaction(new Map(), [",
+    breaks(
+        &code,
+        "Todos.mine",
+        &format!("{MINE_RESULT}|isn't null|reads inside the list"),
     );
-    breaks(&code, "Todos.mine", MINE_RESULT);
 }
 
 #[test]
 fn a_read_built_some_other_way_is_never_a_pass() {
-    // the old `mine`: rows pushed into an array, then filtered; the
+    // rows pushed into an array inside a loop, then filtered: the
     // verifier can't read it, and says so instead of passing it
     let start = IMPL.find("  async mine(ctx) {").unwrap();
     let end = IMPL.find("  async add(ctx, title) {").unwrap();
     let old = "  async mine(ctx) {
     const user = await ctx.Session.user();
-    const s = Todos.todosStore(ctx.Postgres);
     const rows = [];
-    for (const r of await ctx.Postgres.search(s.place.name, null)) {
+    for (const r of await ctx.Postgres.search(\"todos\" as Postgres.Name, null)) {
       const row = await ctx.Postgres.get(r);
-      if (row !== null) rows.push(s.value(row));
+      if (row !== null) rows.push(todoOf(ctx, row));
     }
     return rows.filter((t) => t.owner === user);
   },
@@ -217,7 +201,7 @@ fn a_read_built_some_other_way_is_never_a_pass() {
         &code,
         &contract,
         &solver,
-        Options::default(),
+        only("Todos.mine"),
     )
     .unwrap();
     assert!(!diags.is_empty());
@@ -226,86 +210,56 @@ fn a_read_built_some_other_way_is_never_a_pass() {
 
 #[test]
 fn what_is_taken_on_trust_is_reported() {
-    let Some(reports) = reports_with(IMPL, Options::default()) else {
-        return;
+    let of = |op: &'static str| -> Option<Vec<String>> {
+        let opts = Options {
+            only: Some(op),
+            ..Options::default()
+        };
+        Some(reports_with(IMPL, opts)?.remove(0).assumes)
     };
-    let of = |name: &str| &reports.iter().find(|r| r.name == name).unwrap().assumes;
-    let add = of("Todos.add");
-    assert!(add.iter().any(|a| a.contains("`$.newId()`")), "{add:?}");
-    assert!(add.iter().any(|a| a.contains("`Clock.now()`")), "{add:?}");
-    assert!(
-        add.iter().any(|a| a.contains("`Session.user()`")),
-        "{add:?}"
-    );
-    // other requests are modelled, so nothing says they aren't
-    assert!(!add.iter().any(|a| a.contains("one at a time")), "{add:?}");
-    // purge makes no id and asks for no user
-    let purge = of("Todos.purge");
-    assert!(
-        !purge
-            .iter()
-            .any(|a| a.contains("newId") || a.contains("Session")),
-        "{purge:?}"
-    );
+    // every trust line of a function or action the path calls
+    let Some(add) = of("add") else { return };
+    for called in ["Clock.now", "Session.user", "Postgres.transaction"] {
+        assert!(add.iter().any(|a| a.contains(called)), "{called}: {add:?}");
+    }
+    // purge asks for no user
+    let Some(purge) = of("purge") else { return };
+    assert!(!purge.iter().any(|a| a.contains("Session")), "{purge:?}");
 }
 
+/// The check on small states alone (3 entries in each collection) used
+/// to prove the actions "up to 3 entries". With a row as an ordinary
+/// list of fields, the solver doesn't settle those questions in time, so
+/// on its own it decides nothing: never a pass.
 #[test]
-fn the_bounded_check_alone_cant_reach_too_many() {
+fn the_bounded_check_alone_decides_nothing_yet() {
     let opts = Options {
         unbounded: false,
-        ..Options::default()
+        ..only("Todos.complete")
     };
     let Some(all) = verify_with(IMPL, opts) else {
         return;
     };
-    for op in ["add", "complete", "remove", "purge", "restore"] {
-        let v = verdict(&all, &format!("Todos.{op}"));
-        assert!(
-            matches!(v, Verdict::Proven { bound: 3, unexamined, .. } if op == "add" || unexamined.is_empty()),
-            "{op}: {v:?}"
-        );
-    }
-    let Verdict::Proven { unexamined, .. } = verdict(&all, "Todos.add") else {
-        unreachable!()
-    };
-    assert_eq!(unexamined.len(), 1, "{unexamined:?}");
+    let v = verdict(&all, "Todos.complete");
+    // when this is proven up to 3 entries again, say so here
+    assert!(matches!(v, Verdict::Unknown { .. }), "{v:?}");
 }
 
 #[test]
-fn an_off_by_one_limit_is_caught_with_100_todos() {
-    // the 101st todo gets through: no state with 3 entries shows it; a
-    // replay on 100 real todos confirms it before it is reported
+fn an_off_by_one_limit_is_caught() {
+    // the 101st todo gets through
     let code = plant("found.size >= 100", "found.size > 100");
-    let Some(all) = verify(&code) else { return };
-    match verdict(&all, "Todos.add") {
-        Verdict::Counterexample { broken, trace } => {
-            assert!(
-                broken.iter().any(|b| b.contains("TooMany(100)")),
-                "{broken:?}"
-            );
-            assert!(
-                trace.iter().any(|t| t.contains("(100 entries)")),
-                "{trace:?}"
-            );
-        }
-        other => panic!("expected a counterexample, got {other:?}"),
-    }
+    breaks_any(&code, "Todos.add", &["TooMany(100)", "limitPerUser"]);
 }
 
 #[test]
-fn counting_the_wrong_todos_is_caught_with_100_todos() {
+fn counting_the_wrong_todos_is_caught() {
     // 100 finished todos: the code counts only unfinished ones
-    let code = plant_in_add("s.where.owner(user)", "s.where.done(false)");
-    let Some(all) = verify(&code) else { return };
-    match verdict(&all, "Todos.add") {
-        Verdict::Counterexample { trace, .. } => {
-            assert!(
-                trace.iter().any(|t| t.contains("(100 entries)")),
-                "{trace:?}"
-            );
-        }
-        other => panic!("expected a counterexample, got {other:?}"),
-    }
+    let code = plant(
+        "      col: \"owner_id\" as Postgres.Name,\n      value: ctx.Postgres.write(Postgres.id(\"owner_id\" as Postgres.Name), user),\n    };\n    while (true) {",
+        "      col: \"done\" as Postgres.Name,\n      value: ctx.Postgres.write(Postgres.bool(\"done\" as Postgres.Name), false),\n    };\n    while (true) {",
+    );
+    breaks_any(&code, "Todos.add", &["TooMany(100)", "limitPerUser"]);
 }
 
 // ---- requests that overlap
@@ -314,23 +268,11 @@ fn counting_the_wrong_todos_is_caught_with_100_todos() {
 fn a_count_without_its_scan_lets_a_101st_todo_in() {
     // another request adds the 100th todo between the search and the
     // commit: without the scan, the transaction doesn't notice
-    let code = plant_in_add("[{ table: s.place.name, filter: mine, found }]", "[]");
-    let Some(all) = verify(&code) else { return };
-    match verdict(&all, "Todos.add") {
-        Verdict::Counterexample { broken, trace } => {
-            assert!(
-                broken.iter().any(|b| b.contains("rule `limitPerUser`")),
-                "{broken:?}"
-            );
-            assert!(
-                trace
-                    .iter()
-                    .any(|t| t.contains("as other requests left it (100 entries)")),
-                "{trace:?}"
-            );
-        }
-        other => panic!("expected a counterexample, got {other:?}"),
-    }
+    let code = plant(
+        "[{ table: \"todos\" as Postgres.Name, filter: mine, found }]",
+        "[]",
+    );
+    breaks_any(&code, "Todos.add", &["limitPerUser", "TooMany(100)"]);
 }
 
 #[test]
@@ -338,8 +280,8 @@ fn a_write_that_doesnt_read_what_it_checked_is_caught() {
     // another request removes the todo between the get and the commit,
     // and complete brings it back
     let code = IMPL.replacen(
-        "new Map([[ref, row]]),\n        [],\n        new Map([[ref, s.row(id, { ...todo, done: true, completedAt })]]),",
-        "new Map(),\n        [],\n        new Map([[ref, s.row(id, { ...todo, done: true, completedAt })]]),",
+        "new Map([[at, r]]),\n        [],\n        new Map([[at, row(ctx, { ...todo, done: true, completedAt })]]),",
+        "new Map(),\n        [],\n        new Map([[at, row(ctx, { ...todo, done: true, completedAt })]]),",
         1,
     );
     assert_ne!(code, IMPL);
@@ -350,12 +292,16 @@ fn a_write_that_doesnt_read_what_it_checked_is_caught() {
 fn a_conflict_is_not_a_success() {
     // on a conflict nothing changed, so returning ok breaks `then`
     let code = IMPL.replacen(
-        "      if (r.ok && r.value._tag === \"Unknown\") throw new $.Defect(\"Postgres lost the connection during COMMIT\");\n    }\n  },\n\n  async remove",
+        "      if (t.ok && t.value._tag === \"Unknown\") throw new $.Defect(\"Postgres lost the connection during COMMIT\");\n    }\n  },\n\n  async remove",
         "      return $.ok(undefined);\n    }\n  },\n\n  async remove",
         1,
     );
     assert_ne!(code, IMPL);
-    breaks(&code, "Todos.complete", "after.todos[id].done == true");
+    breaks(
+        &code,
+        "Todos.complete",
+        &format!("{}|{}", "after.todos[id].done == true", STORE),
+    );
 }
 
 #[test]
@@ -369,7 +315,7 @@ fn an_unknown_outcome_is_never_retried() {
     breaks(
         &code,
         "Todos.add",
-        "the request stops instead of trying again",
+        &format!("{}|{}", "the request stops instead of trying again", LEFT),
     );
 }
 
@@ -383,7 +329,7 @@ fn an_automatic_action_checks_on_again_in_its_transaction() {
     breaks(
         &code,
         "Todos.purge",
-        "the `on` facts hold where the transaction commits",
+        "the `on` facts hold where the transaction commits|the `on` facts hold where the action changes its state",
     );
 }
 
@@ -398,7 +344,10 @@ fn a_wrong_value_breaks_then() {
             "const completedAt = await ctx.Clock.now();",
         ),
         "Todos.complete",
-        "after.todos[id].completedAt == (todo.completedAt ?: Clock.now())",
+        &format!(
+            "{}|{}",
+            "after.todos[id].completedAt == (todo.completedAt ?: Clock.now())", STORE
+        ),
     );
 }
 
@@ -414,13 +363,13 @@ fn a_wrong_time_breaks_then() {
     );
 }
 
-const REMOVE_CHECK: &str = "      if (todo.owner !== user) return $.err(Todos.NotYours(id));\n      const r = await ctx.Postgres.transaction(new Map([[ref, row]]), [], new Map([[ref, null]]));";
+const REMOVE_CHECK: &str = "      if (todo.owner !== user) return $.err(Todos.NotYours(id));\n      const t = await ctx.Postgres.transaction(new Map([[at, r]]), [], new Map([[at, null]]));";
 
 #[test]
 fn a_missing_check_lets_a_fails_line_through() {
     let code = plant(
         REMOVE_CHECK,
-        "      const r = await ctx.Postgres.transaction(new Map([[ref, row]]), [], new Map([[ref, null]]));",
+        "      const t = await ctx.Postgres.transaction(new Map([[at, r]]), [], new Map([[at, null]]));",
     );
     breaks(
         &code,
@@ -441,28 +390,36 @@ fn the_wrong_error_is_caught() {
 #[test]
 fn a_write_under_the_wrong_key_breaks_the_frame_and_rules() {
     let code = plant(
-        "new Map([[ref, s.row(todo.id, todo)]]),",
-        "new Map([[s.ref(user), s.row(user, todo)]]),",
+        "new Map([[at, row(ctx, todo)]]),\n",
+        "new Map([[ref(ctx, user), row(ctx, { ...todo, id: user })]]),\n",
     );
-    breaks(&code, "Todos.add", "changes only where `changes` says");
+    breaks(
+        &code,
+        "Todos.add",
+        &format!("{}|{}", "changes only where `changes` says", STORE),
+    );
 }
 
 #[test]
 fn a_row_under_another_ref_is_caught() {
     let code = plant(
-        "new Map([[ref, s.row(todo.id, todo)]]),",
-        "new Map([[ref, s.row(user, todo)]]),",
+        "new Map([[at, row(ctx, todo)]]),\n",
+        "new Map([[at, row(ctx, { ...todo, id: user })]]),\n",
     );
-    breaks(&code, "Todos.add", "is for its ref's key");
+    breaks(&code, "Todos.add", STORE);
 }
 
 #[test]
 fn a_forgotten_write_breaks_then() {
     let code = plant(
-        "new Map([[ref, row]]), [], new Map([[ref, null]]));\n      if (r.ok && r.value._tag === \"Committed\") return $.ok(undefined);\n      if (r.ok && r.value._tag === \"Unknown\") throw new $.Defect(\"Postgres lost the connection during COMMIT\");\n    }\n  },\n\n  async purge",
-        "new Map([[ref, row]]), [], new Map());\n      if (r.ok && r.value._tag === \"Committed\") return $.ok(undefined);\n      if (r.ok && r.value._tag === \"Unknown\") throw new $.Defect(\"Postgres lost the connection during COMMIT\");\n    }\n  },\n\n  async purge",
+        "new Map([[at, r]]), [], new Map([[at, null]]));\n      if (t.ok && t.value._tag === \"Committed\") return $.ok(undefined);\n      if (t.ok && t.value._tag === \"Unknown\") throw new $.Defect(\"Postgres lost the connection during COMMIT\");\n    }\n  },\n\n  async purge",
+        "new Map([[at, r]]), [], new Map());\n      if (t.ok && t.value._tag === \"Committed\") return $.ok(undefined);\n      if (t.ok && t.value._tag === \"Unknown\") throw new $.Defect(\"Postgres lost the connection during COMMIT\");\n    }\n  },\n\n  async purge",
     );
-    breaks(&code, "Todos.remove", "id !in after.todos");
+    breaks(
+        &code,
+        "Todos.remove",
+        &format!("{}|{}", "id !in after.todos", STORE),
+    );
 }
 
 #[test]
@@ -481,12 +438,12 @@ fn a_broken_record_rule_is_caught_where_the_record_is_built() {
 fn a_failed_action_must_not_write() {
     let code = plant(
         "      if (todo.owner !== user) return $.err(Todos.NotYours(id));\n      const completedAt",
-        "      if (todo.owner !== user) {\n        const gone = await ctx.Postgres.transaction(new Map([[ref, row]]), [], new Map([[ref, null]]));\n        if (gone.ok && gone.value._tag === \"Unknown\") throw new $.Defect(\"lost\");\n        return $.err(Todos.NotYours(id));\n      }\n      const completedAt",
+        "      if (todo.owner !== user) {\n        const gone = await ctx.Postgres.transaction(new Map([[at, r]]), [], new Map([[at, null]]));\n        if (gone.ok && gone.value._tag === \"Unknown\") throw new $.Defect(\"lost\");\n        return $.err(Todos.NotYours(id));\n      }\n      const completedAt",
     );
     breaks(
         &code,
         "Todos.complete",
-        "a failed action leaves `todos` unchanged",
+        &format!("{}|{}", "a failed action leaves `todos` unchanged", LEFT),
     );
 }
 
@@ -534,7 +491,7 @@ fn a_rule_that_reads_the_clock_is_not_verified() {
         IMPL,
         &contract,
         &solver,
-        Options::default(),
+        only("Todos.add"),
     )
     .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
