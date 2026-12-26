@@ -169,6 +169,10 @@ struct Datatype {
 
 pub const SCALE_LOOSE: &str = "`.scale` beyond 12 decimal places";
 
+/// The note left when a value sits too deep for its type's facts to be
+/// written out as something known.
+pub const DEPTH_LOOSE: &str = "the facts of a type nested more than 12 deep";
+
 #[allow(missing_debug_implementations)]
 pub struct Enc<'a> {
     pub p: &'a Program,
@@ -1534,9 +1538,17 @@ impl<'a> Enc<'a> {
     /// field types, and the core types' ranges.
     pub fn inv(&mut self, ty: &Ty, x: Sx, env: &Env) -> Sx {
         self.depth += 1;
-        let r = if self.depth > 6 && !self.open_facts {
+        // where a proof is looked for, less is written out: a fact left
+        // out can't make a proof wrong. Where an example may come, it can
+        // make the example one of a value that breaks its own type.
+        let exact = !self.unbounded || self.pinned.is_some();
+        let deep = self.depth > if exact { 12 } else { 6 };
+        let r = if deep && !self.open_facts {
             // too deep to write out: as something known, leaving the rest
-            // out only loses facts
+            // out only loses facts, and an example is then not a sure one
+            if exact && !self.plain(ty) {
+                self.approx.insert(DEPTH_LOOSE.into());
+            }
             tru()
         } else if self.depth > 6 && self.open_facts && self.names_facts(ty) {
             // as something to prove nothing may be dropped: a
@@ -1552,6 +1564,21 @@ impl<'a> Enc<'a> {
         };
         self.depth -= 1;
         r
+    }
+
+    /// Whether a type says nothing of its values beyond their sort.
+    fn plain(&self, ty: &Ty) -> bool {
+        matches!(
+            ty,
+            Ty::Int
+                | Ty::Decimal
+                | Ty::String
+                | Ty::Bool
+                | Ty::Null
+                | Ty::Any
+                | Ty::Error
+                | Ty::Param { .. }
+        )
     }
 
     /// The facts of a type about `x`, written out even where `inv` would
