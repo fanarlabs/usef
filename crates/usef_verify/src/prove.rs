@@ -400,6 +400,9 @@ impl Verifier<'_> {
         if std::env::var_os("USEF_DEBUG_VERIFY").is_some() {
             eprintln!("{name}: every path checked");
         }
+        // a counterexample on any path is the answer; failing that, the
+        // first path left undecided
+        let mut open: Option<Verdict> = None;
         for (r, outcome) in paths.iter().zip(checked) {
             let (size, answer, undecided) = match outcome {
                 Checked::Proven => continue,
@@ -441,12 +444,12 @@ impl Verifier<'_> {
                 // undecided for bigger states, that is no pass
                 Answer::Unreachable if undecided.is_some() => {
                     let check = undecided.unwrap_or_default();
-                    return Ok(Ok(Verdict::Unknown {
+                    open.get_or_insert(Verdict::Unknown {
                         reason: format!(
                             "{}: no state with up to {} entries gets here, and for bigger ones the solver couldn't decide: {check}",
                             r.what, self.opts.bound
                         ),
-                    }));
+                    });
                 }
                 Answer::Unreachable => unexamined.push(r.what.clone()),
                 Answer::Breaks { broken, trace } => {
@@ -459,11 +462,14 @@ impl Verifier<'_> {
                         Some(check) => format!("{reason}: {check}"),
                         None => reason,
                     };
-                    return Ok(Ok(Verdict::Unknown {
+                    open.get_or_insert(Verdict::Unknown {
                         reason: format!("{}: {reason}", r.what),
-                    }));
+                    });
                 }
             }
+        }
+        if let Some(v) = open {
+            return Ok(Ok(v));
         }
         let unchecked = self.unchecked.take();
         if !unchecked.is_empty() {
@@ -3385,9 +3391,18 @@ impl<'a> Run<'_, 'a> {
     }
 
     /// The goals raised since `from`, while a function ran for any one
-    /// element of a collection: each must hold for every element.
+    /// element of a collection: each must hold for every element. For a
+    /// listed element, which may be a place nothing is held at, each must
+    /// hold when something is.
     fn close_goals(&mut self, from: usize, binder: Option<&(Sx, Sx)>, guard: &Sx) {
-        let Some((var, sort)) = binder else { return };
+        let Some((var, sort)) = binder else {
+            if guard.to_string() != "true" {
+                for g in &mut self.goals[from..] {
+                    g.1 = sx::implies(guard.clone(), g.1.clone());
+                }
+            }
+            return;
+        };
         for i in from..self.goals.len() {
             let x = self.goals[i].1.clone();
             let all = self.e.forall(var, sort, sx::implies(guard.clone(), x));
@@ -4075,6 +4090,177 @@ fn solve(solver: &usef_solver::Solver, r: &PathResult) -> Result<Answer, usef_so
         stop_all();
         answer
     })
+    .and_then(|answer| match answer {
+        Answer::Unknown(_) => Ok(example(solver, r)?.unwrap_or(answer)),
+        _ => Ok(answer),
+    })
+}
+
+/// How long the second solver may look for an example, and how long it
+/// may take to check the one it found.
+const EXAMPLE_TIME: std::time::Duration = std::time::Duration::from_secs(300);
+const SECOND_LOOK: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// An example for a path Z3 couldn't decide, from cvc5 when it is
+/// installed. `None` when there is no second solver or it settles nothing.
+///
+/// Z3 is asked the question with its trusted facts as "for every"; on
+/// states held in an outside module it then finds neither a proof nor an
+/// example. Here every such fact is stated for each value in the question
+/// it applies to ([`usef_logic::ground`]), which says less than the
+/// question, never more. So "no example" is final. An example is only a
+/// candidate, since a fact may apply to a value nothing stated it for:
+/// its values go back into the question as asked, facts in full, and one
+/// the solver refutes there is thrown away.
+fn example(
+    solver: &usef_solver::Solver,
+    r: &PathResult,
+) -> Result<Option<Answer>, usef_solver::NotFound> {
+    use usef_solver::Answer as A;
+    let debug = std::env::var_os("USEF_DEBUG_VERIFY").is_some();
+    let Some(cvc5) = solver.cvc5(EXAMPLE_TIME) else {
+        return Ok(None);
+    };
+    // The question to find an example of. When it is loose only in
+    // `.scale`, numbers are kept to 12 places, where `.scale` is exact:
+    // an example is then a real one, and "no example" says nothing of
+    // longer numbers.
+    let at = r
+        .script_full
+        .rfind("(check-sat)")
+        .unwrap_or(r.script_full.len());
+    let (question, narrowed) = match (&r.approx[..], &r.exact_scales) {
+        ([], _) => (r.script_full[..at].to_string(), false),
+        ([only], Some(exact)) if only == usef_logic::enc::SCALE_LOOSE => {
+            (format!("{}{exact}", &r.script_full[..at]), true)
+        }
+        _ => {
+            if debug {
+                eprintln!("{}: example: not looked for, loose: {:?}", r.what, r.approx);
+            }
+            return Ok(None);
+        }
+    };
+    let t0 = std::time::Instant::now();
+    let Some(g) = usef_logic::ground::ground(&format!("{question}(check-sat)\n")) else {
+        if debug {
+            eprintln!("{}: example: the facts can't be stated by value", r.what);
+        }
+        return Ok(None);
+    };
+    // values that can be written back: not maps, and no value of a type
+    // the question only names
+    let pins: Vec<&str> = g
+        .consts
+        .iter()
+        .filter(|(_, sort)| !matches!(sort, Sx::L(xs) if xs.first() == Some(&sx::a("Array"))))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    let mut script = format!("{}(check-sat)\n", g.before_check);
+    if !r.lazy.is_empty() {
+        let ids: Vec<String> = r
+            .lazy
+            .iter()
+            .flat_map(|(ok, x)| [ok.to_string(), x.to_string()])
+            .collect();
+        script.push_str(&format!(
+            "(echo \"--ids--\")\n(get-value ({}))\n",
+            ids.join(" ")
+        ));
+    }
+    let terms = value_terms(r);
+    script.push_str(&format!(
+        "(echo \"--values--\")\n(get-value ({}))\n(echo \"--pins--\")\n(get-value ({}))\n",
+        terms.join(" "),
+        pins.join(" ")
+    ));
+    let text = cvc5.run(&script)?;
+    if debug {
+        let _ = std::fs::write(
+            std::env::temp_dir().join(format!(
+                "usef-verify-{}-example.smt2",
+                r.what.replace(' ', "_")
+            )),
+            &script,
+        );
+        eprintln!(
+            "{}: example ({} facts by value): {} ({:?})",
+            r.what,
+            g.instances,
+            text.lines().next().unwrap_or(""),
+            t0.elapsed()
+        );
+    }
+    match usef_solver::parse_answer(&text) {
+        A::Unsat { .. } if !narrowed => return Ok(Some(Answer::Holds)),
+        A::Unsat { .. } | A::Unknown { .. } => return Ok(None),
+        A::Sat => {}
+    }
+    if !r.lazy.is_empty() && !ids_ok(&text, r.lazy.len()) {
+        return Ok(None);
+    }
+    let (Some(values), Some(pinned)) = (
+        answers(&text, "--values--", &terms),
+        answers(&text, "--pins--", &pins),
+    ) else {
+        return Ok(None);
+    };
+    // the second look: the question as asked, at the example's values
+    let mut again = question;
+    for (name, value) in &pinned {
+        if !writable(value) {
+            continue;
+        }
+        again.push_str(&format!("(assert (= {name} {value}))\n"));
+    }
+    again.push_str("(check-sat)\n");
+    let t1 = std::time::Instant::now();
+    let second = usef_solver::parse_answer(&cvc5.with_timeout(SECOND_LOOK).run(&again)?);
+    if debug {
+        eprintln!("{}: second look: {second:?} ({:?})", r.what, t1.elapsed());
+    }
+    match second {
+        A::Unsat { .. } => return Ok(None),
+        // a question the solver won't read checks nothing
+        A::Unknown { reason } if reason.contains("rejected") => return Ok(None),
+        _ => {}
+    }
+    Ok(Some(breaks(r, &values)))
+}
+
+/// The values printed after `marker`, one per term asked, under the
+/// terms as they were asked (a solver may print a name another way).
+fn answers<T: AsRef<str>>(text: &str, marker: &str, asked: &[T]) -> Option<Vec<(Sx, Sx)>> {
+    let body: String = text
+        .lines()
+        .skip_while(|l| !l.contains(marker))
+        .skip(1)
+        .take_while(|l| !l.trim_start().starts_with("\"--") && !l.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let Sx::L(pairs) = sx::parse(body.trim())? else {
+        return None;
+    };
+    if pairs.len() != asked.len() {
+        return None;
+    }
+    asked
+        .iter()
+        .zip(pairs)
+        .map(|(t, p)| match p {
+            Sx::L(mut kv) if kv.len() == 2 => Some((Sx::A(t.as_ref().to_string()), kv.pop()?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a model value can be written into a script: no value the
+/// solver made up for a type the script only names (`@Cell_4`).
+fn writable(v: &Sx) -> bool {
+    match v {
+        Sx::A(s) => !s.trim_start_matches('|').starts_with('@'),
+        Sx::L(xs) => xs.iter().all(writable),
+    }
 }
 
 /// What is known of a path that wasn't proven for every size: the size
@@ -4472,7 +4658,14 @@ fn size_hints(r: &PathResult, bound: usize) -> Vec<usize> {
 
 /// What to print after a check to show a counterexample.
 fn value_queries(r: &PathResult) -> String {
-    let mut extra = String::from("(echo \"--values--\")\n");
+    format!(
+        "(echo \"--values--\")\n(get-value ({}))\n",
+        value_terms(r).join(" ")
+    )
+}
+
+/// The terms whose values show a counterexample, in the order asked.
+fn value_terms(r: &PathResult) -> Vec<String> {
     let mut terms = Vec::new();
     for (g, _) in &r.goals {
         terms.push(g.clone());
@@ -4485,8 +4678,7 @@ fn value_queries(r: &PathResult) -> String {
             terms.extend([p.to_string(), k.to_string(), v.to_string()]);
         }
     }
-    extra.push_str(&format!("(get-value ({}))\n", terms.join(" ")));
-    extra
+    terms
 }
 
 /// The `(get-value ..)` pairs printed after the marker.
@@ -4658,6 +4850,11 @@ fn pretty(v: &Sx) -> String {
     match v {
         Sx::A(s) => {
             let s = s.trim_matches('|');
+            if let Some((_, n)) = s.rsplit_once("!val!")
+                && n.chars().all(|c| c.is_ascii_digit())
+            {
+                return opaque(s);
+            }
             if s.starts_with("none ") {
                 "null".into()
             } else if let Some(name) = ctor_name(s) {
@@ -4674,6 +4871,32 @@ fn pretty(v: &Sx) -> String {
             if h == "-" && xs.len() == 2 {
                 return format!("-{}", pretty(&xs[1]));
             }
+            // a list, as either solver writes one
+            if let Some(items) = list_items(v) {
+                let items: Vec<String> = items.iter().map(|x| pretty(x)).collect();
+                return format!("[{}]", items.join(", "));
+            }
+            // a value of a type the contract only names: cvc5 writes
+            // `(as @Cell_4 Cell)`
+            if h == "as"
+                && xs.len() == 3
+                && let Sx::A(name) = &xs[1]
+                && let Some(made) = name.trim_matches('|').strip_prefix('@')
+            {
+                return opaque(made);
+            }
+            // a record without a name of its own: `{a:T,b:U}.mk`
+            if let Some(fields) = h.strip_suffix("}.mk").and_then(|r| r.strip_prefix('{')) {
+                let names = field_names(fields);
+                if names.len() == xs.len() - 1 {
+                    let parts: Vec<String> = names
+                        .iter()
+                        .zip(&xs[1..])
+                        .map(|(n, x)| format!("{n}: {}", pretty(x)))
+                        .collect();
+                    return format!("{{{}}}", parts.join(", "));
+                }
+            }
             if h.starts_with("some ") && xs.len() == 2 {
                 return pretty(&xs[1]);
             }
@@ -4687,6 +4910,61 @@ fn pretty(v: &Sx) -> String {
             v.to_string()
         }
     }
+}
+
+/// The items of a written-out list: `seq.unit`s joined by `seq.++`, or
+/// the empty list.
+fn list_items(v: &Sx) -> Option<Vec<&Sx>> {
+    let Sx::L(xs) = v else { return None };
+    match xs.first()? {
+        Sx::A(h) if h == "seq.unit" && xs.len() == 2 => Some(vec![&xs[1]]),
+        Sx::A(h) if h == "seq.++" => {
+            let mut out = Vec::new();
+            for x in &xs[1..] {
+                out.extend(list_items(x)?);
+            }
+            Some(out)
+        }
+        Sx::A(h) if h == "as" && xs.get(1) == Some(&sx::a("seq.empty")) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+/// A made-up value of a type the contract only names, such as a stored
+/// cell: `Postgres.Cell_4` (cvc5) or `Postgres.Cell!val!4` (Z3) is shown
+/// as `‹Cell 4›`. Only whether two of them are the same matters.
+fn opaque(made: &str) -> String {
+    let (ty, n) = match made.rsplit_once("!val!") {
+        Some(x) => x,
+        None => match made.rsplit_once('_') {
+            Some(x) => x,
+            None => return format!("‹{made}›"),
+        },
+    };
+    let ty = ty.rsplit('.').next().unwrap_or(ty);
+    format!("‹{ty} {n}›")
+}
+
+/// The field names of `a:T,b:(Seq {c:U,d:V}),e:W`: those outside every
+/// bracket.
+fn field_names(fields: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut depth = 0usize;
+    let mut start = Some(0);
+    for (i, c) in fields.char_indices() {
+        match c {
+            '{' | '(' => depth += 1,
+            '}' | ')' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => {
+                if let Some(s) = start.take() {
+                    names.push(fields[s..i].to_string());
+                }
+            }
+            ',' if depth == 0 => start = Some(i + 1),
+            _ => {}
+        }
+    }
+    names
 }
 
 fn ctor_name(s: &str) -> Option<String> {

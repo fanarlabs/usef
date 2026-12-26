@@ -49,9 +49,17 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install z3-solver && z3 --version
+      # the second solver, which finds the examples for wrong code
+      - name: Install cvc5
+        run: |
+          curl -fsSL -o cvc5.zip https://github.com/cvc5/cvc5/releases/download/cvc5-1.5.0/cvc5-Linux-x86_64-static.zip
+          echo "1627d6a1debbb64d1f7ae3659233d8e14e1ac53db22c1f4e5663da8972ddd6a6  cvc5.zip" | sha256sum -c
+          unzip -q cvc5.zip -d "$RUNNER_TEMP"
+          echo "USEF_CVC5=$RUNNER_TEMP/cvc5-Linux-x86_64-static/bin/cvc5" >> "$GITHUB_ENV"
       - run: cargo test -p usef_verify_ts --test ${{ matrix.file }}
         env:
           USEF_REQUIRE_Z3: "1"
+          USEF_REQUIRE_CVC5: "1"
 
   reference:
     # The golden .tokens files must match what the reference parser says.

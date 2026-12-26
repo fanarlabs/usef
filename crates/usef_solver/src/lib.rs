@@ -6,7 +6,10 @@
 //!
 //! Keeping the solver out of process means the compiler builds without
 //! Z3's C library, a crash or runaway in the solver can't take the
-//! compiler down, and a second solver (cvc5) can be added the same way.
+//! compiler down, and a second solver is run the same way: cvc5, when it
+//! is installed (`cvc5` on the `PATH`, or the path in `USEF_CVC5`), is
+//! asked for examples Z3 can't find. Nothing needs it: without it those
+//! questions stay undecided.
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -44,8 +47,16 @@ impl std::fmt::Display for NotFound {
     }
 }
 
+/// Which program a [`Solver`] runs; they take different arguments.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Z3,
+    Cvc5,
+}
+
 #[derive(Clone, Debug)]
 pub struct Solver {
+    kind: Kind,
     program: String,
     timeout: Duration,
     /// Set to stop the solver early.
@@ -57,15 +68,43 @@ impl Solver {
     pub fn z3(timeout: Duration) -> Solver {
         let program = std::env::var("USEF_Z3").unwrap_or_else(|_| "z3".to_string());
         Solver {
+            kind: Kind::Z3,
             program,
             timeout,
             cancel: None,
         }
     }
 
+    /// cvc5 from `USEF_CVC5` or the `PATH`, when it can be run: `None`
+    /// when it isn't installed (`USEF_CVC5=off` says not to look). It is
+    /// stopped by the same flag as `self`.
+    pub fn cvc5(&self, timeout: Duration) -> Option<Solver> {
+        use std::sync::OnceLock;
+        static FOUND: OnceLock<Option<String>> = OnceLock::new();
+        let program = FOUND
+            .get_or_init(|| {
+                let program = std::env::var("USEF_CVC5").unwrap_or_else(|_| "cvc5".to_string());
+                if program == "off" || program.is_empty() {
+                    return None;
+                }
+                let out = Command::new(&program).arg("--version").output().ok()?;
+                String::from_utf8_lossy(&out.stdout)
+                    .contains("cvc5")
+                    .then_some(program)
+            })
+            .clone()?;
+        Some(Solver {
+            kind: Kind::Cvc5,
+            program,
+            timeout,
+            cancel: self.cancel.clone(),
+        })
+    }
+
     /// The same solver with another time limit.
     pub fn with_timeout(&self, timeout: Duration) -> Solver {
         Solver {
+            kind: self.kind,
             program: self.program.clone(),
             timeout,
             cancel: self.cancel.clone(),
@@ -113,8 +152,25 @@ impl Solver {
             return Ok("unknown\n".into());
         };
         let secs = self.timeout.as_secs().max(1);
+        let args = match self.kind {
+            Kind::Z3 => vec![
+                "-in".to_string(),
+                "-smt2".to_string(),
+                format!("-T:{}", secs + 2),
+            ],
+            // cvc5 reads its input from stdin when given no file
+            Kind::Cvc5 => vec![
+                "--lang=smt2".to_string(),
+                "--arrays-exp".to_string(),
+                "--produce-models".to_string(),
+                // not for the cores: with it cvc5 finds its examples in
+                // about half the time
+                "--produce-unsat-cores".to_string(),
+                format!("--tlimit={}", self.timeout.as_millis()),
+            ],
+        };
         let mut child = Command::new(&self.program)
-            .args(["-in", "-smt2", &format!("-T:{}", secs + 2)])
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -123,7 +179,10 @@ impl Solver {
                 tried: self.program.clone(),
                 error: e.to_string(),
             })?;
-        let header = format!("(set-option :timeout {})\n", self.timeout.as_millis());
+        let header = match self.kind {
+            Kind::Z3 => format!("(set-option :timeout {})\n", self.timeout.as_millis()),
+            Kind::Cvc5 => "(set-logic ALL)\n".to_string(),
+        };
         {
             let stdin = child.stdin.as_mut().expect("stdin is piped");
             // a solver that exits early closes the pipe; its output says why
@@ -355,6 +414,7 @@ pub fn parse_answer(text: &str) -> Answer {
         if line.starts_with("(error")
             && !line.contains("unsat core is not available")
             && !line.contains("model is not available")
+            && !line.contains("cannot get value unless after")
         {
             errors.push(line.to_string());
         }

@@ -64,6 +64,10 @@ fn plant(from: &str, to: &str) -> String {
 /// Only `op` is verified, and an undecided check isn't asked again with
 /// other solver seeds (that would only take longer to say the same).
 fn breaks(code: &str, op: &'static str, what: &str) {
+    check(code, op, what, true);
+}
+
+fn check(code: &str, op: &'static str, what: &str, example: bool) {
     let Some((all, diags)) = verify_with_problems(code, only(op)) else {
         return;
     };
@@ -79,9 +83,25 @@ fn breaks(code: &str, op: &'static str, what: &str) {
         // depends on the solver's timing: any of them is the answer
         Verdict::Unknown { reason } => {
             assert!(reason.contains("couldn't decide"), "{op}: {reason}");
+            assert!(
+                !(example && examples()),
+                "{op}: expected a counterexample: {reason}"
+            );
         }
         other => panic!("{op}: expected a counterexample or an undecided check, got {other:?}"),
     }
+}
+
+/// Whether cvc5 is installed: the second solver, which finds the example
+/// for wrong code.
+fn examples() -> bool {
+    let z3 = usef_solver::Solver::z3(Duration::from_secs(1));
+    let found = z3.cvc5(Duration::from_secs(1)).is_some();
+    assert!(
+        found || std::env::var_os("USEF_REQUIRE_CVC5").is_none(),
+        "cvc5 not found"
+    );
+    found
 }
 
 /// Verify one operation, without asking an undecided check again.
