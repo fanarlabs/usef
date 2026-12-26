@@ -470,7 +470,7 @@ pub fn parse_answer(text: &str) -> Answer {
             reason: "the solver couldn't decide".into(),
         },
         Some("timeout") => Answer::Unknown {
-            reason: "the solver ran out of time".into(),
+            reason: "the solver couldn't decide in time".into(),
         },
         Some(other) => Answer::Unknown {
             reason: format!("unexpected solver output: {other}"),
