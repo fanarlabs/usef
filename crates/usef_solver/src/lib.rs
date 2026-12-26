@@ -183,13 +183,15 @@ impl Solver {
             Kind::Z3 => format!("(set-option :timeout {})\n", self.timeout.as_millis()),
             Kind::Cvc5 => "(set-logic ALL)\n".to_string(),
         };
-        {
-            let stdin = child.stdin.as_mut().expect("stdin is piped");
+        // The script is written from a thread of its own: a solver may
+        // start on a check before it has read what follows it, and a
+        // write that waits for it would keep this one from stopping it.
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let input = format!("{header}{script}");
+        let writer = std::thread::spawn(move || {
             // a solver that exits early closes the pipe; its output says why
-            let _ = stdin.write_all(header.as_bytes());
-            let _ = stdin.write_all(script.as_bytes());
-        }
-        drop(child.stdin.take());
+            let _ = stdin.write_all(input.as_bytes());
+        });
         let mut stdout = child.stdout.take().expect("stdout is piped");
         let reader = std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -220,6 +222,7 @@ impl Solver {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        let _ = writer.join();
         let out = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
         if cancelled {
             return Ok("unknown\n".into());
