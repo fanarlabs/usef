@@ -463,10 +463,18 @@ fn a_failed_action_must_not_write() {
         "      if (todo.owner !== user) return $.err(Todos.NotYours(id));\n      const completedAt",
         "      if (todo.owner !== user) {\n        const gone = await ctx.Postgres.transaction(new Map([[at, r]]), [], new Map([[at, null]]));\n        if (gone.ok && gone.value._tag === \"Unknown\") throw new $.Defect(\"lost\");\n        return $.err(Todos.NotYours(id));\n      }\n      const completedAt",
     );
+    // the write can also meet a conflict: the answer is then given at
+    // that moment, when another request may have made the todo the
+    // user's, and `NotYours` is no longer the error that fires
     breaks(
         &code,
         "Todos.complete",
-        &format!("{}|{}", "a failed action leaves `todos` unchanged", LEFT),
+        &format!(
+            "{}|{}|{}",
+            "a failed action leaves `todos` unchanged",
+            LEFT,
+            "`NotYours` is the error of the first `fails` line that fires"
+        ),
     );
 }
 
