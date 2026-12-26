@@ -169,6 +169,10 @@ struct Datatype {
 
 pub const SCALE_LOOSE: &str = "`.scale` beyond 12 decimal places";
 
+/// The note left when a value sits too deep for its type's facts to be
+/// written out as something known.
+pub const DEPTH_LOOSE: &str = "the facts of a type nested more than 12 deep";
+
 #[allow(missing_debug_implementations)]
 pub struct Enc<'a> {
     pub p: &'a Program,
@@ -250,6 +254,11 @@ pub struct Enc<'a> {
     known_stores: Vec<KnownStore>,
     /// Replaying on states of this size (see `new_pinned`).
     pub pinned: Option<usize>,
+    /// Whether an example from this encoding is reported as a fact about
+    /// the program (the verifier's bounded and replayed questions): type
+    /// facts are then written out deeper, and a note says when one was
+    /// left out.
+    pub sure_examples: bool,
     ground_counts: Vec<Sx>,
     /// Each `.find` over a list made without a bound (see `find_lemmas`).
     finds: Vec<unbounded::FindRec>,
@@ -317,6 +326,7 @@ impl<'a> Enc<'a> {
             set_recs: Vec::new(),
             known_stores: Vec::new(),
             pinned: None,
+            sure_examples: false,
             ground_counts: Vec::new(),
             finds: Vec::new(),
             empties: Vec::new(),
@@ -1534,9 +1544,17 @@ impl<'a> Enc<'a> {
     /// field types, and the core types' ranges.
     pub fn inv(&mut self, ty: &Ty, x: Sx, env: &Env) -> Sx {
         self.depth += 1;
-        let r = if self.depth > 6 && !self.open_facts {
+        // a fact left out can't make a proof wrong, but it can make an
+        // example one of a value that breaks its own type: where examples
+        // must be sure ones, more is written out, and what isn't is noted
+        let exact = self.sure_examples;
+        let deep = self.depth > if exact { 12 } else { 6 };
+        let r = if deep && !self.open_facts {
             // too deep to write out: as something known, leaving the rest
-            // out only loses facts
+            // out only loses facts, and an example is then not a sure one
+            if exact && !self.plain(ty) {
+                self.approx.insert(DEPTH_LOOSE.into());
+            }
             tru()
         } else if self.depth > 6 && self.open_facts && self.names_facts(ty) {
             // as something to prove nothing may be dropped: a
@@ -1552,6 +1570,21 @@ impl<'a> Enc<'a> {
         };
         self.depth -= 1;
         r
+    }
+
+    /// Whether a type says nothing of its values beyond their sort.
+    fn plain(&self, ty: &Ty) -> bool {
+        matches!(
+            ty,
+            Ty::Int
+                | Ty::Decimal
+                | Ty::String
+                | Ty::Bool
+                | Ty::Null
+                | Ty::Any
+                | Ty::Error
+                | Ty::Param { .. }
+        )
     }
 
     /// The facts of a type about `x`, written out even where `inv` would

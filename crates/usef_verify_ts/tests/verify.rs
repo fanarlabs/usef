@@ -76,7 +76,7 @@ fn plant(from: &str, to: &str) -> String {
 /// couldn't decide. Only `op` is verified, and an undecided check isn't
 /// asked again with other solver seeds (that would only take longer to
 /// say the same).
-fn breaks_any(code: &str, op: &'static str, what: &[&str]) {
+fn check(code: &str, op: &'static str, what: &[&str], example: bool) {
     let Some(all) = verify_with(code, only(op)) else {
         return;
     };
@@ -89,6 +89,10 @@ fn breaks_any(code: &str, op: &'static str, what: &[&str]) {
         // depends on the solver's timing: any of them is the answer
         Verdict::Unknown { reason } => {
             assert!(reason.contains("couldn't decide"), "{op}: {reason}");
+            assert!(
+                !(example && examples()),
+                "{op}: expected a counterexample: {reason}"
+            );
         }
         other => panic!("{op}: expected a counterexample or an undecided check, got {other:?}"),
     }
@@ -96,7 +100,26 @@ fn breaks_any(code: &str, op: &'static str, what: &[&str]) {
 
 fn breaks(code: &str, op: &'static str, what: &str) {
     let what: Vec<&str> = what.split('|').collect();
-    breaks_any(code, op, &what);
+    check(code, op, &what, true);
+}
+
+/// The same for a bug whose example the solvers don't find yet (it needs
+/// a fuller state, such as 100 todos): "couldn't decide" is the answer
+/// for now, and a counterexample is welcome.
+fn stuck(code: &str, op: &'static str, what: &[&str]) {
+    check(code, op, what, false);
+}
+
+/// Whether cvc5 is installed: the second solver, which finds the example
+/// for wrong code.
+fn examples() -> bool {
+    let z3 = usef_solver::Solver::z3(Duration::from_secs(1));
+    let found = z3.cvc5(Duration::from_secs(1)).is_some();
+    assert!(
+        found || std::env::var_os("USEF_REQUIRE_CVC5").is_none(),
+        "cvc5 not found"
+    );
+    found
 }
 
 /// Verify one operation, without asking an undecided check again.
@@ -249,7 +272,7 @@ fn the_bounded_check_alone_decides_nothing_yet() {
 fn an_off_by_one_limit_is_caught() {
     // the 101st todo gets through
     let code = plant("found.size >= 100", "found.size > 100");
-    breaks_any(&code, "Todos.add", &["TooMany(100)", "limitPerUser"]);
+    stuck(&code, "Todos.add", &["TooMany(100)", "limitPerUser"]);
 }
 
 #[test]
@@ -259,7 +282,7 @@ fn counting_the_wrong_todos_is_caught() {
         "      col: \"owner_id\" as Postgres.Name,\n      value: ctx.Postgres.write(Postgres.id(\"owner_id\" as Postgres.Name), user),\n    };\n    while (true) {",
         "      col: \"done\" as Postgres.Name,\n      value: ctx.Postgres.write(Postgres.bool(\"done\" as Postgres.Name), false),\n    };\n    while (true) {",
     );
-    breaks_any(&code, "Todos.add", &["TooMany(100)", "limitPerUser"]);
+    stuck(&code, "Todos.add", &["TooMany(100)", "limitPerUser"]);
 }
 
 // ---- requests that overlap
@@ -272,7 +295,7 @@ fn a_count_without_its_scan_lets_a_101st_todo_in() {
         "[{ table: \"todos\" as Postgres.Name, filter: mine, found }]",
         "[]",
     );
-    breaks_any(&code, "Todos.add", &["limitPerUser", "TooMany(100)"]);
+    stuck(&code, "Todos.add", &["limitPerUser", "TooMany(100)"]);
 }
 
 #[test]
@@ -406,7 +429,7 @@ fn a_row_under_another_ref_is_caught() {
         "new Map([[at, row(ctx, todo)]]),\n",
         "new Map([[at, row(ctx, { ...todo, id: user })]]),\n",
     );
-    breaks(&code, "Todos.add", STORE);
+    stuck(&code, "Todos.add", &[STORE]);
 }
 
 #[test]
@@ -440,10 +463,18 @@ fn a_failed_action_must_not_write() {
         "      if (todo.owner !== user) return $.err(Todos.NotYours(id));\n      const completedAt",
         "      if (todo.owner !== user) {\n        const gone = await ctx.Postgres.transaction(new Map([[at, r]]), [], new Map([[at, null]]));\n        if (gone.ok && gone.value._tag === \"Unknown\") throw new $.Defect(\"lost\");\n        return $.err(Todos.NotYours(id));\n      }\n      const completedAt",
     );
+    // the write can also meet a conflict: the answer is then given at
+    // that moment, when another request may have made the todo the
+    // user's, and `NotYours` is no longer the error that fires
     breaks(
         &code,
         "Todos.complete",
-        &format!("{}|{}", "a failed action leaves `todos` unchanged", LEFT),
+        &format!(
+            "{}|{}|{}",
+            "a failed action leaves `todos` unchanged",
+            LEFT,
+            "`NotYours` is the error of the first `fails` line that fires"
+        ),
     );
 }
 

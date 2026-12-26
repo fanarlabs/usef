@@ -80,6 +80,17 @@ fn in_save(from: &str, to: &str) -> String {
 /// Only `op` is verified, and an undecided check isn't asked again with
 /// other solver seeds (that would only take longer to say the same).
 fn breaks(code: &str, op: &'static str, what: &str) {
+    check(code, op, what, true);
+}
+
+/// The same for a bug whose example the solvers don't find yet (it needs
+/// a fuller state, or decimals the encoding only bounds): "couldn't
+/// decide" is the answer for now, and a counterexample is welcome.
+fn stuck(code: &str, op: &'static str, what: &str) {
+    check(code, op, what, false);
+}
+
+fn check(code: &str, op: &'static str, what: &str, example: bool) {
     let opts = Options {
         only: op.split('.').next_back(),
         retries: false,
@@ -100,9 +111,25 @@ fn breaks(code: &str, op: &'static str, what: &str) {
         // depends on the solver's timing: any of them is the answer
         Verdict::Unknown { reason } => {
             assert!(reason.contains("couldn't decide"), "{op}: {reason}");
+            assert!(
+                !(example && examples()),
+                "{op}: expected a counterexample: {reason}"
+            );
         }
         other => panic!("{op}: expected a counterexample or an undecided check, got {other:?}"),
     }
+}
+
+/// Whether cvc5 is installed: the second solver, which finds the example
+/// for wrong code.
+fn examples() -> bool {
+    let z3 = usef_solver::Solver::z3(Duration::from_secs(1));
+    let found = z3.cvc5(Duration::from_secs(1)).is_some();
+    assert!(
+        found || std::env::var_os("USEF_REQUIRE_CVC5").is_none(),
+        "cvc5 not found"
+    );
+    found
 }
 
 fn proven_for_every_state(v: &Verdict) -> bool {
@@ -130,13 +157,13 @@ fn saving_without_confirming_the_search_lets_a_third_ticket_in() {
         "[{ table: \"tickets\" as Postgres.Name, filter: mine, found }]",
         "[]",
     );
-    breaks(&code, "Tickets.buy", "twoEach|TooMany");
+    stuck(&code, "Tickets.buy", "twoEach|TooMany");
 }
 
 #[test]
 fn giving_without_counting_the_other_persons_tickets_breaks_the_limit() {
     let code = plant("if (to !== me && found.size >= 2) {", "if (false) {");
-    breaks(&code, "Tickets.give", "TooMany|twoEach");
+    stuck(&code, "Tickets.give", "TooMany|twoEach");
 }
 
 #[test]
