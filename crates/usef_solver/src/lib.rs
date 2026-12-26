@@ -175,15 +175,7 @@ impl Solver {
                 format!("--tlimit={}", self.timeout.as_millis()),
             ],
         };
-        // in the background the system gives it only the time nothing
-        // else wants (`nice`, where there is one)
-        let mut command = if self.background && cfg!(unix) {
-            let mut c = Command::new("nice");
-            c.args(["-n", "19"]).arg(&self.program);
-            c
-        } else {
-            Command::new(&self.program)
-        };
+        let mut command = Command::new(&self.program);
         let mut child = command
             .args(&args)
             .stdin(Stdio::piped())
@@ -258,9 +250,9 @@ impl Solver {
 
     /// The same solver for work that may turn out not to be needed, run
     /// beside work that is: it has places of its own (as many again), so
-    /// it never keeps the other waiting for one, and it runs at the lowest
-    /// priority, so it takes no core from it. Its time limit is still by
-    /// the clock: beside a busy machine it gets less done in it.
+    /// it never keeps the other waiting for one. It runs at the same
+    /// priority: its time limits are by the clock, and at a lower one a
+    /// busy machine starved it until they ran out.
     pub fn in_background(&self) -> Solver {
         Solver {
             background: true,
