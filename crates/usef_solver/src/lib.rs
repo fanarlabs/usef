@@ -59,8 +59,10 @@ pub struct Solver {
     kind: Kind,
     program: String,
     timeout: Duration,
-    /// Set to stop the solver early.
-    cancel: Option<Arc<AtomicBool>>,
+    /// Any of these, once set, stops the solver early.
+    cancel: Vec<Arc<AtomicBool>>,
+    /// Runs beside more urgent work: see [`Solver::in_background`].
+    background: bool,
 }
 
 impl Solver {
@@ -71,7 +73,8 @@ impl Solver {
             kind: Kind::Z3,
             program,
             timeout,
-            cancel: None,
+            cancel: Vec::new(),
+            background: false,
         }
     }
 
@@ -98,6 +101,7 @@ impl Solver {
             program,
             timeout,
             cancel: self.cancel.clone(),
+            background: self.background,
         })
     }
 
@@ -108,6 +112,7 @@ impl Solver {
             program: self.program.clone(),
             timeout,
             cancel: self.cancel.clone(),
+            background: self.background,
         }
     }
 
@@ -148,7 +153,8 @@ impl Solver {
         {
             return Ok(out);
         }
-        let Some(_slot) = slots::acquire(self.cancel.as_deref()) else {
+        let stopped = || self.cancel.iter().any(|c| c.load(Ordering::Relaxed));
+        let Some(_slot) = slots::acquire(&stopped, self.background) else {
             return Ok("unknown\n".into());
         };
         let secs = self.timeout.as_secs().max(1);
@@ -169,7 +175,16 @@ impl Solver {
                 format!("--tlimit={}", self.timeout.as_millis()),
             ],
         };
-        let mut child = Command::new(&self.program)
+        // in the background the system gives it only the time nothing
+        // else wants (`nice`, where there is one)
+        let mut command = if self.background && cfg!(unix) {
+            let mut c = Command::new("nice");
+            c.args(["-n", "19"]).arg(&self.program);
+            c
+        } else {
+            Command::new(&self.program)
+        };
+        let mut child = command
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -210,11 +225,7 @@ impl Solver {
                     });
                 }
             }
-            if self
-                .cancel
-                .as_deref()
-                .is_some_and(|c| c.load(Ordering::Relaxed))
-            {
+            if stopped() {
                 let _ = child.kill();
                 let _ = child.wait();
                 cancelled = true;
@@ -245,18 +256,29 @@ impl Solver {
         Ok(out)
     }
 
-    /// The same solver, stopped (answering `unknown`) once `flag` is set.
-    pub fn with_cancel(&self, flag: Arc<AtomicBool>) -> Solver {
+    /// The same solver for work that may turn out not to be needed, run
+    /// beside work that is: it has places of its own (as many again), so
+    /// it never keeps the other waiting for one, and it runs at the lowest
+    /// priority, so it takes no core from it. Its time limit is still by
+    /// the clock: beside a busy machine it gets less done in it.
+    pub fn in_background(&self) -> Solver {
         Solver {
-            cancel: Some(flag),
+            background: true,
             ..self.clone()
         }
+    }
+
+    /// The same solver, stopped (answering `unknown`) once `flag` is set
+    /// as well: a flag it already had still stops it.
+    pub fn with_cancel(&self, flag: Arc<AtomicBool>) -> Solver {
+        let mut s = self.clone();
+        s.cancel.push(flag);
+        s
     }
 }
 
 /// How many solvers may run at once: `USEF_JOBS`, or one per core.
 pub mod slots {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Condvar, Mutex, OnceLock};
     use std::time::Duration;
 
@@ -271,34 +293,37 @@ pub mod slots {
         })
     }
 
-    fn state() -> &'static (Mutex<usize>, Condvar) {
-        static S: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
-        S.get_or_init(|| (Mutex::new(0), Condvar::new()))
+    /// The places in use: in front, and in the background.
+    fn state() -> &'static (Mutex<[usize; 2]>, Condvar) {
+        static S: OnceLock<(Mutex<[usize; 2]>, Condvar)> = OnceLock::new();
+        S.get_or_init(|| (Mutex::new([0, 0]), Condvar::new()))
     }
 
     /// A place to run one solver, held until dropped.
     #[derive(Debug)]
-    pub struct Slot;
+    pub struct Slot(usize);
 
     impl Drop for Slot {
         fn drop(&mut self) {
             let (m, c) = state();
-            *m.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            m.lock().unwrap_or_else(|e| e.into_inner())[self.0] -= 1;
             c.notify_all();
         }
     }
 
-    /// Wait for a free place; `None` when `cancel` is set first.
-    pub fn acquire(cancel: Option<&AtomicBool>) -> Option<Slot> {
+    /// Wait for a free place; `None` when `stopped` says so first. The
+    /// places in the background are apart from those in front.
+    pub fn acquire(stopped: &dyn Fn() -> bool, background: bool) -> Option<Slot> {
         let (m, c) = state();
+        let which = usize::from(background);
         let mut used = m.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
+            if stopped() {
                 return None;
             }
-            if *used < count() {
-                *used += 1;
-                return Some(Slot);
+            if used[which] < count() {
+                used[which] += 1;
+                return Some(Slot(which));
             }
             used = c
                 .wait_timeout(used, Duration::from_millis(20))
