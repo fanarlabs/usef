@@ -254,6 +254,11 @@ pub struct Enc<'a> {
     known_stores: Vec<KnownStore>,
     /// Replaying on states of this size (see `new_pinned`).
     pub pinned: Option<usize>,
+    /// Whether an example from this encoding is reported as a fact about
+    /// the program (the verifier's bounded and replayed questions): type
+    /// facts are then written out deeper, and a note says when one was
+    /// left out.
+    pub sure_examples: bool,
     ground_counts: Vec<Sx>,
     /// Each `.find` over a list made without a bound (see `find_lemmas`).
     finds: Vec<unbounded::FindRec>,
@@ -321,6 +326,7 @@ impl<'a> Enc<'a> {
             set_recs: Vec::new(),
             known_stores: Vec::new(),
             pinned: None,
+            sure_examples: false,
             ground_counts: Vec::new(),
             finds: Vec::new(),
             empties: Vec::new(),
@@ -1538,10 +1544,10 @@ impl<'a> Enc<'a> {
     /// field types, and the core types' ranges.
     pub fn inv(&mut self, ty: &Ty, x: Sx, env: &Env) -> Sx {
         self.depth += 1;
-        // where a proof is looked for, less is written out: a fact left
-        // out can't make a proof wrong. Where an example may come, it can
-        // make the example one of a value that breaks its own type.
-        let exact = !self.unbounded || self.pinned.is_some();
+        // a fact left out can't make a proof wrong, but it can make an
+        // example one of a value that breaks its own type: where examples
+        // must be sure ones, more is written out, and what isn't is noted
+        let exact = self.sure_examples;
         let deep = self.depth > if exact { 12 } else { 6 };
         let r = if deep && !self.open_facts {
             // too deep to write out: as something known, leaving the rest

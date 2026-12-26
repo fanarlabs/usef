@@ -875,6 +875,7 @@ impl Verifier<'_> {
             Pass::Unbounded => Enc::new_unbounded(p),
             Pass::Pinned(n) => Enc::new_pinned(p, n),
         };
+        e.sure_examples = !matches!(pass, Pass::Unbounded);
         e.acting = Some(m);
         let mut env = Env::new(m, StateView::Before);
         let name = p.qualified_name(self.def);
