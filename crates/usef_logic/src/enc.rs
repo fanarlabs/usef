@@ -915,6 +915,19 @@ impl<'a> Enc<'a> {
         None
     }
 
+    /// Whether a value of a variant type is the variant named.
+    pub fn is_variant(&mut self, ty: &Ty, x: Sx, variant: &str) -> Sx {
+        let Ty::Named { def, args } = self.base(ty) else {
+            return fls();
+        };
+        let _ = self.named_sort(def, &args);
+        let key = self.type_key(def, &args);
+        Sx::L(vec![
+            Sx::L(vec![a("_"), a("is"), sym(&format!("{key}.{variant}"))]),
+            x,
+        ])
+    }
+
     // ---- values with a bounded shape
 
     /// Declare a constant of a type. Collections get `bound` entries.
@@ -1100,6 +1113,16 @@ impl<'a> Enc<'a> {
     /// Set the after state of a state the action computes itself.
     pub fn set_state(&mut self, def: DefId, view: StateView, term: Sx) {
         self.states.insert((def, view), term);
+    }
+
+    /// Put a state's term for a view in place (or take it away), and
+    /// give back what was there: for a part of a query that reads the
+    /// state as it is at another moment.
+    pub fn swap_state(&mut self, def: DefId, view: StateView, term: Option<Sx>) -> Option<Sx> {
+        match term {
+            Some(t) => self.states.insert((def, view), t),
+            None => self.states.remove(&(def, view)),
+        }
     }
 
     pub fn register_entries(&mut self, map: Sx, entries: Vec<(Sx, Sx, Option<Sx>)>) {

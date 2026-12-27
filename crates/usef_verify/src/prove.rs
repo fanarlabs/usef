@@ -33,6 +33,7 @@ use usef_logic::sx::{self, Sx, a, and, app, eq, ite, not, or, sym};
 use usef_span::{FileId, Span};
 
 use crate::ir::{self, BinOp, ExprKind, Pattern, Prop, StmtKind, UnOp};
+use crate::meaning;
 
 mod read;
 mod storage;
@@ -131,6 +132,11 @@ pub fn verify(
         );
         return Ok((Vec::new(), diags));
     };
+    // what the storage modules this module's states are kept in promise
+    let mut storage = HashMap::new();
+    for provider in storage::stored_states(p, m).0 {
+        storage.insert(provider, meaning::storage(p, provider, solver)?);
+    }
     let mut reports = Vec::new();
     for method in &imp.methods {
         let found = p
@@ -172,6 +178,7 @@ pub fn verify(
                     opts,
                     assumed: RefCell::new(BTreeSet::new()),
                     unchecked: RefCell::new(BTreeSet::new()),
+                    storage: &storage,
                 };
                 let verdict = v.run(solver)?;
                 assumes.extend(v.assumed.take());
@@ -266,6 +273,9 @@ struct Verifier<'a> {
     assumed: RefCell<BTreeSet<String>>,
     /// Rules the paths couldn't check.
     unchecked: RefCell<BTreeSet<String>>,
+    /// What each storage module's functions mean, proven from its own
+    /// contract (see [`crate::meaning`]).
+    storage: &'a HashMap<ModuleId, meaning::Storage>,
 }
 
 /// One path through the body, and what it must keep.
@@ -1057,9 +1067,9 @@ enum V {
     /// What `search` gave: the filter, and the state it read.
     Found(DefId, Option<(String, Sx)>, Sx),
     /// A transaction's result, on a path that took this outcome.
-    Outcome(&'static str),
-    OutcomeVal(&'static str),
-    Tag(&'static str),
+    Outcome(String),
+    OutcomeVal(String),
+    Tag(String),
     /// `new Map()` for a transaction's reads: empty, or filled by a `for`
     /// over what `search` found.
     Rows(Option<Box<read::Rows>>),
@@ -1139,6 +1149,16 @@ struct Run<'v, 'a> {
     typed: Vec<Sx>,
     /// Calls to another module's action, in order.
     calls: Vec<Called>,
+}
+
+/// A called action's module at the call: its states as they are there,
+/// and what to put back once its contract has been read.
+struct CalleeAt {
+    states: Vec<DefId>,
+    held: Vec<(DefId, Option<Sx>, Option<Sx>)>,
+    acting: Option<ModuleId>,
+    /// Names the call, so that the states after it are its own.
+    name: String,
 }
 
 /// A call the code made to another module's action.
@@ -1650,7 +1670,7 @@ impl<'a> Run<'_, 'a> {
             }
             V::CtxMod(m) if self.providers.contains(&m) => self.fail(
                 span,
-                format!("call `{}` with `ctx.{}.get`, `search` or `transaction`", self.v.p.module(m).name, self.v.p.module(m).name),
+                format!("`{}` is called: `await ctx.{}.{name}(..)`", self.v.p.module(m).name, self.v.p.module(m).name),
             ),
             V::Conv(st) => match name {
                 "place" => V::Place(st),
@@ -2624,9 +2644,11 @@ impl<'a> Run<'_, 'a> {
             self.v.assumed.borrow_mut().insert(format!("{callee}: {t}"));
         }
         self.new_step(span);
+        let promises = self.callee_states(def, span);
         // A callee that can fail: one path where it gives its result, and
-        // one for each of its errors. When it fails is its own contract's
-        // business; the caller is checked for any error of that kind.
+        // one for each of its errors, each as its contract says: an error
+        // where the first `fails` line that fires gives it, a result where
+        // none fires.
         let mut failed = None;
         if !ca.errors.is_empty() {
             let i = self.taken.len();
@@ -2659,6 +2681,10 @@ impl<'a> Run<'_, 'a> {
             let env = self.env.clone();
             let inv = self.e.inv(&ty, x.clone(), &env);
             self.e.assume(None, inv);
+            if promises.is_some() {
+                self.callee_failed(def, ca, &cenv, err, &x);
+            }
+            self.callee_done(promises);
             self.calls.push(Called {
                 def,
                 args: xs,
@@ -2682,6 +2708,10 @@ impl<'a> Run<'_, 'a> {
             }
             None => (None, a("true")),
         };
+        if let Some(at) = &promises {
+            self.callee_gave(def, ca, &cenv, &x, at, span);
+        }
+        self.callee_done(promises);
         self.calls.push(Called {
             def,
             args: xs,
@@ -2694,6 +2724,151 @@ impl<'a> Run<'_, 'a> {
         match rty {
             Some(t) => V::Ok(Box::new(V::T(x, t))),
             None => V::Ok(Box::new(V::Undef)),
+        }
+    }
+
+    /// The called module's states at the call: as other requests left
+    /// them, with their types and the module's rules. `None` when the
+    /// callee's contract can't be read at a call (its own locals call
+    /// another action), so that only the result's type is known.
+    fn callee_states(&mut self, def: DefId, span: Span) -> Option<CalleeAt> {
+        let p = self.v.p;
+        let DefKind::Action(ca) = &p.def(def).kind else {
+            return None;
+        };
+        if ca.locals.iter().any(|l| l.calls.is_some()) {
+            return None;
+        }
+        let line = self.line(span);
+        let states: Vec<DefId> = (0..p.module(def.module).defs.len())
+            .map(|i| DefId {
+                module: def.module,
+                index: i as u32,
+            })
+            .filter(|d| matches!(p.def(*d).kind, DefKind::State(_)))
+            .collect();
+        // In the bounded pass the callee's states get one entry each:
+        // its contract reads them at the call's arguments, and every
+        // entry more is more ids for the solver to find, which made a
+        // planted bug several times slower to show. An example there is
+        // as real as any.
+        let mut held = Vec::new();
+        let bound = self.e.bound;
+        self.e.bound = bound.min(1);
+        for s in &states {
+            let now = self.e.fresh_state(*s, &format!("call{line}"));
+            let before = self.e.swap_state(*s, StateView::Before, Some(now));
+            let after = self.e.swap_state(*s, StateView::After, None);
+            held.push((*s, before, after));
+        }
+        self.e.bound = bound;
+        self.e
+            .assume_rules(def.module, &format!("at the call at line {line}"));
+        let acting = self.e.acting;
+        self.e.acting = Some(def.module);
+        self.fresh += 1;
+        Some(CalleeAt {
+            states,
+            held,
+            acting,
+            name: format!("!call{}", self.fresh),
+        })
+    }
+
+    /// Back to the states the rest of the path reads.
+    fn callee_done(&mut self, at: Option<CalleeAt>) {
+        let Some(at) = at else { return };
+        for (s, before, after) in at.held {
+            self.e.swap_state(s, StateView::Before, before);
+            self.e.swap_state(s, StateView::After, after);
+        }
+        self.e.acting = at.acting;
+    }
+
+    /// The callee's parameters and its own locals, at the call.
+    fn callee_env(&mut self, ca: &hir::ActionDef, cenv: &Env) -> Env {
+        let mut env = cenv.clone();
+        for l in &ca.locals {
+            let x = self.e.ex_as(&l.expr, &l.ty, &env);
+            env.bind(&l.name, x, l.ty.clone());
+        }
+        env
+    }
+
+    /// The call gave its result: none of the callee's `fails` lines
+    /// fired, its states changed only where its `changes` says, and its
+    /// `then` lines hold. This is what its contract promises a caller.
+    fn callee_gave(
+        &mut self,
+        def: DefId,
+        ca: &hir::ActionDef,
+        cenv: &Env,
+        result: &Sx,
+        at: &CalleeAt,
+        span: Span,
+    ) {
+        let p = self.v.p;
+        let callee = p.qualified_name(def);
+        let line = self.line(span);
+        let mut env = self.callee_env(ca, cenv);
+        for f in ca.fails.iter().flatten() {
+            let x = self.e.ex(f, &env);
+            let fires = self.e.is_some(&f.ty, x);
+            let l = self.e.label(
+                def,
+                format!("`{callee}` gave a result at line {line}, so this `fails` line of its didn't fire"),
+            );
+            self.e.assume(Some(l), not(fires));
+        }
+        if let Some(r) = &ca.result {
+            env.bind(&r.name, result.clone(), r.ty.clone());
+        }
+        usef_logic::frame_at(&mut self.e, p, def, ca, &at.states, &env, &at.name);
+        let mut after = env.clone();
+        after.view = StateView::After;
+        for t in ca.then.iter().flatten() {
+            let x = self.e.ex(t, &after);
+            let l = self.e.label(
+                def,
+                format!("`{callee}`'s `then`, after the call at line {line}"),
+            );
+            self.e.assume(Some(l), x);
+        }
+    }
+
+    /// The call failed with `err`: the first of the callee's `fails`
+    /// lines that fires gives that error, with that value. A callee whose
+    /// contract has no line for the error says nothing about when.
+    fn callee_failed(
+        &mut self,
+        def: DefId,
+        ca: &hir::ActionDef,
+        cenv: &Env,
+        err: DefId,
+        value: &Sx,
+    ) {
+        let env = self.callee_env(ca, cenv);
+        let mut earlier = Vec::new();
+        let mut ways = Vec::new();
+        for f in ca.fails.iter().flatten() {
+            let x = self.e.ex(f, &env);
+            let fires = self.e.is_some(&f.ty, x.clone());
+            if matches!(self.e.base(f.ty.non_null()), Ty::Named { def: d, .. } if d == err) {
+                let given = self.e.val(&f.ty, x);
+                let mut all = earlier.clone();
+                all.push(fires.clone());
+                all.push(eq(value.clone(), given));
+                ways.push(and(all));
+            }
+            earlier.push(not(fires));
+        }
+        if !ways.is_empty() {
+            let callee = self.v.p.qualified_name(def);
+            let l = self.e.label(
+                def,
+                format!("`{callee}` failed, so a `fails` line of its fired first with that error"),
+            );
+            self.e.assume(Some(l), or(ways));
         }
     }
 
