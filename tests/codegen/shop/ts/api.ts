@@ -2,6 +2,7 @@
 // The system Api: its door, and the automatic actions it runs.
 
 import * as $ from "./runtime.js";
+import * as Ids from "./ids.js";
 import * as Postgres from "./postgres.js";
 import * as Session from "./session.js";
 import * as Shop from "./shop.js";
@@ -9,7 +10,7 @@ import * as Shop from "./shop.js";
 /** What Api needs: the implementations, and the modules they reach. */
 export interface ApiDeps {
   readonly impl: { readonly Shop: Shop.Api };
-  readonly ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api };
+  readonly ctx: { readonly Ids: Ids.Api; readonly Postgres: Postgres.Api; readonly Session: Session.Api };
 }
 
 export interface Api {
@@ -22,7 +23,7 @@ export interface Api {
 }
 
 export function api(deps: ApiDeps): Api {
-  const ctx: ApiDeps["ctx"] = { Postgres: Postgres.checked(deps.ctx.Postgres), Session: Session.checked(deps.ctx.Session) };
+  const ctx: ApiDeps["ctx"] = { Ids: Ids.checked(deps.ctx.Ids), Postgres: Postgres.checked(deps.ctx.Postgres), Session: Session.checked(deps.ctx.Session) };
   return {
     async "Shop.place"(raw) {
       const input = $.record({ lines: Shop.parseCart, tags: Shop.parseTags })(raw, "input");

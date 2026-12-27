@@ -3,6 +3,7 @@ module Library
 use Session
 use Std/Number
 use Postgres
+use Ids
 
 // A second example for counts and finds through storage (the shop is the
 // first): a reader borrows a few books at once, and may have at most 2
@@ -31,20 +32,25 @@ pub error NotYours     { id: Id }
 
 state catalog : Map<BookId, Title>
 
-store catalog in Postgres.table("catalog") {
-  key   = id("book")
-  value = text("title")
-}
+store Postgres.table("catalog") =
+  catalog.map { (book, title) ->
+    List.of(
+      Postgres.key(book, Postgres.id("book")),
+      Postgres.put(title, Postgres.text("title"))
+    )
+  }.toSet
 
 state loans : Map<Id, Loan>
 
-store loans in Postgres.table("loans") {
-  key      = id("id")
-  id       = key
-  reader   = id("reader_id")
-  books    = json("books")
-  returned = bool("returned")
-}
+store Postgres.table("loans") =
+  loans.map { (id, loan) ->
+    List.of(
+      Postgres.key(id, Postgres.id("id")),
+      Postgres.put(loan.reader, Postgres.id("reader_id")),
+      Postgres.put(loan.books, Postgres.json("books")),
+      Postgres.put(loan.returned, Postgres.bool("returned"))
+    )
+  }.toSet
 
 rule keyIsId = loans.all { (k, l) -> k == l.id }
 
@@ -67,6 +73,7 @@ pub action borrow(books: Picks)
   }
   changes { loans[loan.id] }
   then {
+    loan.id == Ids.fresh()
     loan.id !in before.loans
     loan.reader == reader
     loan.books == books

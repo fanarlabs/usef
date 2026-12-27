@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import * as $ from "./shop/ts/runtime.js";
 import * as Shop from "./shop/ts/shop.js";
+import * as Postgres from "./shop/ts/postgres.js";
 import { api } from "./shop/ts/api.js";
 import { impl } from "./shop/impl/shop.js";
 import { MemoryPostgres } from "./shop/impl/postgres-memory.js";
@@ -13,8 +14,17 @@ import { MemoryPostgres } from "./shop/impl/postgres-memory.js";
 function app(user: string | null, db = new MemoryPostgres()) {
   return api({
     impl: { Shop: impl },
-    ctx: { Session: { user: async () => user as $.Id | null }, Postgres: db },
+    ctx: { Ids: { fresh: async () => crypto.randomUUID().replace(/-/g, "") as $.Id }, Session: { user: async () => user as $.Id | null }, Postgres: db },
   });
+}
+
+// A row written by hand, as an earlier request left it: the tests say
+// what the store line means on their own, not through the implementation.
+const field = (column: string, v: unknown, key = false) =>
+  ({ column, key, cell: { v } }) as unknown as Postgres.Field;
+function save(db: MemoryPostgres, table: string, fields: ReadonlyArray<Postgres.Field>) {
+  const ref = { table, key: fields.filter((f) => f.key) } as unknown as Postgres.Ref;
+  db.rows.push([ref, fields as Postgres.Row]);
 }
 
 /** An order saved straight into the store, as an earlier request left it. */
@@ -26,8 +36,13 @@ function seed(db: MemoryPostgres, id: string, owner: string, status: Shop.Status
     tags: new Set<string>(),
     status,
   } as unknown as Shop.Order;
-  const s = Shop.ordersStore(db);
-  db.rows.push([s.ref(order.id), s.row(order.id, order)]);
+  save(db, "orders", [
+    field("id", order.id, true),
+    field("owner_id", order.owner),
+    field("lines", order.lines),
+    field("tags", order.tags),
+    field("status", order.status),
+  ]);
   return order;
 }
 
@@ -53,25 +68,24 @@ test("cancel refuses someone else's order, one that isn't open, and a missing on
   assert.deepEqual(await app(null, db)["Shop.cancel"]({ id: "o1", reason: "x" }), { ok: false, error: { _tag: "Shop.NotSignedIn" } });
 });
 
-test("open lists the open orders at one moment, though a cancel runs between its reads", async () => {
+test("open reads the orders at one moment: a cancel just before it is seen whole", async () => {
   const db = new MemoryPostgres();
   seed(db, "o1", "ana", { _tag: "Open" });
   seed(db, "o2", "ana", { _tag: "Open" });
   const ana = app("ana", db);
-  // search, get o1, then o1 is cancelled before get o2
-  db.between = async () => {
-    db.between = async () => {
-      db.between = async () => { await ana["Shop.cancel"]({ id: "o1", reason: "x" }); };
-    };
-  };
+  // open asks for the whole table in one call, so nothing can get in
+  // between its reads; a cancel right before that call is simply seen
+  db.between = async () => { await ana["Shop.cancel"]({ id: "o1", reason: "x" }); };
+  const before = db.transactions;
   const open = await ana["Shop.open"](undefined);
   assert.ok(open.ok);
   assert.deepEqual(open.value.map((o) => o.id), ["o2"]);
+  // the cancel's commit only: the read needs no transaction of its own
+  assert.equal(db.transactions - before, 1);
 });
 
 function price(db: MemoryPostgres, sku: string, amount: string) {
-  const s = Shop.pricesStore(db);
-  db.rows.push([s.ref(sku as Shop.Sku), s.row(sku as Shop.Sku, amount as never)]);
+  save(db, "prices", [field("sku", sku, true), field("price", amount)]);
 }
 
 const apple = { sku: "apple", qty: 2, price: "1.50" };

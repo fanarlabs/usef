@@ -19,41 +19,20 @@
 //! each element comes from a key, and both sides must have the same keys
 //! with the same values there.
 
-use usef_hir::{self as hir, DefId, Ty};
-use usef_logic::sx::{self, Sx, a, and, app, eq, implies, or};
+use usef_hir::{self as hir, Ty};
+use usef_logic::sx::{self, Sx, a, and, app, eq, implies, not, or};
 use usef_span::Span;
 
 use super::{Flow, Item, ItemsKind, Pass, PathResult, Run, V, Var, Verifier, line_of};
 use crate::ir;
 
-/// A map of reads (`ref` to row or null), in parts: each part is the
-/// keys `key` of state `st` where `guard` holds, each holding `val` (an
-/// option). A part with a binder stands for every value of its variable;
-/// one from a `for` over what `search` found has distinct keys, so its
-/// values can be listed.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Rows {
-    parts: Vec<Part>,
-}
-
-#[derive(Clone, Debug)]
-struct Part {
-    st: DefId,
-    binder: Option<(Sx, Sx)>,
-    guard: Sx,
-    key: Sx,
-    val: Sx,
-    found: bool,
-}
-
-/// The `for` being run: the atom that stands for its element in the
-/// body, and the elements it goes over.
+/// The `for` being run: which elements the body runs for (a condition on
+/// the element it is at), and the variable the elements range over when
+/// they are of any number.
 #[derive(Clone, Debug)]
 pub(super) struct Each {
-    atom: Sx,
-    cases: Cases,
-    /// Over what `search` found (keys of this state), or over a list.
-    found: Option<DefId>,
+    guard: Sx,
+    bound: Option<(Sx, Sx)>,
 }
 
 /// The elements of a `for`: listed (guard, element), or one element over
@@ -106,17 +85,6 @@ impl Verifier<'_> {
                 )]);
             }
         };
-        // the step the read is taken at
-        let step = match (&run.committed, &run.step) {
-            (Some((at, _)), _) => Some(at.clone()),
-            (None, Some(at)) => Some(at.clone()),
-            (None, None) => None,
-        };
-        if let Some(at) = step {
-            for (s, t) in at {
-                run.e.set_state(s, usef_hir::StateView::Before, t);
-            }
-        }
         let goal = run.same_result(v, body, &env, span);
         if !run.diags.is_empty() {
             return Err(run.diags);
@@ -134,8 +102,16 @@ impl Verifier<'_> {
 }
 
 impl Run<'_, '_> {
-    /// `for (const x of xs) { .. }` over what `search` found or over a
-    /// list: the body once, for any one element.
+    /// `for (const x of xs) { .. }` over a list or a set. The body reads
+    /// other modules and sets entries of maps declared outside; it takes
+    /// no branch and calls no action.
+    ///
+    /// Over listed elements the body runs once for each. Over elements of
+    /// any number it runs once, for any one element: each read there is a
+    /// moment of its own for each element, with the read module's states
+    /// as that moment left them, and a map it sets
+    /// then holds, at each key set, the value of some element that set
+    /// it, and elsewhere what it held.
     pub(super) fn for_each(
         &mut self,
         name: &str,
@@ -147,44 +123,10 @@ impl Run<'_, '_> {
             self.fail(span, "a `for` inside a `for` is checked in a later version");
             return Flow::Continue;
         }
-        let atom = self.e.bound_var("each");
-        let (cases, found, var) = match self.eval(iter, None, true) {
-            V::Found(st, filter, m) => {
-                let cases = if self.listed(&m) {
-                    let keys: Vec<Sx> = self
-                        .e
-                        .entries_of(&m)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|(_, k, _)| k)
-                        .collect();
-                    Cases::Listed(
-                        keys.into_iter()
-                            .map(|k| (self.matches(st, &m, &k, filter.as_ref()), k))
-                            .collect(),
-                    )
-                } else {
-                    let kt = self.key_ty(st);
-                    let ks = self.e.sort(&kt);
-                    let x = self.e.bound_var("k");
-                    let mark = self.e.enter(x.clone(), ks.clone());
-                    let g = self.matches(st, &m, &x, filter.as_ref());
-                    self.e.leave(mark);
-                    Cases::Bound {
-                        var: x.clone(),
-                        sort: ks,
-                        guard: g,
-                        elem: x,
-                    }
-                };
-                (cases, Some(st), V::Ref(st, atom.clone()))
-            }
+        let (cases, et) = match self.eval(iter, None, true) {
             V::T(x, t) => {
                 let Some((items, kind, binder)) = self.items_of_term(x, &t) else {
-                    self.fail(
-                        iter.span,
-                        "a `for` goes over a list, or what `search` found",
-                    );
+                    self.fail(iter.span, "a `for` goes over a list or a set");
                     return Flow::Continue;
                 };
                 let ItemsKind::Of(et) = kind else {
@@ -208,44 +150,278 @@ impl Run<'_, '_> {
                         Cases::Listed(items.into_iter().map(|it| (it.guard, it.elem)).collect())
                     }
                 };
-                (cases, None, V::T(atom.clone(), et))
+                (cases, et)
             }
             V::Undef => return Flow::Continue,
             _ => {
-                self.fail(
-                    iter.span,
-                    "a `for` goes over a list, or what `search` found",
-                );
+                self.fail(iter.span, "a `for` goes over a list or a set");
                 return Flow::Continue;
             }
         };
-        let (taken, goals) = (self.taken.len(), self.goals.len());
+        let (taken, acts) = (self.taken.len(), self.acts.len());
         let mark = self.vars.len();
         let outer = self.loop_mark.replace(mark);
-        self.each = Some(Each { atom, cases, found });
-        self.vars.push(Var {
-            name: name.to_string(),
-            val: var,
-            mutable: false,
-        });
         let line = self.line(span);
         self.show(
             span,
             format!("the loop at line {line} runs for each element"),
             None,
         );
-        let flow = self.block(body);
-        self.vars.truncate(mark);
+        let mut ok = true;
+        match cases {
+            Cases::Listed(items) => {
+                for (guard, elem) in items {
+                    self.each = Some(Each {
+                        guard: guard.clone(),
+                        bound: None,
+                    });
+                    self.vars.push(Var {
+                        name: name.to_string(),
+                        val: V::T(elem, et.clone()),
+                        mutable: false,
+                    });
+                    let from = self.goals.len();
+                    let flow = self.block(body);
+                    self.vars.truncate(mark);
+                    for g in &mut self.goals[from..] {
+                        g.1 = sx::implies(guard.clone(), g.1.clone());
+                    }
+                    ok &= matches!(flow, Flow::Continue);
+                }
+            }
+            Cases::Bound {
+                var,
+                sort,
+                guard,
+                elem,
+            } => {
+                let scope = self.e.enter(var.clone(), sort.clone());
+                self.each = Some(Each {
+                    guard: guard.clone(),
+                    bound: Some((var.clone(), sort.clone())),
+                });
+                self.vars.push(Var {
+                    name: name.to_string(),
+                    val: V::T(elem, et),
+                    mutable: false,
+                });
+                let from = self.goals.len();
+                let flow = self.block(body);
+                self.vars.truncate(mark);
+                ok &= matches!(flow, Flow::Continue);
+                // what was learned at an element holds for every element
+                // the loop runs for
+                for i in scope..self.e.asserts.len() {
+                    if !mentions(&self.e.asserts[i].1, &var) {
+                        continue;
+                    }
+                    let own = self.e.bound_var("each");
+                    let fact = sx::implies(guard.clone(), self.e.asserts[i].1.clone());
+                    let fact = replace_atom(&fact, &var, &own);
+                    self.e.asserts[i].1 = self.e.forall(&own, &sort, fact);
+                }
+                self.e.leave(scope);
+                // and the loop's moments are past: what it read is as other
+                // requests have left it since
+                self.each = None;
+                for m in std::mem::take(&mut self.loop_entered) {
+                    self.enter(m, span);
+                }
+                self.close_goals(from, Some(&(var.clone(), sort.clone())), &guard);
+                let fills = std::mem::take(&mut self.fills);
+                let mut seen = Vec::new();
+                for (i, k, new) in fills {
+                    if seen.contains(&i) {
+                        self.fail(
+                            span,
+                            "a `for` that sets one map twice is checked in a later version",
+                        );
+                        continue;
+                    }
+                    seen.push(i);
+                    self.filled(i, &var, &sort, &guard, &k, &new, line);
+                }
+            }
+        }
         self.loop_mark = outer;
         self.each = None;
-        if !matches!(flow, Flow::Continue) || self.taken.len() != taken || self.goals.len() != goals
-        {
+        self.fills.clear();
+        self.loop_entered.clear();
+        if !ok || self.taken.len() != taken || self.acts.len() != acts {
             self.fail(
                 span,
-                "the body of a `for` reads rows into a map (`rows.set(ref, await ctx.Postgres.get(ref))`): branches, checks and returns there are checked in a later version",
+                "branches, calls to actions and returns in the body of a `for` are checked in a later version",
             );
         }
         Flow::Continue
+    }
+
+    /// The map in variable `i` after a `for` over elements of any number
+    /// set `new` at `k` for each: at a key some element set, the value of
+    /// one such element (which one isn't said, when two set the same
+    /// key); anywhere else what it held.
+    #[allow(clippy::too_many_arguments)]
+    fn filled(&mut self, i: usize, var: &Sx, sort: &Sx, guard: &Sx, k: &Sx, new: &Sx, line: usize) {
+        let V::T(cur, ty) = self.vars[i].val.clone() else {
+            return;
+        };
+        let Ty::Map(kt, _) = self.e.base(&ty) else {
+            return;
+        };
+        let msort = self.e.sort(&ty);
+        let after = self.e.fresh_const(&format!("map@line{line}"), msort);
+        let at = |m: &Sx, k: &Sx| app("select", vec![m.clone(), k.clone()]);
+        if k == var {
+            // each element is its own key
+            let held = sx::ite(guard.clone(), new.clone(), at(&cur, var));
+            let all = self.e.forall(var, sort, eq(at(&after, var), held));
+            self.e.assume(None, all);
+        } else {
+            let ksort = self.e.sort(&kt);
+            let j = self.e.bound_var("k");
+            let scope = self.e.enter(j.clone(), ksort.clone());
+            let from = self.e.fresh_const("setter", sort.clone());
+            self.e.leave(scope);
+            // the element that set key `j`, if one did
+            let set_by = |t: &Sx, who: &Sx| replace_atom(t, var, who);
+            let said = |key: &Sx, who: &Sx| {
+                and(vec![
+                    set_by(guard, who),
+                    eq(set_by(k, who), key.clone()),
+                    eq(at(&after, key), set_by(new, who)),
+                ])
+            };
+            let kept = eq(at(&after, &j), at(&cur, &j));
+            let any = self
+                .e
+                .forall(&j, &ksort, sx::or(vec![kept, said(&j, &from)]));
+            self.e.assume(None, any);
+            let who = replace_atom(&from, &j, k);
+            let each = self
+                .e
+                .forall(var, sort, sx::implies(guard.clone(), said(k, &who)));
+            self.e.assume(None, each);
+        }
+        self.show(
+            Span::at(0),
+            format!("after the loop at line {line}, `{}` is", self.vars[i].name),
+            Some(after.clone()),
+        );
+        self.vars[i].val = V::T(after, ty);
+    }
+
+    /// `m.set(k, v)`, `m.get(k)` and `m.has(k)` on a map in a variable.
+    /// A JavaScript map finds an object key by identity, so on a map
+    /// whose keys are objects the methods are refused: `$.put`, `$.get`
+    /// and `$.has` find a key by value, as the contract's maps do.
+    pub(super) fn local_map(
+        &mut self,
+        i: usize,
+        op: &str,
+        args: &[ir::Expr],
+        by_value: bool,
+        span: Span,
+    ) -> V {
+        let V::T(cur, ty) = self.vars[i].val.clone() else {
+            return V::Undef;
+        };
+        if !by_value
+            && let Ty::Map(kt, _) = self.e.base(&ty)
+            && !matches!(
+                self.e.base(&kt),
+                Ty::Int | Ty::Decimal | Ty::String | Ty::Bool | Ty::Id | Ty::Time | Ty::Duration
+            )
+        {
+            let name = self.vars[i].name.clone();
+            let write = if op == "set" {
+                format!("$.put({name}, key, value)")
+            } else {
+                format!("$.{op}({name}, key)")
+            };
+            return self.fail(
+                span,
+                format!(
+                    "`{name}.{op}` finds an object key by identity, not by value: write `{write}`"
+                ),
+            );
+        }
+        if op != "set" {
+            let Some(k) = args.first() else {
+                return self.fail(span, format!("`{op}` takes a key"));
+            };
+            if op == "get"
+                && let Ty::Map(_, vt) = self.e.base(&ty)
+                && matches!(self.e.base(&vt), Ty::Optional(_))
+            {
+                // `undefined` for a missing key isn't `null`
+                return self.fail(
+                    span,
+                    "`.get` on a map whose values may be null: write `$.get(map, key)`",
+                );
+            }
+            return self.map_read(cur, &ty, op, k);
+        }
+        let Ty::Map(kt, vt) = self.e.base(&ty) else {
+            return V::Undef;
+        };
+        let [k, v] = args else {
+            return self.fail(span, "`set` takes a key and a value");
+        };
+        let kv = self.eval(k, Some(&kt), true);
+        let kx = self.term_of(kv, &kt, k.span, "the key");
+        let vv = self.eval(v, Some(&vt), true);
+        let vx = self.term_of(vv, &vt, v.span, "the value");
+        let opt = Ty::Optional(vt.clone());
+        let new = self.e.some(&opt, vx);
+        let outside = self.loop_mark.is_none_or(|m| i < m);
+        match self.each.clone() {
+            Some(Each { bound: Some(_), .. }) if outside => {
+                self.fills.push((i, kx, new));
+            }
+            each => {
+                // for a listed element: only where the loop runs for it
+                let new = match each {
+                    Some(Each { guard, .. }) if outside => {
+                        sx::ite(guard, new, app("select", vec![cur.clone(), kx.clone()]))
+                    }
+                    _ => new,
+                };
+                let line = self.line(span);
+                self.fresh += 1;
+                let name = format!("map@line{line}!{}", self.fresh);
+                let m = self.put(&ty, &cur, &kx, &new, &name);
+                self.vars[i].val = V::T(m, ty);
+            }
+        }
+        V::Null
+    }
+
+    /// `get` or `has` of a map at a key.
+    pub(super) fn map_read(&mut self, cur: Sx, ty: &Ty, op: &str, k: &ir::Expr) -> V {
+        let Ty::Map(kt, vt) = self.e.base(ty) else {
+            return V::Undef;
+        };
+        let kv = self.eval(k, Some(&kt), false);
+        let kx = self.term_of(kv, &kt, k.span, "the key");
+        let opt = Ty::Optional(vt.clone());
+        let held = app("select", vec![cur, kx]);
+        if op == "has" {
+            return V::T(self.e.is_some(&opt, held), Ty::Bool);
+        }
+        if matches!(self.e.base(&vt), Ty::Optional(_)) {
+            // a map whose values may be null: null for a key it doesn't
+            // have, and for one whose value is null
+            let has = self.e.is_some(&opt, held.clone());
+            let val = self.e.val(&opt, held);
+            let none = self.e.none(&vt);
+            return V::T(sx::ite(has, val, none), *vt);
+        }
+        V::T(held, opt)
+    }
+
+    /// Whether a `for` over elements of any number is being run.
+    pub(super) fn in_bound_for(&self) -> bool {
+        matches!(&self.each, Some(Each { bound: Some(_), .. }))
     }
 
     /// A list or set as items.
@@ -264,234 +440,6 @@ impl Run<'_, '_> {
             .map(|(guard, key, elem)| Item { guard, key, elem })
             .collect();
         Some((items, ItemsKind::Of(et), u.binder))
-    }
-
-    /// `rows.set(ref, row)`: inside a `for`, for each element; outside,
-    /// one entry.
-    pub(super) fn rows_set(&mut self, var: &str, args: &[ir::Expr], span: Span) -> V {
-        let (Some(r0), Some(v0)) = (args.first(), args.get(1)) else {
-            return self.fail(span, "`set` takes a ref and a row");
-        };
-        let V::Ref(st, key) = self.eval(r0, None, false) else {
-            return self.fail(r0.span, "the key is a ref: `store.ref(key)`");
-        };
-        let vt = self.value_ty(st);
-        let opt = Ty::Optional(Box::new(vt));
-        let val = match self.eval(v0, None, true) {
-            V::MaybeRow(s2, _, o) if s2 == st => o,
-            V::Row(s2, _, v) if s2 == st => self.e.some(&opt, v),
-            V::Null => self.e.none(&opt),
-            _ => {
-                return self.fail(
-                    v0.span,
-                    "the row is what `get` gave, a row from `row(key, value)`, or null",
-                );
-            }
-        };
-        let Some(i) = self.vars.iter().rposition(|v| v.name == var) else {
-            return V::Undef;
-        };
-        let mut parts = Vec::new();
-        match &self.each {
-            None => parts.push(Part {
-                st,
-                binder: None,
-                guard: a("true"),
-                key,
-                val,
-                found: false,
-            }),
-            Some(each) => {
-                let found = each.found == Some(st) && key == each.atom;
-                match &each.cases {
-                    Cases::Listed(cs) => {
-                        for (g, e) in cs {
-                            parts.push(Part {
-                                st,
-                                binder: None,
-                                guard: g.clone(),
-                                key: replace(&key, &each.atom, e),
-                                val: replace(&val, &each.atom, e),
-                                found,
-                            });
-                        }
-                    }
-                    Cases::Bound {
-                        var,
-                        sort,
-                        guard,
-                        elem,
-                    } => parts.push(Part {
-                        st,
-                        binder: Some((var.clone(), sort.clone())),
-                        guard: guard.clone(),
-                        key: replace(&key, &each.atom, elem),
-                        val: replace(&val, &each.atom, elem),
-                        found,
-                    }),
-                }
-            }
-        }
-        let mut rows = match &self.vars[i].val {
-            V::Rows(Some(r)) => (**r).clone(),
-            _ => Rows::default(),
-        };
-        rows.parts.extend(parts);
-        self.vars[i].val = V::Rows(Some(Box::new(rows)));
-        V::Undef
-    }
-
-    /// `$.get(rows, ref)`: the row read at that ref, found by value. Asked
-    /// of a key the map doesn't hold, it gives null; here it is any row or
-    /// none, which covers that.
-    pub(super) fn rows_get(&mut self, var: &str, args: &[ir::Expr], span: Span) -> V {
-        let Some(V::Rows(rows)) = self.lookup(var).cloned() else {
-            return V::Undef;
-        };
-        let Some(V::Ref(st, q)) = args.first().map(|x| self.eval(x, None, false)) else {
-            return self.fail(span, "`$.get(rows, ref)` takes a ref: `store.ref(key)`");
-        };
-        let rows = rows.map(|r| *r).unwrap_or_default();
-        let vt = self.value_ty(st);
-        let opt = Ty::Optional(Box::new(vt));
-        let same: Vec<&Part> = rows.parts.iter().filter(|p| p.st == st).collect();
-        // every part reads one map (a `get` in a `for`): a part with an
-        // equal key holds that map's row there; elsewhere, any row or none
-        let map_of = |p: &Part| match &p.val {
-            Sx::L(xs) if xs.len() == 3 && xs[0] == a("select") && xs[2] == p.key => {
-                Some(xs[1].clone())
-            }
-            _ => None,
-        };
-        if let Some(m) = same.first().and_then(|p| map_of(p))
-            && same.iter().all(|p| map_of(p).as_ref() == Some(&m))
-        {
-            let mut hits = Vec::new();
-            for p in &same {
-                let hit = and(vec![p.guard.clone(), eq(p.key.clone(), q.clone())]);
-                hits.push(match &p.binder {
-                    Some((v, s)) => self.e.exists(v, s, hit),
-                    None => hit,
-                });
-            }
-            let other = self.e.fresh_value("unread", &opt);
-            let row = app("select", vec![m, q.clone()]);
-            return V::MaybeRow(st, q, sx::ite(or(hits), row, other));
-        }
-        // listed entries: the first one set at an equal key, as `$.get`
-        // finds it
-        if same.iter().all(|p| p.binder.is_none()) {
-            let mut acc = self.e.fresh_value("unread", &opt);
-            for p in same.iter().rev() {
-                acc = sx::ite(
-                    and(vec![p.guard.clone(), eq(p.key.clone(), q.clone())]),
-                    p.val.clone(),
-                    acc,
-                );
-            }
-            return V::MaybeRow(st, q, acc);
-        }
-        self.fail(
-            span,
-            "this `get` on the rows read is checked in a later version",
-        )
-    }
-
-    /// `get(ref)` inside the `for`: the row there, at a step of its own,
-    /// so any value of its type.
-    pub(super) fn get_each(&mut self, st: DefId, k: Sx, span: Span) -> V {
-        let each = self.each.clone().expect("inside a for");
-        let line = self.line(span);
-        let Cases::Listed(cases) = &each.cases else {
-            let rows = self.e.fresh_state(st, &format!("each{line}"));
-            return V::MaybeRow(st, k.clone(), app("select", vec![rows, k]));
-        };
-        // with the elements listed, only the rows at their keys matter: a
-        // map with no entries of its own, typed there
-        let ty = match &self.v.p.def(st).kind {
-            usef_hir::DefKind::State(d) => d.ty.clone(),
-            _ => Ty::Error,
-        };
-        let sort = self.e.sort(&ty);
-        let name = format!("{}@each{line}", self.v.p.def(st).name);
-        let rows = self.e.fresh_const(&name, sort);
-        let opt = Ty::Optional(Box::new(self.value_ty(st)));
-        let env = self.env.clone();
-        let mut shown = Vec::new();
-        for (g, e) in cases.clone() {
-            let key = replace(&k, &each.atom, &e);
-            let row = app("select", vec![rows.clone(), key.clone()]);
-            let inv = self.e.inv(&opt, row.clone(), &env);
-            // the map is fresh, so its rows may be typed at every listed
-            // key, read or not (a guard here slows the search for examples)
-            self.e.assume(None, inv);
-            let some = self.e.is_some(&opt, row.clone());
-            let val = self.e.val(&opt, row);
-            shown.push((and(vec![g, some]), key, val));
-        }
-        self.shows.push(super::Show {
-            line,
-            text: "the rows `get` gave, each as other requests left it then".into(),
-            term: None,
-            entries: shown,
-        });
-        V::MaybeRow(st, k.clone(), app("select", vec![rows, k]))
-    }
-
-    /// Whether a map's entries are listed (bounded checks and replays).
-    fn listed(&self, m: &Sx) -> bool {
-        (!self.e.unbounded || self.e.pinned.is_some()) && self.e.entries_of(m).is_some()
-    }
-
-    /// At the commit: every key read still holds the row read.
-    pub(super) fn assume_rows(&mut self, rows: &Rows) {
-        for p in &rows.parts {
-            let now = self.stores[&p.st].clone();
-            let body = implies(
-                p.guard.clone(),
-                eq(app("select", vec![now, p.key.clone()]), p.val.clone()),
-            );
-            let x = match &p.binder {
-                None => body,
-                Some((v, s)) => self.e.forall(v, s, body),
-            };
-            self.e.assume(None, x);
-        }
-    }
-
-    /// `values(rows)`: the value of each row read that is there, for rows
-    /// read in a `for` over what `search` found.
-    pub(super) fn rows_items(&mut self, st: DefId, rows: &Rows, span: Span) -> V {
-        let vt = self.value_ty(st);
-        let opt = Ty::Optional(Box::new(vt.clone()));
-        if rows.parts.iter().any(|p| !p.found || p.st != st) {
-            return self.fail(
-                span,
-                "`values` takes rows read in a `for` over what `search` found",
-            );
-        }
-        let item = |r: &mut Self, p: &Part| -> Item {
-            let has = r.e.is_some(&opt, p.val.clone());
-            Item {
-                guard: and(vec![p.guard.clone(), has]),
-                key: Some(p.key.clone()),
-                elem: r.e.val(&opt, p.val.clone()),
-            }
-        };
-        match rows.parts.as_slice() {
-            [p] if p.binder.is_some() => {
-                let it = item(self, p);
-                V::Items(vec![it], ItemsKind::Of(vt), p.binder.clone())
-            }
-            ps if ps.iter().all(|p| p.binder.is_none()) => {
-                let items = ps.iter().map(|p| item(self, p)).collect();
-                V::Items(items, ItemsKind::Of(vt), None)
-            }
-            _ => self.fail(
-                span,
-                "`values` of rows from more than one `for` is checked in a later version",
-            ),
-        }
     }
 
     /// Whether the code's result is what the definition says, at the
@@ -545,38 +493,83 @@ impl Run<'_, '_> {
 /// element over a bound key.
 enum Side {
     Listed(Vec<(Sx, Sx, Sx)>),
+    /// Listed elements with no keys: guard and element.
+    Loose(Vec<(Sx, Sx)>),
     Bound {
         var: Sx,
         sort: Sx,
         guard: Sx,
         elem: Sx,
+        /// Whether the variable is the element's own key, so that two
+        /// such sides are compared key by key.
+        keyed: bool,
     },
 }
 
 fn side(items: Vec<(Sx, Option<Sx>, Sx)>, binder: Option<(Sx, Sx)>) -> Option<Side> {
     match binder {
         Some((var, sort)) => {
-            let [(guard, Some(key), elem)] = <[_; 1]>::try_from(items).ok()? else {
-                return None;
-            };
-            (key == var).then_some(Side::Bound {
+            let [(guard, key, elem)] = <[_; 1]>::try_from(items).ok()?;
+            Some(Side::Bound {
+                keyed: key.as_ref() == Some(&var),
                 var,
                 sort,
                 guard,
                 elem,
             })
         }
-        None => items
-            .into_iter()
-            .map(|(g, k, e)| Some((g, k?, e)))
-            .collect::<Option<Vec<_>>>()
-            .map(Side::Listed),
+        None if items.iter().all(|(_, k, _)| k.is_some()) => Some(Side::Listed(
+            items
+                .into_iter()
+                .map(|(g, k, e)| (g, k.expect("a key"), e))
+                .collect(),
+        )),
+        None => Some(Side::Loose(
+            items.into_iter().map(|(g, _, e)| (g, e)).collect(),
+        )),
     }
 }
 
 /// The same keys on both sides, with equal values there.
 fn compare(r: &mut Run<'_, '_>, code: Side, def: Side) -> Sx {
+    // listed elements, with or without keys
+    let loose = |s: &Side| -> Option<Vec<(Sx, Sx)>> {
+        match s {
+            Side::Listed(l) => Some(l.iter().map(|(g, _, e)| (g.clone(), e.clone())).collect()),
+            Side::Loose(l) => Some(l.clone()),
+            Side::Bound { .. } => None,
+        }
+    };
+    if (matches!(code, Side::Loose(_)) || matches!(def, Side::Loose(_)))
+        && let (Some(c), Some(d)) = (loose(&code), loose(&def))
+    {
+        // the same values in any order: each value is there as often on
+        // one side as on the other
+        let times = |l: &[(Sx, Sx)], e: &Sx| -> Sx {
+            let ones: Vec<Sx> = l
+                .iter()
+                .map(|(g, x)| {
+                    sx::ite(
+                        and(vec![g.clone(), eq(x.clone(), e.clone())]),
+                        a("1"),
+                        a("0"),
+                    )
+                })
+                .collect();
+            match ones.len() {
+                0 => a("0"),
+                1 => ones[0].clone(),
+                _ => app("+", ones),
+            }
+        };
+        return and(c
+            .iter()
+            .chain(d.iter())
+            .map(|(g, e)| implies(g.clone(), eq(times(&c, e), times(&d, e))))
+            .collect());
+    }
     match (code, def) {
+        (Side::Loose(_), _) | (_, Side::Loose(_)) => a("false"),
         (Side::Listed(c), Side::Listed(d)) => and(vec![covered(&c, &d), covered(&d, &c)]),
         (Side::Listed(l), b @ Side::Bound { .. }) | (b @ Side::Bound { .. }, Side::Listed(l)) => {
             let Side::Bound {
@@ -584,10 +577,14 @@ fn compare(r: &mut Run<'_, '_>, code: Side, def: Side) -> Sx {
                 sort,
                 guard,
                 elem,
+                keyed,
             } = b
             else {
                 unreachable!()
             };
+            if !keyed {
+                return a("false");
+            }
             // each listed element is the bound side's at its key
             let mut parts: Vec<Sx> = l
                 .iter()
@@ -621,6 +618,54 @@ fn compare(r: &mut Run<'_, '_>, code: Side, def: Side) -> Sx {
                 sort,
                 guard,
                 elem,
+                keyed: k1,
+            },
+            Side::Bound {
+                var: v2,
+                sort: s2,
+                guard: g2,
+                elem: e2,
+                keyed: k2,
+            },
+        ) if !(k1 && k2 && sort == s2) => {
+            // the two sides range over different things (rows of a table
+            // and entries of a state, say): the same values in any order
+            // when each side's values are all on the other side and
+            // neither side has one value twice
+            let inside = |r: &mut Run<'_, '_>, x: (&Sx, &Sx, &Sx, &Sx), y: (&Sx, &Sx, &Sx, &Sx)| {
+                let (xv, xs, xg, xe) = x;
+                let (yv, ys, yg, ye) = y;
+                let there =
+                    r.e.exists(yv, ys, and(vec![yg.clone(), eq(ye.clone(), xe.clone())]));
+                r.e.forall(xv, xs, implies(xg.clone(), there))
+            };
+            let once = |r: &mut Run<'_, '_>, x: (&Sx, &Sx, &Sx, &Sx)| {
+                let (xv, xs, xg, xe) = x;
+                let other = r.e.bound_var("o");
+                let (og, oe) = (replace(xg, xv, &other), replace(xe, xv, &other));
+                let body = implies(
+                    and(vec![xg.clone(), og, not(eq(xv.clone(), other.clone()))]),
+                    not(eq(xe.clone(), oe)),
+                );
+                let inner = r.e.forall(&other, xs, body);
+                r.e.forall(xv, xs, inner)
+            };
+            let c = (&var, &sort, &guard, &elem);
+            let d = (&v2, &s2, &g2, &e2);
+            and(vec![
+                inside(r, c, d),
+                inside(r, d, c),
+                once(r, c),
+                once(r, d),
+            ])
+        }
+        (
+            Side::Bound {
+                var,
+                sort,
+                guard,
+                elem,
+                ..
             },
             Side::Bound {
                 var: v2,
@@ -655,6 +700,15 @@ fn covered(xs: &[(Sx, Sx, Sx)], ys: &[(Sx, Sx, Sx)]) -> Sx {
             implies(g.clone(), some)
         })
         .collect())
+}
+
+/// Whether the atom `at` stands somewhere in `x`.
+fn mentions(x: &Sx, at: &Sx) -> bool {
+    x == at
+        || match x {
+            Sx::A(_) => false,
+            Sx::L(xs) => xs.iter().any(|y| mentions(y, at)),
+        }
 }
 
 /// Items, what they are, and the variable they range over (if any).

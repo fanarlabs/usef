@@ -3,6 +3,7 @@
 
 import * as $ from "./runtime.js";
 import * as Clock from "./clock.js";
+import * as Ids from "./ids.js";
 import * as Postgres from "./postgres.js";
 import * as Session from "./session.js";
 import * as Number from "./std/number.js";
@@ -88,72 +89,12 @@ export function TooMany(limit: Limit): TooMany {
   return { _tag: "Todos.TooMany", limit: limit };
 }
 
-/**
- * How `todos` is kept in Postgres, from its store block. These only
- * convert: reading and saving is the implementation's, through Postgres.
- */
-export function todosStore(db: Postgres.Api) {
-  const place = Postgres.table(("todos" as Postgres.Name));
-  const columns = {
-    key: Postgres.id(("id" as Postgres.Name)),
-    owner: Postgres.id(("owner_id" as Postgres.Name)),
-    title: Postgres.text(("title" as Postgres.Name)),
-    done: Postgres.bool(("done" as Postgres.Name)),
-    createdAt: Postgres.timestamp(("created_at" as Postgres.Name)),
-    completedAt: Postgres.nullable(Postgres.timestamp(("completed_at" as Postgres.Name))),
-  };
-  const at = "todos";
-  /** The cell a row has for a column; a missing one is a defect. */
-  const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
-  /** The value a row holds, checked like input at the door. */
-  const value = (row: Postgres.Row): Todo =>
-    $.stored(parseTodo, wireTodo, {
-      id: $.present(db.read(columns.key, cell(row, columns.key)), `${at}.${columns.key.name}`),
-      owner: $.present(db.read(columns.owner, cell(row, columns.owner)), `${at}.${columns.owner.name}`),
-      title: $.present(db.read(columns.title, cell(row, columns.title)), `${at}.${columns.title.name}`),
-      done: $.present(db.read(columns.done, cell(row, columns.done)), `${at}.${columns.done.name}`),
-      createdAt: $.present(db.read(columns.createdAt, cell(row, columns.createdAt)), `${at}.${columns.createdAt.name}`),
-      completedAt: db.read(columns.completedAt, cell(row, columns.completedAt)),
-    } as unknown as Todo, at);
-  return {
-    place,
-    columns,
-    /** Where the value at a key is kept. */
-    ref: (k: TodoId): Postgres.Ref => ({ table: place.name, key: db.write(columns.key, k) }),
-    /** The key a ref holds, checked like input at the door. */
-    keyOf: (r: Postgres.Ref): TodoId => $.stored(parseTodoId, wireTodoId, $.present(db.read(columns.key, r.key), `${at} key`) as TodoId, `${at} key`),
-    /** The row a value is saved as. */
-    row: (k: TodoId, v: Todo): Postgres.Row => new Map([
-      [columns.key.name, db.write(columns.key, k)],
-      [columns.owner.name, db.write(columns.owner, v.owner)],
-      [columns.title.name, db.write(columns.title, v.title)],
-      [columns.done.name, db.write(columns.done, v.done)],
-      [columns.createdAt.name, db.write(columns.createdAt, v.createdAt)],
-      [columns.completedAt.name, db.write(columns.completedAt, v.completedAt)],
-    ]),
-    /** The value a row holds, checked like input at the door. */
-    value,
-    /** The values of the rows read that are there, in no particular order. */
-    values: (rows: ReadonlyMap<Postgres.Ref, Postgres.Row | null>): ReadonlyArray<Todo> =>
-      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),
-    /** The rows whose column holds a value, for search. */
-    where: {
-      key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),
-      owner: (v: $.Id): Postgres.Filter => ({ col: columns.owner.name, value: db.write(columns.owner, v) }),
-      title: (v: string): Postgres.Filter => ({ col: columns.title.name, value: db.write(columns.title, v) }),
-      done: (v: boolean): Postgres.Filter => ({ col: columns.done.name, value: db.write(columns.done, v) }),
-      createdAt: (v: $.Time): Postgres.Filter => ({ col: columns.createdAt.name, value: db.write(columns.createdAt, v) }),
-      completedAt: (v: $.Time | null): Postgres.Filter => ({ col: columns.completedAt.name, value: db.write(columns.completedAt, v) }),
-    },
-  };
-}
-
 /** What the implementation of this module provides. Each method gets the modules it reaches in `ctx`. */
 export interface Api {
   /** reads state */
   mine(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }): Promise<ReadonlyArray<Todo>>;
   /** action */
-  add(ctx: { readonly Clock: Clock.Api; readonly Postgres: Postgres.Api; readonly Session: Session.Api }, title: Title): Promise<$.Result<Todo, NotSignedIn | TooMany>>;
+  add(ctx: { readonly Clock: Clock.Api; readonly Ids: Ids.Api; readonly Postgres: Postgres.Api; readonly Session: Session.Api }, title: Title): Promise<$.Result<Todo, NotSignedIn | TooMany>>;
   /** action */
   complete(ctx: { readonly Clock: Clock.Api; readonly Postgres: Postgres.Api; readonly Session: Session.Api }, id: TodoId): Promise<$.Result<void, NotSignedIn | NotFound | NotYours>>;
   /** action */

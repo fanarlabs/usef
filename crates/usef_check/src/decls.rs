@@ -183,7 +183,7 @@ impl<'p> Checker<'p> {
             }),
             DeclKind::State(s) => DefKind::State(hir::StateDef {
                 ty: self.resolve_type(m, &[], &s.ty),
-                store: None,
+                stores: Vec::new(),
             }),
             DeclKind::Fn(f) => {
                 let type_params = self.type_params(m, &f.type_params);

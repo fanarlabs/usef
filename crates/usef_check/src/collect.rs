@@ -162,7 +162,7 @@ impl<'p> Checker<'p> {
                     &s.name,
                     DefKind::State(hir::StateDef {
                         ty: Ty::Error,
-                        store: None,
+                        stores: Vec::new(),
                     }),
                 ),
                 DeclKind::Rule(r) => (
@@ -190,19 +190,27 @@ impl<'p> Checker<'p> {
                     }),
                 ),
                 DeclKind::Store(s) => (
-                    &s.state,
+                    &s.place.name,
                     DefKind::Store(hir::StoreDef {
                         state: hir::DefId {
                             module: m,
                             index: 0,
                         },
                         provider: m,
-                        place: hir::DefId {
+                        place_fn: hir::DefId {
                             module: m,
                             index: 0,
                         },
-                        args: Vec::new(),
-                        items: Vec::new(),
+                        place: hir::Expr {
+                            kind: hir::ExprKind::Error,
+                            ty: hir::Ty::Error,
+                            span: s.place.span,
+                        },
+                        value: hir::Expr {
+                            kind: hir::ExprKind::Error,
+                            ty: hir::Ty::Error,
+                            span: s.value.span,
+                        },
                     }),
                 ),
             };

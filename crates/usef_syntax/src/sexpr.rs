@@ -130,15 +130,9 @@ pub fn decl(d: &Decl) -> String {
         DeclKind::Store(s) => list(
             "store",
             [
-                s.state.text.clone(),
                 qname(&s.place),
                 list("args", s.args.iter().map(expr)),
-                list(
-                    "items",
-                    s.items
-                        .iter()
-                        .map(|i| format!("({} {})", i.name.text, expr(&i.expr))),
-                ),
+                expr(&s.value),
             ],
         ),
     };

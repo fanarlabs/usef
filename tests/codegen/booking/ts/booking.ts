@@ -30,58 +30,6 @@ export function AlreadyBooked(id: $.Id): AlreadyBooked {
   return { _tag: "Booking.AlreadyBooked", id: id };
 }
 
-/**
- * How `bookings` is kept in Postgres, from its store block. These only
- * convert: reading and saving is the implementation's, through Postgres.
- */
-export function bookingsStore(db: Postgres.Api) {
-  const place = Postgres.table(("bookings" as Postgres.Name));
-  const columns = {
-    key: Postgres.id(("id" as Postgres.Name)),
-    by: Postgres.id(("by_id" as Postgres.Name)),
-    seat: Postgres.id(("seat" as Postgres.Name)),
-    hold: Postgres.id(("hold" as Postgres.Name)),
-  };
-  const at = "bookings";
-  /** The cell a row has for a column; a missing one is a defect. */
-  const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
-  /** The value a row holds, checked like input at the door. */
-  const value = (row: Postgres.Row): Booking =>
-    $.stored(parseBooking, wireBooking, {
-      id: $.present(db.read(columns.key, cell(row, columns.key)), `${at}.${columns.key.name}`),
-      by: $.present(db.read(columns.by, cell(row, columns.by)), `${at}.${columns.by.name}`),
-      seat: $.present(db.read(columns.seat, cell(row, columns.seat)), `${at}.${columns.seat.name}`),
-      hold: $.present(db.read(columns.hold, cell(row, columns.hold)), `${at}.${columns.hold.name}`),
-    } as unknown as Booking, at);
-  return {
-    place,
-    columns,
-    /** Where the value at a key is kept. */
-    ref: (k: $.Id): Postgres.Ref => ({ table: place.name, key: db.write(columns.key, k) }),
-    /** The key a ref holds, checked like input at the door. */
-    keyOf: (r: Postgres.Ref): $.Id => $.stored($.id, $.wire.id, $.present(db.read(columns.key, r.key), `${at} key`) as $.Id, `${at} key`),
-    /** The row a value is saved as. */
-    row: (k: $.Id, v: Booking): Postgres.Row => new Map([
-      [columns.key.name, db.write(columns.key, k)],
-      [columns.by.name, db.write(columns.by, v.by)],
-      [columns.seat.name, db.write(columns.seat, v.seat)],
-      [columns.hold.name, db.write(columns.hold, v.hold)],
-    ]),
-    /** The value a row holds, checked like input at the door. */
-    value,
-    /** The values of the rows read that are there, in no particular order. */
-    values: (rows: ReadonlyMap<Postgres.Ref, Postgres.Row | null>): ReadonlyArray<Booking> =>
-      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),
-    /** The rows whose column holds a value, for search. */
-    where: {
-      key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),
-      by: (v: $.Id): Postgres.Filter => ({ col: columns.by.name, value: db.write(columns.by, v) }),
-      seat: (v: $.Id): Postgres.Filter => ({ col: columns.seat.name, value: db.write(columns.seat, v) }),
-      hold: (v: $.Id): Postgres.Filter => ({ col: columns.hold.name, value: db.write(columns.hold, v) }),
-    },
-  };
-}
-
 /** What the implementation of this module provides. Each method gets the modules it reaches in `ctx`. */
 export interface Api {
   /** action */

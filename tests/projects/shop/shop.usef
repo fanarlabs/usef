@@ -5,6 +5,7 @@ use Std/Money
 use Std/Text
 use Std/Number
 use Postgres
+use Ids
 
 pub type Sku   = Id
 pub type Qty   = Int { it >= 1 && it <= 99 }
@@ -45,21 +46,26 @@ pub error TooManyOpen { limit: Number.Nat }
 
 state prices : Map<Sku, Money.Amount>
 
-store prices in Postgres.table("prices") {
-  key   = id("sku")
-  value = decimal("price")
-}
+store Postgres.table("prices") =
+  prices.map { (sku, price) ->
+    List.of(
+      Postgres.key(sku, Postgres.id("sku")),
+      Postgres.put(price, Postgres.decimal("price"))
+    )
+  }.toSet
 
 state orders : Map<Id, Order>
 
-store orders in Postgres.table("orders") {
-  key    = id("id")
-  id     = key
-  owner  = id("owner_id")
-  lines  = json("lines")
-  tags   = json("tags")
-  status = json("status")
-}
+store Postgres.table("orders") =
+  orders.map { (id, order) ->
+    List.of(
+      Postgres.key(id, Postgres.id("id")),
+      Postgres.put(order.owner, Postgres.id("owner_id")),
+      Postgres.put(order.lines, Postgres.json("lines")),
+      Postgres.put(order.tags, Postgres.json("tags")),
+      Postgres.put(order.status, Postgres.json("status"))
+    )
+  }.toSet
 
 rule keyIsId = orders.all { (k, o) -> k == o.id }
 
@@ -97,6 +103,7 @@ pub action place(lines: Cart, tags: Tags)
   }
   changes { orders[order.id] }
   then {
+    order.id == Ids.fresh()
     order.id !in before.orders
     order.owner == user
     order.lines == lines

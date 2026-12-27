@@ -22,6 +22,7 @@ const USAGE: &str = "usage:
       [--bound N]             the most entries per collection when a path
                               can only be checked up to a size (default 3)
       [--bounded]             skip the proof for every size
+      [--only NAME]           verify only the operation with this name
   usef smt <folder> <Module.name> [relaxed|pooled|full] [--bound N]
                               print the solver queries about one declaration
   usef parse <file.usef>        print the syntax tree
@@ -222,6 +223,16 @@ fn describe(p: &usef_hir::Program, q: &usef_logic::Question) -> String {
         }
         Q::LemmaFalse(l) => format!("lemma {} holds", p.qualified_name(*l)),
         Q::SizeAbove(f, n) => format!("what {} returns holds at most {n}", p.qualified_name(*f)),
+        Q::StoreLoses(d) => format!("the store line of {} loses nothing", stored(p, *d)),
+        Q::StoreMisfits(d) => format!("the place of {} can hold what is stored", stored(p, *d)),
+    }
+}
+
+/// The state a store line stores, as `Todos.todos`.
+fn stored(p: &usef_hir::Program, d: usef_hir::DefId) -> String {
+    match &p.def(d).kind {
+        usef_hir::DefKind::Store(s) => p.qualified_name(s.state),
+        _ => p.qualified_name(d),
     }
 }
 
@@ -245,22 +256,20 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
     // an example with one entry per collection is as real as any, and far
     // quicker to find: ask that first, then the full bound for the rest
     let mut verdicts: Vec<Option<Verdict>> = vec![None; queries.len()];
-    let mut real = vec![false; queries.len()];
     if bound > 1 {
         let small = usef_logic::consistency(p, usef_logic::Options { bound: 1 });
         if small.len() == queries.len() {
             let all: Vec<usize> = (0..small.len()).collect();
-            let (vs, rs) = match answer(p, &small, &all, &solver) {
+            let vs = match answer(&small, &all, &solver) {
                 Ok(x) => x,
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);
                 }
             };
-            for (i, (v, r)) in vs.into_iter().zip(rs).enumerate() {
+            for (i, v) in vs.into_iter().enumerate() {
                 if matches!(v, Verdict::Example | Verdict::Proven) {
                     verdicts[i] = Some(v);
-                    real[i] = r;
                 }
             }
         }
@@ -268,11 +277,10 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
     let rest: Vec<usize> = (0..queries.len())
         .filter(|&i| verdicts[i].is_none())
         .collect();
-    match answer(p, &queries, &rest, &solver) {
-        Ok((vs, rs)) => {
-            for ((i, v), r) in rest.iter().zip(vs).zip(rs) {
+    match answer(&queries, &rest, &solver) {
+        Ok(vs) => {
+            for (i, v) in rest.iter().zip(vs) {
                 verdicts[*i] = Some(v);
-                real[*i] = r;
             }
         }
         Err(e) => {
@@ -280,11 +288,16 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    let verdicts: Vec<Verdict> = verdicts.into_iter().map(|v| v.expect("answered")).collect();
+    let mut verdicts: Vec<Verdict> = verdicts.into_iter().map(|v| v.expect("answered")).collect();
+    // a "no" that used a lemma as a hint only counts if the lemma is proven
+    if let Err(e) = usef_logic::reask(&queries, &mut verdicts, &solver) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     // size bounds: the smallest one proven, per result
     let mut sizes: Vec<(usef_hir::DefId, u64)> = Vec::new();
     let mut asked = 0;
-    for ((q, verdict), real) in queries.iter().zip(verdicts).zip(real) {
+    for (q, verdict) in queries.iter().zip(verdicts) {
         let what = describe(p, &q.question);
         if let Q::SizeAbove(f, n) = &q.question {
             asked += 1;
@@ -293,14 +306,43 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
             }
             continue;
         }
-        if real {
-            if q.witness.as_ref().is_some_and(|w| w.calls.is_empty()) {
-                println!("ok: {what}: a real example, its decimals checked exactly");
-            } else {
-                println!(
-                    "ok: {what}: a real example, from the real results of Std's text functions"
-                );
+        if let Q::StoreLoses(_) | Q::StoreMisfits(_) = &q.question {
+            // only a proof for every state settles these
+            match verdict {
+                Verdict::Proven => ok += 1,
+                Verdict::NoExample { .. } => {
+                    unknown += 1;
+                    println!(
+                        "unknown: {what}: no counterexample with up to {bound} entries in each collection, but not proven for every state"
+                    );
+                }
+                Verdict::Unknown { reason } => {
+                    unknown += 1;
+                    println!("unknown: {what}: {reason}");
+                }
+                Verdict::Example => {
+                    problems += 1;
+                    let (code, message, note) = if matches!(q.question, Q::StoreLoses(_)) {
+                        (
+                            Code("S0006"),
+                            "this store line can lose something: two different states are stored as the same value",
+                            "every part of the state must be readable back from what is stored; a part a rule pins down (such as an id equal to its key) need not be stored twice",
+                        )
+                    } else {
+                        (
+                            Code("S0007"),
+                            "the place can't always hold what this store line stores",
+                            "the type of the place says what it can hold, such as one row for each key",
+                        )
+                    };
+                    let d = Diagnostic::error(code, message)
+                        .in_file(p.module(q.module).file)
+                        .primary(q.span, "a counterexample exists")
+                        .note(note);
+                    eprint!("{}", render_in(&d, &project.files, opts));
+                }
             }
+            continue;
         }
         if let Q::LemmaFalse(l) = &q.question {
             // the question is whether the lemma can be false
@@ -356,7 +398,9 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
                         Code("S0003"),
                         "this `fails` line can never fire".to_string(),
                     ),
-                    Q::LemmaFalse(_) | Q::SizeAbove(..) => continue,
+                    Q::LemmaFalse(_) | Q::SizeAbove(..) | Q::StoreLoses(_) | Q::StoreMisfits(_) => {
+                        continue;
+                    }
                 };
                 let mut d = match q.question {
                     Q::FailsLineFires(..) => Diagnostic::warning(code, message),
@@ -411,59 +455,13 @@ fn consistency(path: &str, bound: usize) -> ExitCode {
     }
 }
 
-/// Answer the questions at `which`: the solver first, then, for what is
-/// still unknown, an example from the real results of Std's text
-/// functions. Each verdict comes with whether it is such a real example.
+/// Answer the questions at `which`.
 fn answer(
-    p: &usef_hir::Program,
     queries: &[usef_logic::Query],
     which: &[usize],
     solver: &usef_solver::Solver,
-) -> Result<(Vec<usef_logic::Verdict>, Vec<bool>), usef_solver::NotFound> {
-    use usef_logic::Verdict;
-    let mut verdicts = Vec::new();
-    for &i in which {
-        verdicts.push(queries[i].solve(solver)?);
-    }
-    let mut real = vec![false; which.len()];
-    // what is still unknown may have an example that only calls Std's
-    // text functions on strings whose real results are known
-    let undecided: Vec<usize> = (0..which.len())
-        .filter(|&k| {
-            matches!(verdicts[k], Verdict::Unknown { .. }) && queries[which[k]].witness.is_some()
-        })
-        .collect();
-    if !undecided.is_empty() {
-        match real_table(
-            p,
-            undecided
-                .iter()
-                .filter_map(|&k| queries[which[k]].witness.as_ref()),
-        ) {
-            Ok(table) => {
-                for &k in &undecided {
-                    if queries[which[k]].solve_real(solver, &table)? {
-                        verdicts[k] = Verdict::Example;
-                        real[k] = true;
-                    }
-                }
-            }
-            Err(e) => {
-                eprintln!("note: no real results to try ({e})");
-                // a question that calls no text function needs no table
-                for &k in &undecided {
-                    let q = &queries[which[k]];
-                    if q.witness.as_ref().is_some_and(|w| w.calls.is_empty())
-                        && q.solve_real(solver, &[])?
-                    {
-                        verdicts[k] = Verdict::Example;
-                        real[k] = true;
-                    }
-                }
-            }
-        }
-    }
-    Ok((verdicts, real))
+) -> Result<Vec<usef_logic::Verdict>, usef_solver::NotFound> {
+    which.iter().map(|&i| queries[i].solve(solver)).collect()
 }
 
 /// Print the queries about one module (`Todos`) or declaration
@@ -482,6 +480,11 @@ fn smt(path: &str, name: &str, mode: &str, bound: usize) -> ExitCode {
             | Q::FailsLineFires(a, _)
             | Q::LemmaFalse(a)
             | Q::SizeAbove(a, _) => p.qualified_name(*a),
+            // a store line goes by the state it stores
+            Q::StoreLoses(d) | Q::StoreMisfits(d) => match &p.def(*d).kind {
+                usef_hir::DefKind::Store(st) => p.qualified_name(st.state),
+                _ => p.qualified_name(*d),
+            },
         };
         if subject != name {
             continue;
@@ -553,152 +556,6 @@ fn gen_ts(path: &str, out: &str) -> ExitCode {
     }
     eprintln!("wrote {} file(s) to {out}", files.len());
     ExitCode::SUCCESS
-}
-
-/// The real results of Std's text functions on the candidate strings,
-/// run with node on the runtime the build ships (see `usef_logic::real`).
-fn real_table<'w>(
-    p: &usef_hir::Program,
-    witnesses: impl IntoIterator<Item = &'w usef_logic::real::Witness>,
-) -> Result<Vec<usef_logic::real::Call>, String> {
-    use usef_logic::real::{self, Kind, Value};
-    let fns = real::real_functions(p);
-    let (mut texts, ints) = real::candidates(p, witnesses, std::time::Duration::from_secs(2));
-    let mut table: Vec<real::Call> = Vec::new();
-    // twice: the second time on what the first returned, too
-    for round in 0..2 {
-        let jobs = real::jobs(&fns, &texts, &ints);
-        let jobs: Vec<_> = jobs
-            .into_iter()
-            .filter(|(f, args)| !table.iter().any(|c| &c.fun == f && &c.args == args))
-            .collect();
-        let results = run_real(&jobs)?;
-        for ((fun, args), result) in jobs.into_iter().zip(results) {
-            let Some(result) = result else { continue };
-            let kind = fns.iter().find(|f| f.name == fun).map(|f| f.result);
-            let fits = matches!(
-                (&result, kind),
-                (Value::Text(_), Some(Kind::Text))
-                    | (Value::Int(_), Some(Kind::Int))
-                    | (Value::Bool(_), Some(Kind::Bool))
-            );
-            if fits {
-                table.push(real::Call { fun, args, result });
-            }
-        }
-        if round == 0 {
-            let more: std::collections::BTreeSet<String> = table
-                .iter()
-                .filter_map(|c| match &c.result {
-                    Value::Text(s) if !texts.contains(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            texts.extend(more);
-        }
-    }
-    Ok(table)
-}
-
-/// Calls each Std function with node: `None` where it threw.
-fn run_real(
-    jobs: &[(String, Vec<usef_logic::real::Value>)],
-) -> Result<Vec<Option<usef_logic::real::Value>>, String> {
-    use usef_logic::real::Value;
-    const EVAL: &str = r#"import * as $ from "./runtime.ts";
-import { readFileSync } from "node:fs";
-const dec = (x: string): unknown =>
-  x.startsWith("t:")
-    ? String.fromCodePoint(...x.slice(2).split(",").filter((h) => h !== "").map((h) => parseInt(h, 16)))
-    : x.startsWith("i:")
-      ? BigInt(x.slice(2))
-      : x === "b:1";
-const enc = (v: unknown): string =>
-  typeof v === "string"
-    ? "t:" + [...v].map((c) => c.codePointAt(0)!.toString(16)).join(",")
-    : typeof v === "bigint" || typeof v === "number"
-      ? "i:" + String(v)
-      : typeof v === "boolean"
-        ? "b:" + (v ? "1" : "0")
-        : "x:";
-const out: string[] = [];
-for (const line of readFileSync(process.argv[2]!, "utf8").split("\n")) {
-  if (line === "") continue;
-  const [fun, ...args] = line.split("\t");
-  const [m, f] = fun!.split(".");
-  try {
-    out.push(enc((($.Std as any)[m!][f!] as (...a: unknown[]) => unknown)(...args.map(dec))));
-  } catch {
-    out.push("x:");
-  }
-}
-process.stdout.write(out.join("\n") + "\n");
-"#;
-    let enc = |v: &Value| match v {
-        Value::Text(s) => format!(
-            "t:{}",
-            s.chars()
-                .map(|c| format!("{:x}", c as u32))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        Value::Int(n) => format!("i:{n}"),
-        Value::Bool(b) => format!("b:{}", u8::from(*b)),
-    };
-    let dec = |x: &str| -> Option<Value> {
-        if let Some(t) = x.strip_prefix("t:") {
-            let s: Option<String> = t
-                .split(',')
-                .filter(|h| !h.is_empty())
-                .map(|h| u32::from_str_radix(h, 16).ok().and_then(char::from_u32))
-                .collect();
-            s.map(Value::Text)
-        } else if let Some(n) = x.strip_prefix("i:") {
-            n.parse().ok().map(Value::Int)
-        } else {
-            x.strip_prefix("b:").map(|b| Value::Bool(b == "1"))
-        }
-    };
-    let dir = std::env::temp_dir().join(format!("usef-real-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let mut input = String::new();
-    for (f, args) in jobs {
-        input.push_str(f);
-        for a in args {
-            input.push('\t');
-            input.push_str(&enc(a));
-        }
-        input.push('\n');
-    }
-    let wrote = std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(dir.join("runtime.ts"), usef_codegen_ts::RUNTIME))
-        .and_then(|()| std::fs::write(dir.join("eval.ts"), EVAL))
-        .and_then(|()| std::fs::write(dir.join("jobs.txt"), input));
-    if let Err(e) = wrote {
-        return Err(format!("cannot write {}: {e}", dir.display()));
-    }
-    let out = std::process::Command::new("node")
-        .args(["--experimental-transform-types", "--no-warnings"])
-        .arg(dir.join("eval.ts"))
-        .arg(dir.join("jobs.txt"))
-        .output();
-    let _ = std::fs::remove_dir_all(&dir);
-    let out = match out {
-        Ok(o) if o.status.success() => o,
-        Ok(o) => return Err(String::from_utf8_lossy(&o.stderr).into_owned()),
-        Err(e) => return Err(format!("cannot run node (22.7 or later is needed): {e}")),
-    };
-    let lines: Vec<Option<Value>> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(dec)
-        .collect();
-    if lines.len() != jobs.len() {
-        return Err("node answered a different number of calls".into());
-    }
-    Ok(lines)
 }
 
 /// Run every trusted fact the build can run, and list the ones it can't.
@@ -839,11 +696,20 @@ fn thousands(n: &str) -> String {
 fn verify(path: &str, rest: &[String]) -> ExitCode {
     let mut bound = 3;
     let mut bounded_only = false;
+    let mut only: Option<&'static str> = None;
     let mut files = Vec::new();
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         if a == "--bounded" {
             bounded_only = true;
+        } else if a == "--only" {
+            match it.next() {
+                Some(name) => only = Some(String::leak(name.clone())),
+                None => {
+                    eprintln!("error: --only takes the name of an operation");
+                    return ExitCode::from(2);
+                }
+            }
         } else if a == "--bound" {
             match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) if n > 0 => bound = n,
@@ -907,6 +773,8 @@ fn verify(path: &str, rest: &[String]) -> ExitCode {
                 bound,
                 unbounded: !bounded_only,
                 progress: Some(report::progress),
+                only,
+                retries: true,
             },
         );
         let (reports, diags) = match result {

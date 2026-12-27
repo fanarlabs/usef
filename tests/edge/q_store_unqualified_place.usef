@@ -1,3 +1,1 @@
-store notes in table("notes") {
-  key = id("id")
-}
+store table("notes") = notes.map { (id, note) -> List.of(key(id, id("id"))) }.toSet

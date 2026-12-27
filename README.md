@@ -2,7 +2,7 @@
 
 **Read the contract, not the code.**
 
-Usef is a small language for saying what your backend must do. You write a short contract, with your AI's help. Your AI writes ordinary TypeScript. Usef then proves that the code keeps the contract, and when it finds a way to break it, it shows you the exact steps.
+Usef is a small language for saying what your backend must do. You write a short contract, with your AI's help. Your AI writes ordinary TypeScript. Usef then proves that the code keeps the contract, and when it can't, it tells you which line of the contract the code doesn't live up to.
 
 Say it like "Yousef".
 
@@ -33,6 +33,7 @@ pub action add(title: Title)
   }
   changes { todos[todo.id] }
   then {
+    todo.id          == Ids.fresh()
     todo.id !in before.todos
     todo.owner       == user
     todo.title       == title
@@ -88,30 +89,27 @@ usef verify tests/projects/todo tests/codegen/todo/impl/todos.ts
 Now put the bug in. In `add`, in [`todos.ts`](tests/codegen/todo/impl/todos.ts), stop the transaction from checking that the search it relied on is still true:
 
 ```diff
-         new Map([[ref, null]]),
--        [{ table: s.place.name, filter: mine, found }],
+         new Map([[at, null]]),
+-        [{ table: "todos" as Postgres.Name, filter: mine, found }],
 +        [],
 ```
 
-Run `usef verify` again. It takes longer this time, about 20 seconds, because it builds a real example with 100 todos (shortened here):
+Run `usef verify` again (`--only add` checks just that action). It is no longer proven, and the answer names the check that doesn't hold up:
 
 ```
-  ✗ Todos.add       counterexample
-      breaks rule `limitPerUser` holds after
-      how:
-        line 36: `todos` as other requests left it (100 entries) …
-        line 37: `found.size >= 100` is false
-        line 47: `todos` as other requests left it (100 entries) …
-        line 47: `todos` gets an entry "new1"
-        line 47: the transaction at line 47 commits
+  ? Todos.add  unknown
+      the path succeeding at line 90: the solver couldn't decide:
+      `fails` line `TooMany(100) when before.countFor(user) >= 100` doesn't fire
 ```
+
+That is the bug: the code can no longer show that the user had fewer than 100 todos at the moment it saved. For now `usef` says which check it couldn't decide and not yet the steps that break it; see "Where this stands" in [`VERIFY.md`](crates/usef_verify/VERIFY.md).
 
 ## Use it in your own project
 
 A project is a folder of `.usef` files, one module per file, with a `usef.toml` that lists the outside modules you trust:
 
 ```toml
-trust = ["Clock", "Session", "Postgres"]
+trust = ["Clock", "Session", "Postgres", "Ids"]
 ```
 
 The easiest start is to copy [`tests/projects/todo`](tests/projects/todo) and change `todos.usef`.
@@ -120,9 +118,9 @@ The easiest start is to copy [`tests/projects/todo`](tests/projects/todo) and ch
 2. **Check it.** `usef check my-app` finds mistakes in the contract. `usef consistency my-app` looks for rules that contradict each other and actions that can never succeed.
 3. **Generate the TypeScript.** `usef gen ts my-app my-app/ts` writes the types, the input checks and the interface to implement. It has no npm dependencies.
 4. **Let your AI write the code.** It fills in that interface. Give it [`VERIFY.md`](crates/usef_verify/VERIFY.md), which describes the TypeScript the verifier can read, and [`todos.ts`](tests/codegen/todo/impl/todos.ts) as an example.
-5. **Prove it.** `usef verify my-app path/to/code.ts`. If something breaks, paste the steps back to your AI and run it again.
+5. **Prove it.** `usef verify my-app path/to/code.ts`. If something isn't proven, paste the answer back to your AI and run it again.
 
-To run the app, you also supply the code behind each outside module, such as `Postgres` and `Clock`. For now this repo only has an in-memory Postgres, meant for tests.
+To run the app, you also supply the code behind each outside module, such as `Postgres`, `Clock` and `Ids`. For now this repo only has an in-memory Postgres, meant for tests.
 
 ## Commands
 
@@ -144,7 +142,7 @@ Run `usef` on its own for the full list and the options.
 | **proven for every state** | Holds for any amount of data, with other requests running in between |
 | **proven up to 3 entries** | Holds for small states only. The run still passes, so read the report |
 | **counterexample** | The code breaks the contract, and here are the steps |
-| **unknown** | It couldn't decide. This fails the run |
+| **unknown** | It couldn't decide, and names the check it is stuck on. This fails the run. Wrong code gets this answer for now |
 | **not verified** | It can't check this yet. This fails the run |
 
 The report ends with what was trusted and not proven, such as "`Clock.now()` gives the same answer throughout one request".

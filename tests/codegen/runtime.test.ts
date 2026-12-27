@@ -42,6 +42,16 @@ test("sets and maps compare by value", () => {
   assert.ok(!$.isDistinct([{ x: 1 }, { x: 1 }]));
 });
 
+test("lists, sets and maps turn into each other", () => {
+  assert.deepEqual($.toList(new Set(["a", "b"])), ["a", "b"]);
+  assert.ok($.equal($.toSet([{ x: 1 }, { x: 1 }, { x: 2 }]), new Set([{ x: 1 }, { x: 2 }])));
+  assert.equal($.toSet([{ x: 1 }, { x: 1 }]).size, 1);
+  assert.deepEqual([...$.indexed(["a", "b"])], [[0n, "a"], [1n, "b"]]);
+  assert.deepEqual($.flatMap([1, 2], (x) => [x, x * 10]), [1, 10, 2, 20]);
+  assert.deepEqual($.flatMap(new Map([["a", [1]], ["b", [2, 3]]]), (k: string, v: number[]) => v.map((n) => k + n)), ["a1", "b2", "b3"]);
+  assert.equal($.flatMap(new Set([1, 2]), (x) => [x % 2 === 0 ? x - 1 : x]).size, 1);
+});
+
 test("an order must have distinct skus", () => {
   const line = { sku: "a", qty: 1, price: "1.00" };
   const order = (lines: unknown[]) => ({ id: "o1", owner: "ana", lines, tags: [], status: { _tag: "Open" } });

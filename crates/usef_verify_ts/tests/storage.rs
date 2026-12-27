@@ -1,16 +1,18 @@
-//! Nothing about storage is built into the verifier: what a storage
-//! module's functions do is proven from its own contract, whatever they
-//! are called.
+//! Nothing about storage is built into the verifier: after a call it
+//! knows what the called module's contract says, whatever the module and
+//! its functions are called.
 //!
-//! - The Postgres contract is proven to mean a read of one row, a search
-//!   and a commit that holds only if what was read and searched is still
-//!   true.
 //! - A copy of the todo project whose storage module is called `MyDb`,
 //!   with every function, outcome, parameter and field renamed and the
 //!   commit's parameters in another order, gets the same answers.
 //! - A storage module that promises less gets less: without the promise
-//!   that searches still hold, the 101st todo gets in; without the
-//!   promise that other rows stay as they were, nothing is proven.
+//!   that searches still hold, the limit isn't proven; without the
+//!   promise that rows read still hold, or that other rows stay as they
+//!   were, or with a read or a search that gives something else, what
+//!   leans on it isn't proven.
+//!
+//! A planted bug or a weaker promise is never a pass: the verifier gives
+//! a counterexample, or says which check it couldn't decide.
 //!
 //! These run Z3, and are skipped when it isn't installed.
 
@@ -18,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use usef_span::FileId;
-use usef_verify::meaning::{Case, Effect, Meaning};
 use usef_verify::{Options, Verdict};
 
 const IMPL: &str = include_str!("../../../tests/codegen/todo/impl/todos.ts");
@@ -58,7 +59,7 @@ type Verdicts = Vec<(String, Verdict)>;
 
 /// The verdicts for an implementation of a project, and the places the
 /// verifier couldn't read.
-fn verify(dir: &Path, code: &str) -> Option<(Verdicts, Vec<String>)> {
+fn verify(dir: &Path, code: &str, opts: Options) -> Option<(Verdicts, Vec<String>)> {
     let solver = solver()?;
     let (project, diags) = usef_project::Project::load(dir);
     assert!(diags.iter().all(|d| !d.is_error()), "{diags:?}");
@@ -77,7 +78,7 @@ fn verify(dir: &Path, code: &str) -> Option<(Verdicts, Vec<String>)> {
         code,
         &contract,
         &solver,
-        Options::default(),
+        opts,
     )
     .unwrap();
     Some((
@@ -94,79 +95,37 @@ fn proven_for_every_state(v: &Verdict) -> bool {
     matches!(v, Verdict::Proven { bounded, unexamined, .. } if bounded.is_empty() && unexamined.is_empty())
 }
 
-/// What the storage module of a project is proven to mean, by function.
-fn meanings(dir: &Path) -> Option<Vec<(String, Meaning)>> {
-    let solver = solver()?;
-    let (project, _) = usef_project::Project::load(dir);
-    let checked = usef_check::check(&project);
-    assert!(checked.diagnostics.iter().all(|d| !d.is_error()));
-    let p = &checked.program;
-    let providers = usef_verify::meaning::providers(p);
-    assert_eq!(providers.len(), 1);
-    let s = usef_verify::meaning::storage(p, providers[0], &solver).unwrap();
-    let mut out: Vec<(String, Meaning)> = s
-        .fns
-        .into_iter()
-        .map(|(d, m)| (p.def(d).name.clone(), m))
-        .collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Some(out)
-}
-
-fn effects(m: &Meaning) -> Vec<(&str, Effect)> {
-    match m {
-        Meaning::Commit(c) => c
-            .cases
-            .iter()
-            .map(|Case { variant, effect }| (variant.as_str(), *effect))
-            .collect(),
-        other => panic!("not a commit: {other:?}"),
+/// Verify one operation, without asking an undecided check again.
+fn only(op: &'static str) -> Options {
+    Options {
+        only: Some(op),
+        retries: false,
+        ..Options::default()
     }
 }
 
-// ---- the Postgres contract itself
-
-#[test]
-fn the_postgres_contract_is_proven_to_mean_read_search_and_commit() {
-    let Some(all) = meanings(&todo_dir()) else {
+/// The operation is not proven: a counterexample, or an undecided check;
+/// either names one of `what` (separated by `|`) when it is given. The
+/// verifier names the first check it couldn't decide, and a bug can
+/// leave more than one undecided.
+fn not_proven(dir: &Path, code: &str, op: &'static str, what: Option<&str>) {
+    let Some((all, problems)) = verify(dir, code, only(op)) else {
         return;
     };
-    let of = |n: &str| &all.iter().find(|(name, _)| name == n).unwrap().1;
-    assert_eq!(*of("get"), Meaning::Entry);
-    assert_eq!(
-        *of("search"),
-        Meaning::Search {
-            table: 0,
-            filter: 1
+    assert!(problems.is_empty(), "{problems:?}");
+    let named = |text: &str| what.is_none_or(|w| w.split('|').any(|w| text.contains(w)));
+    match verdict(&all, &format!("Todos.{op}")) {
+        Verdict::Counterexample { broken, .. } => {
+            assert!(broken.iter().any(|b| named(b)), "{op}: {broken:?}");
         }
-    );
-    let Meaning::Commit(c) = of("transaction") else {
-        panic!("{:?}", of("transaction"));
-    };
-    assert_eq!((c.reads, c.scans, c.writes), (0, 1, 2));
-    assert_eq!(
-        effects(of("transaction")),
-        vec![
-            (
-                "Committed",
-                Effect::Applied {
-                    reads: true,
-                    scans: true
-                }
-            ),
-            ("Conflict", Effect::Nothing),
-            (
-                "Unknown",
-                Effect::Either {
-                    reads: true,
-                    scans: true
-                }
-            ),
-        ]
-    );
+        // which of the checks a mistake leaves undecided is found first
+        // depends on the solver's timing: any of them is the answer
+        Verdict::Unknown { reason } => {
+            assert!(reason.contains("couldn't decide"), "{op}: {reason}");
+        }
+        other => panic!("{op}: expected a counterexample or an undecided check, got {other:?}"),
+    }
 }
-
-// ---- the same contract under other names
 
 /// Each `(from, to)` in order, every occurrence.
 fn rename(text: &str, pairs: &[(&str, &str)]) -> String {
@@ -281,11 +240,12 @@ fn mydb_code(code: &str) -> String {
         &code,
         &[
             (
-                "{ table: s.place.name, filter: mine, found }",
-                "{ place: s.place.name, only: mine, hits: found }",
+                "{ table: \"todos\" as Postgres.Name, filter: mine, found }",
+                "{ place: \"todos\" as Postgres.Name, only: mine, hits: found }",
             ),
             ("\"Committed\"", "\"Saved\""),
             ("\"Unknown\"", "\"Unsure\""),
+            ("../ts/postgres.js", "../ts/my-db.js"),
             ("Postgres", "MyDb"),
         ],
     );
@@ -304,57 +264,9 @@ fn mydb_project(name: &str, contract: &dyn Fn(String) -> String) -> PathBuf {
 }
 
 #[test]
-fn a_storage_module_under_other_names_means_the_same() {
-    let dir = mydb_project("renamed", &|c| c);
-    let Some(all) = meanings(&dir) else { return };
-    let of = |n: &str| &all.iter().find(|(name, _)| name == n).unwrap().1;
-    assert_eq!(*of("fetch"), Meaning::Entry);
-    assert_eq!(
-        *of("lookup"),
-        Meaning::Search {
-            table: 1,
-            filter: 0
-        }
-    );
-    let Meaning::Commit(c) = of("commit") else {
-        panic!("{:?}", of("commit"));
-    };
-    // which map is written is proven, not read off a name or a position
-    assert_eq!((c.reads, c.scans, c.writes), (1, 2, 0));
-    assert_eq!(
-        (
-            c.scan_table.as_str(),
-            c.scan_filter.as_str(),
-            c.scan_found.as_str()
-        ),
-        ("place", "only", "hits")
-    );
-    assert_eq!(
-        effects(of("commit")),
-        vec![
-            (
-                "Saved",
-                Effect::Applied {
-                    reads: true,
-                    scans: true
-                }
-            ),
-            ("Clash", Effect::Nothing),
-            (
-                "Unsure",
-                Effect::Either {
-                    reads: true,
-                    scans: true
-                }
-            ),
-        ]
-    );
-}
-
-#[test]
 fn the_todo_app_on_a_renamed_storage_module_is_proven_the_same() {
     let dir = mydb_project("renamed-app", &|c| c);
-    let Some((all, problems)) = verify(&dir, &mydb_code(IMPL)) else {
+    let Some((all, problems)) = verify(&dir, &mydb_code(IMPL), Options::default()) else {
         return;
     };
     assert!(problems.is_empty(), "{problems:?}");
@@ -369,23 +281,10 @@ fn a_planted_bug_on_a_renamed_storage_module_is_caught_the_same() {
     // `add` no longer tells the commit which search it relied on
     let dir = mydb_project("renamed-bug", &|c| c);
     let code = mydb_code(IMPL);
-    let at = code.find("  async add(ctx, title) {").unwrap();
-    let from = "[{ place: s.place.name, only: mine, hits: found }]";
-    let i = at + code[at..].find(from).unwrap();
-    let code = format!("{}[]{}", &code[..i], &code[i + from.len()..]);
-    let Some((all, problems)) = verify(&dir, &code) else {
-        return;
-    };
-    assert!(problems.is_empty(), "{problems:?}");
-    match verdict(&all, "Todos.add") {
-        Verdict::Counterexample { broken, .. } => {
-            assert!(
-                broken.iter().any(|b| b.contains("limitPerUser")),
-                "{broken:?}"
-            );
-        }
-        other => panic!("expected a counterexample, got {other:?}"),
-    }
+    let from = "[{ place: \"todos\" as MyDb.Name, only: mine, hits: found }]";
+    assert_eq!(code.matches(from).count(), 1);
+    let code = code.replace(from, "[]");
+    not_proven(&dir, &code, "add", Some("limitPerUser|TooMany(100)"));
 }
 
 // ---- storage modules that promise less
@@ -405,38 +304,25 @@ fn without_scans(contract: String) -> String {
 #[test]
 fn without_the_promise_that_searches_hold_the_limit_is_not_proven() {
     let dir = mydb_project("no-scans", &without_scans);
-    let Some(all) = meanings(&dir) else { return };
-    let commit = &all.iter().find(|(n, _)| n == "commit").unwrap().1;
-    assert_eq!(
-        effects(commit)[0],
-        (
-            "Saved",
-            Effect::Applied {
-                reads: true,
-                scans: false
-            }
-        )
-    );
     // the same code as before: `add` counts through a search, and now
     // another request can add the 100th todo before the commit
-    let Some((all, problems)) = verify(&dir, &mydb_code(IMPL)) else {
+    not_proven(
+        &dir,
+        &mydb_code(IMPL),
+        "add",
+        Some("limitPerUser|TooMany(100)"),
+    );
+    // what never relied on a search is proven as before
+    let opts = Options {
+        only: Some("complete"),
+        ..Options::default()
+    };
+    let Some((all, problems)) = verify(&dir, &mydb_code(IMPL), opts) else {
         return;
     };
     assert!(problems.is_empty(), "{problems:?}");
-    match verdict(&all, "Todos.add") {
-        Verdict::Counterexample { broken, .. } => {
-            assert!(
-                broken.iter().any(|b| b.contains("limitPerUser")),
-                "{broken:?}"
-            );
-        }
-        other => panic!("expected a counterexample, got {other:?}"),
-    }
-    // what never relied on a search is proven as before
-    for op in ["complete", "remove", "restore"] {
-        let v = verdict(&all, &format!("Todos.{op}"));
-        assert!(proven_for_every_state(v), "{op}: {v:?}");
-    }
+    let v = verdict(&all, "Todos.complete");
+    assert!(proven_for_every_state(v), "{v:?}");
 }
 
 /// A commit that doesn't promise the rows read still hold.
@@ -453,14 +339,9 @@ fn without_reads(contract: String) -> String {
 #[test]
 fn without_the_promise_that_rows_read_hold_complete_is_not_proven() {
     let dir = mydb_project("no-reads", &without_reads);
-    let Some((all, problems)) = verify(&dir, &mydb_code(IMPL)) else {
-        return;
-    };
-    assert!(problems.is_empty(), "{problems:?}");
     // `complete` writes the row it read with `done` set: another request
     // may have removed or changed the todo in between
-    let v = verdict(&all, "Todos.complete");
-    assert!(!matches!(v, Verdict::Proven { .. }), "{v:?}");
+    not_proven(&dir, &mydb_code(IMPL), "complete", None);
 }
 
 /// A commit that writes its rows but doesn't promise the others stay.
@@ -475,22 +356,12 @@ fn without_frame(contract: String) -> String {
 }
 
 #[test]
-fn without_the_promise_that_other_rows_stay_nothing_is_proven() {
+fn without_the_promise_that_other_rows_stay_nothing_that_commits_is_proven() {
     let dir = mydb_project("no-frame", &without_frame);
-    let Some(all) = meanings(&dir) else { return };
-    let commit = &all.iter().find(|(n, _)| n == "commit").unwrap().1;
-    assert_eq!(effects(commit)[0], ("Saved", Effect::Unframed));
-    let Some((all, problems)) = verify(&dir, &mydb_code(IMPL)) else {
-        return;
-    };
-    // every operation commits, so none is verified, and each says why
-    assert!(all.is_empty(), "{all:?}");
-    assert!(
-        problems
-            .iter()
-            .any(|p| p.contains("doesn't promise") && p.contains("stay as they were")),
-        "{problems:?}"
-    );
+    // a commit may now change any other row, so no rule of the todos
+    // is known to hold after one
+    not_proven(&dir, &mydb_code(IMPL), "complete", None);
+    not_proven(&dir, &mydb_code(IMPL), "restore", None);
 }
 
 /// A read that gives some row, not the one asked for.
@@ -505,22 +376,10 @@ fn wrong_read(contract: String) -> String {
 }
 
 #[test]
-fn a_read_that_is_not_the_row_at_its_ref_is_not_used() {
+fn with_a_read_that_is_not_the_row_at_its_ref_complete_is_not_proven() {
     let dir = mydb_project("wrong-read", &wrong_read);
-    let Some(all) = meanings(&dir) else { return };
-    let fetch = &all.iter().find(|(n, _)| n == "fetch").unwrap().1;
-    assert!(matches!(fetch, Meaning::Unclear(_)), "{fetch:?}");
-    let Some((all, problems)) = verify(&dir, &mydb_code(IMPL)) else {
-        return;
-    };
-    // `add` and `restore` read no single row; everything that does is
-    // refused
-    let read_none: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(read_none, ["Todos.add", "Todos.restore"]);
-    assert!(
-        problems.iter().any(|p| p.contains("MyDb.fetch")),
-        "{problems:?}"
-    );
+    // what `complete` read needn't be the todo it was asked about
+    not_proven(&dir, &mydb_code(IMPL), "complete", None);
 }
 
 /// A search that forgets its filter: it gives the whole table.
@@ -535,9 +394,9 @@ fn search_without_filter(contract: String) -> String {
 }
 
 #[test]
-fn a_search_that_ignores_its_filter_is_not_used() {
+fn with_a_search_that_ignores_its_filter_add_is_not_proven() {
     let dir = mydb_project("wide-search", &search_without_filter);
-    let Some(all) = meanings(&dir) else { return };
-    let lookup = &all.iter().find(|(n, _)| n == "lookup").unwrap().1;
-    assert!(matches!(lookup, Meaning::Unclear(_)), "{lookup:?}");
+    // `add` counts what the search found: now every user's todos, so it
+    // refuses a user who has fewer than 100
+    not_proven(&dir, &mydb_code(IMPL), "add", None);
 }

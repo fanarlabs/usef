@@ -20,7 +20,6 @@
 
 pub mod builtin;
 pub mod enc;
-pub mod real;
 mod regex;
 pub mod sx;
 
@@ -59,6 +58,13 @@ pub enum Question {
     /// Can what this exposed function returns hold more than this many
     /// elements? Only a proof settles it: a size bound is never assumed.
     SizeAbove(DefId, u64),
+    /// Can two different states be stored as the same value? A store
+    /// line loses nothing, so they must not: only [`Verdict::Proven`]
+    /// proves it.
+    StoreLoses(DefId),
+    /// Can the stored value be one its place can't hold? Only
+    /// [`Verdict::Proven`] proves it can't.
+    StoreMisfits(DefId),
 }
 
 /// One question as a solver script.
@@ -86,6 +92,10 @@ pub struct Query {
     /// Parts encoded loosely. When a query that used any is satisfiable,
     /// the example may not be real, so the answer is "unknown".
     pub approx: Vec<String>,
+    /// The plain lemmas the question uses as hints. A "no example" or
+    /// "proven" answer holds only if each of them is proven; see
+    /// [`settle`].
+    pub hints: Vec<DefId>,
     /// The same question about collections of any size (see
     /// `enc/unbounded.rs`), asked first; "no" settles it for every state.
     pub proof_script: Option<String>,
@@ -93,9 +103,13 @@ pub struct Query {
     /// to `c + t` with `c` one character. When every one is "no", the
     /// lemma holds for every string.
     pub induction: Vec<String>,
-    /// The question with Std's text functions left to a table of their
-    /// real results, when it calls any (see `real.rs`).
-    pub witness: Option<real::Witness>,
+    /// The question cut into smaller ones, for collections of any size.
+    /// When every one is "no", so is the whole question.
+    pub parts: Vec<String>,
+    /// When `.scale` is the only loose part: facts that keep every scaled
+    /// number to 12 decimal places, where `.scale` is exact. An example
+    /// that also meets them is a real one.
+    pub exact_scales: Option<String>,
 }
 
 impl Query {
@@ -123,47 +137,34 @@ pub enum Verdict {
 }
 
 impl Query {
-    /// Ask for an example whose text-function calls are all real ones,
-    /// from the table. `true` when there is one: the question has a real
-    /// example. `false` settles nothing.
-    pub fn solve_real(
-        &self,
-        solver: &usef_solver::Solver,
-        table: &[real::Call],
-    ) -> Result<bool, usef_solver::NotFound> {
-        let Some(w) = &self.witness else {
-            return Ok(false);
-        };
-        let debug = std::env::var_os("USEF_DEBUG_REAL").is_some();
-        if !w.approx.is_empty() {
-            if debug {
-                eprintln!("real: loose: {:?}", w.approx);
-            }
-            return Ok(false);
-        }
-        // a few rows a call first: a small search is far faster, and its
-        // examples are as real
-        let quick = solver.with_timeout(std::time::Duration::from_secs(2));
-        for (rows, solver) in [(Some(8), &quick), (Some(32), &quick), (None, solver)] {
-            let Some(script) = w.script(table, rows) else {
-                if debug {
-                    eprintln!("real: a call has no row: {:?}", w.calls);
+    /// The same question without the hints from these lemmas.
+    pub fn without(&self, lemmas: &[DefId]) -> Query {
+        let marks: Vec<String> = lemmas.iter().map(|d| enc::hint_mark(*d)).collect();
+        let cut = |script: &str| -> String {
+            let mut out = String::with_capacity(script.len());
+            let mut skip = false;
+            for line in script.split_inclusive('\n') {
+                if skip {
+                    skip = false;
+                    continue;
                 }
-                return Ok(false);
-            };
-            if debug {
-                static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let _ = std::fs::write(
-                    std::env::temp_dir().join(format!("usef-real-{n}.smt2")),
-                    &script,
-                );
+                if marks.iter().any(|m| m == line) {
+                    skip = true;
+                    continue;
+                }
+                out.push_str(line);
             }
-            if matches!(solver.check(&script)?, usef_solver::Answer::Sat) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+            out
+        };
+        let mut q = self.clone();
+        q.script = cut(&self.script);
+        q.pooled_script = cut(&self.pooled_script);
+        q.full_script = cut(&self.full_script);
+        q.proof_script = self.proof_script.as_deref().map(cut);
+        q.induction = self.induction.iter().map(|s| cut(s)).collect();
+        q.parts = self.parts.iter().map(|s| cut(s)).collect();
+        q.hints.retain(|d| !lemmas.contains(d));
+        q
     }
 
     /// Ask the solver. An example is only reported when nothing in it was
@@ -187,6 +188,18 @@ impl Query {
         {
             return Ok(Verdict::Proven);
         }
+        if !self.parts.is_empty() {
+            let mut all = true;
+            for s in &self.parts {
+                if !matches!(solver.check(s)?, usef_solver::Answer::Unsat { .. }) {
+                    all = false;
+                    break;
+                }
+            }
+            if all {
+                return Ok(Verdict::Proven);
+            }
+        }
         if !self.induction.is_empty() {
             let mut all = true;
             for s in &self.induction {
@@ -203,6 +216,7 @@ impl Query {
         let (answer, script) = self.ask(solver)?;
         Ok(match answer {
             Answer::Sat if self.approx.is_empty() => Verdict::Example,
+            Answer::Sat if self.exact_at_12_places(solver, script)? => Verdict::Example,
             Answer::Sat => Verdict::Unknown {
                 reason: format!(
                     "an example exists, but it leans on parts this version encodes loosely: {}",
@@ -225,6 +239,26 @@ impl Query {
             }
             Answer::Unknown { reason } => Verdict::Unknown { reason },
         })
+    }
+
+    /// Whether the example survives with every scaled number kept to 12
+    /// decimal places, when `.scale` is all that was loose.
+    fn exact_at_12_places(
+        &self,
+        solver: &usef_solver::Solver,
+        script: &str,
+    ) -> Result<bool, usef_solver::NotFound> {
+        let Some(exact) = &self.exact_scales else {
+            return Ok(false);
+        };
+        if self.approx.len() != 1 || self.approx[0] != enc::SCALE_LOOSE {
+            return Ok(false);
+        }
+        let at = script.rfind("(check-sat)").unwrap_or(script.len());
+        let again = format!("{}{exact}{}", &script[..at], &script[at..]);
+        let text = solver.run(&again)?;
+        Ok(usef_solver::parse_answer(&text) == usef_solver::Answer::Sat
+            && (!std::ptr::eq(script, self.script.as_str()) || self.examples_ok(&text)))
     }
 
     /// The answer, and the script that gave it.
@@ -329,20 +363,8 @@ impl Query {
 /// Every consistency question of the program's own modules.
 pub fn consistency(p: &Program, opts: Options) -> Vec<Query> {
     let mut out = Vec::new();
-    for (mi, m) in p.modules.iter().enumerate() {
+    for mi in 0..p.modules.len() {
         let mid = ModuleId(mi as u32);
-        // Std's own questions are its plain lemmas: the others' queries
-        // assume them, so each is proven here as well as in Std's tests
-        if m.is_std {
-            for (id, d) in defs(p, mid) {
-                if let DefKind::Lemma(l) = &d.kind
-                    && d.trust.is_none()
-                {
-                    out.push(lemma_query(p, opts, id, l));
-                }
-            }
-            continue;
-        }
         let states: Vec<DefId> = defs(p, mid)
             .filter(|(_, d)| matches!(d.kind, DefKind::State(_)))
             .map(|(id, _)| id)
@@ -361,6 +383,12 @@ pub fn consistency(p: &Program, opts: Options) -> Vec<Query> {
                 && d.trust.is_none()
             {
                 out.push(lemma_query(p, opts, id, l));
+            }
+            if let DefKind::Store(st) = &d.kind
+                && matches!(p.def(st.state).kind, DefKind::State(_))
+            {
+                out.push(store_query(p, opts, id, st, true));
+                out.push(store_query(p, opts, id, st, false));
             }
             let DefKind::Action(a) = &d.kind else {
                 continue;
@@ -539,10 +567,12 @@ fn size_query(p: &Program, opts: Options, g: &hir::SizeGoal, n: u64) -> Query {
     script(&mut proof);
     proof.close();
     let proof_script = proof.script(Mode::Relaxed).0;
+    let proof_hints = proof.hints();
     let mut e = Enc::new(p, opts.bound);
     script(&mut e);
     let mut q = finish(e, question, g.def.module, g.span);
     q.proof_script = Some(proof_script);
+    lean(&mut q.hints, proof_hints);
     q
 }
 
@@ -558,9 +588,68 @@ fn defs(p: &Program, m: ModuleId) -> impl Iterator<Item = (DefId, &hir::Def)> {
     })
 }
 
+fn lean(hints: &mut Vec<DefId>, more: Vec<DefId>) {
+    for d in more {
+        if !hints.contains(&d) {
+            hints.push(d);
+        }
+    }
+}
+
+/// The answer to every question. A question that used a lemma as a hint
+/// is asked again without it when the lemma turns out not to be proven:
+/// a hint is only as good as its own proof.
+pub fn solve_all(
+    queries: &[Query],
+    solver: &usef_solver::Solver,
+) -> Result<Vec<Verdict>, usef_solver::NotFound> {
+    let mut answers = Vec::new();
+    for q in queries {
+        answers.push(q.solve(solver)?);
+    }
+    reask(queries, &mut answers, solver)?;
+    Ok(answers)
+}
+
+/// Given a first answer to every question: ask again, without the hint,
+/// each question whose "no" used a lemma that is not proven.
+pub fn reask(
+    queries: &[Query],
+    answers: &mut [Verdict],
+    solver: &usef_solver::Solver,
+) -> Result<(), usef_solver::NotFound> {
+    let mut asked: Vec<Query> = queries.to_vec();
+    loop {
+        let unproven: Vec<DefId> = asked
+            .iter()
+            .zip(answers.iter())
+            .filter_map(|(q, v)| match (&q.question, v) {
+                (Question::LemmaFalse(l), v) if !matches!(v, Verdict::Proven) => Some(*l),
+                _ => None,
+            })
+            .collect();
+        let mut changed = false;
+        for (q, v) in asked.iter_mut().zip(answers.iter_mut()) {
+            if !matches!(v, Verdict::Proven | Verdict::NoExample { .. })
+                || !q.hints.iter().any(|l| unproven.contains(l))
+            {
+                continue;
+            }
+            *q = q.without(&unproven);
+            *v = q.solve(solver)?;
+            changed = true;
+        }
+        if !changed {
+            return Ok(());
+        }
+    }
+}
+
 fn finish(mut e: Enc, question: Question, module: ModuleId, span: Span) -> Query {
     e.close();
-    let witness = e.witness(&real::solver_names(e.p));
+    let exact_scales = e
+        .exact_scales()
+        .map(|xs| xs.iter().map(|x| format!("(assert {x})\n")).collect());
     let (script, labels) = e.script(Mode::Relaxed);
     let (pooled_script, _) = e.script(Mode::Pooled);
     let (full_script, _) = e.script(Mode::Full);
@@ -576,9 +665,11 @@ fn finish(mut e: Enc, question: Question, module: ModuleId, span: Span) -> Query
         bound: e.bound,
         labels,
         approx: e.loose(),
+        hints: e.hints(),
         proof_script: None,
         induction: Vec::new(),
-        witness,
+        parts: Vec::new(),
+        exact_scales,
     }
 }
 
@@ -597,11 +688,13 @@ fn lemma_query(p: &Program, opts: Options, id: DefId, l: &hir::LemmaDef) -> Quer
     lemma_negated(&mut proof, p, id, l, None);
     proof.close();
     let proof_script = proof.script(Mode::Relaxed).0;
+    let proof_hints = proof.hints();
     let mut e = Enc::new(p, opts.bound);
     e.proving = Some(id);
     lemma_negated(&mut e, p, id, l, None);
     let mut q = finish(e, Question::LemmaFalse(id), id.module, d.span);
     q.proof_script = Some(proof_script);
+    lean(&mut q.hints, proof_hints);
     // induction on the first parameter that is any string
     if let Some(at) = l.params.iter().position(|prm| prm.ty == Ty::String) {
         for case in [Case::Empty, Case::Step] {
@@ -609,6 +702,7 @@ fn lemma_query(p: &Program, opts: Options, id: DefId, l: &hir::LemmaDef) -> Quer
             e.proving = Some(id);
             lemma_negated(&mut e, p, id, l, Some((at, case)));
             e.close();
+            lean(&mut q.hints, e.hints());
             q.induction.push(e.script(Mode::Relaxed).0);
         }
     }
@@ -695,6 +789,79 @@ fn label(p: &Program, def: DefId, span: Span, text: String) -> Option<Label> {
         span,
         counts: false,
     })
+}
+
+/// A question about a store line `store P = E`. With `loses`: can two
+/// states where the rules hold, and that differ, give the same `E`?
+/// Without: can `E` break what the type of `P` asks of it?
+fn store_query(p: &Program, opts: Options, id: DefId, st: &hir::StoreDef, loses: bool) -> Query {
+    let m = id.module;
+    let span = p.def(id).span;
+    let name = p.def(st.state).name.clone();
+    let count = std::cell::Cell::new(0usize);
+    let script = |e: &mut Enc, part: Option<usize>| {
+        e.acting = Some(m);
+        let before = e.state(st.state, StateView::Before);
+        let env = Env::new(m, StateView::Before);
+        if loses {
+            let after = e.state(st.state, StateView::After);
+            let one = e.ex(&st.value, &env);
+            let other = e.ex(&st.value, &Env::new(m, StateView::After));
+            e.assume(
+                label(p, id, span, format!("two different values of `{name}`")),
+                not(eq(before, after)),
+            );
+            e.assume(
+                label(p, id, span, "both are stored as the same value".into()),
+                eq(one, other),
+            );
+        } else {
+            let value = e.ex_as(&st.value, &st.place.ty, &env);
+            let fits = e.inv_open(&st.place.ty, value, &env);
+            let all = sx::conjuncts(&fits);
+            count.set(all.len());
+            let fits = match part {
+                Some(i) => all.get(i).cloned().unwrap_or_else(sx::tru),
+                None => fits,
+            };
+            e.assume(
+                label(p, id, span, "the stored value doesn't fit its place".into()),
+                not(fits),
+            );
+        }
+    };
+    let mut proof = Enc::new_unbounded(p);
+    script(&mut proof, None);
+    proof.close();
+    let proof_script = proof.script(Mode::Relaxed).0;
+    let proof_hints = proof.hints();
+    // what the place asks is asked one fact at a time: each is a small
+    // question, where all of them at once can be too much for the solver
+    let mut parts = Vec::new();
+    let mut part_hints = Vec::new();
+    for n in 0..count.get() {
+        let mut proof = Enc::new_unbounded(p);
+        script(&mut proof, Some(n));
+        proof.close();
+        parts.push(proof.script(Mode::Relaxed).0);
+        lean(&mut part_hints, proof.hints());
+    }
+    let mut e = Enc::new(p, opts.bound);
+    script(&mut e, None);
+    let question = if loses {
+        Question::StoreLoses(id)
+    } else {
+        Question::StoreMisfits(id)
+    };
+    let mut q = finish(e, question, m, span);
+    if parts.len() > 1 {
+        q.parts = parts;
+        lean(&mut q.hints, part_hints);
+    } else {
+        q.proof_script = Some(proof_script);
+        lean(&mut q.hints, proof_hints);
+    }
+    q
 }
 
 /// The action from before to after: inputs, locals, `needs`, the `fails`

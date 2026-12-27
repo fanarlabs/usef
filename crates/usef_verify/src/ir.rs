@@ -16,6 +16,8 @@ pub struct Impl {
     /// (`Todos` → `todos`, `$` → `runtime`).
     pub imports: Vec<(String, String)>,
     pub methods: Vec<Method>,
+    /// Plain functions of the file, which the methods call.
+    pub helpers: Vec<Helper>,
     /// Where the implementation object is declared.
     pub span: Span,
 }
@@ -26,6 +28,19 @@ pub struct Method {
     pub name: String,
     /// The parameters as written, `ctx` first.
     pub params: Vec<String>,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+/// A plain function of the implementation file:
+/// `function row(ctx: Ctx, t: Todos.Todo): Postgres.Row { ... }`. A call
+/// to it runs its body in place.
+#[derive(Clone, Debug)]
+pub struct Helper {
+    pub name: String,
+    /// The parameters, with their types where the verifier needs them.
+    pub params: Vec<(String, Option<TypeRef>)>,
+    pub ret: Option<TypeRef>,
     pub body: Vec<Stmt>,
     pub span: Span,
 }
@@ -128,6 +143,8 @@ pub enum ExprKind {
     Call {
         callee: Box<Expr>,
         args: Vec<Expr>,
+        /// The type arguments written at the call (`f<T>(..)`).
+        type_args: Vec<TypeRef>,
         optional: bool,
     },
     Await(Box<Expr>),

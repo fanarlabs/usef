@@ -1,2 +1,2 @@
 (decl (state notes (ty (Map (ty NoteId) (ty Note)))))
-(decl (store notes Postgres.table (args "notes") (items (key (call id "id")) (owner (call id "owner_id")) (body (call text "body")))))
+(decl (store Postgres.table (args "notes") (. (trailing (. notes map) (lambda (id note) (call (. List of) (call (. Postgres key) id (call (. Postgres id) "id")) (call (. Postgres put) (. note owner) (call (. Postgres id) "owner_id")) (call (. Postgres put) (. note body) (call (. Postgres text) "body"))))) toSet)))

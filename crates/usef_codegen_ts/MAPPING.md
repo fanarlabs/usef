@@ -7,7 +7,7 @@
 | Output | What it holds |
 |---|---|
 | `runtime.ts` | `Result`, brands, `Decimal`, text and collection helpers, the input parsers and their `wire` writers, `Defect` and `stored`, and the Std functions that have no body |
-| `<module>.ts` | One per contract module (and per Std module a project reaches, under `std/`): its types, checks, errors, pure functions, its store blocks' conversions and `Api` |
+| `<module>.ts` | One per contract module (and per Std module a project reaches, under `std/`): its types, checks, errors, pure functions and `Api` |
 | `<system>.ts` | One per system: its door, which parses raw input and calls the implementation |
 
 ## Types
@@ -35,9 +35,9 @@
 | `fn` without a body | a method of the module's `Api`, written by the implementation (Std ones come from the runtime) |
 | `fn` that reads state | a query on `Api`: `name(ctx, ...): Promise<R>` |
 | `action` | a method on `Api`: `name(ctx, ...): Promise<Result<R, E1 \| E2>>`; it never throws for a contract error |
-| `state` with a `store` block | `todosStore(db)`: conversions only (see below) |
+| `state` with a `store` line | nothing: the implementation reads and saves through the storage module's `Api` (see below) |
 | `state` without one (an external module's) | a field of the module's `Store`: `MapStore`, `SetStore` or `ValueStore` |
-| what an action reaches | `ctx`: one field per module it reads or calls (`Api`); for its own state, the storage modules its store blocks name |
+| what an action reaches | `ctx`: one field per module it reads or calls (`Api`); for its own state, the storage modules its store lines name |
 | external module | an `Api` the provider implements; its methods take no `ctx` |
 | system | `XDeps { impl, ctx }`, an interface `X` with one door method per exposed operation, and `x(deps)` |
 | door method | takes `raw: unknown` (a JSON object of the parameters), parses it, and adds `Invalid` to the errors |
@@ -77,20 +77,17 @@ The IR has nothing TypeScript-specific, and each IR construct has a direct Rust 
 | `needs` | a `Ctx` struct of `&dyn` trait objects, or a generic bound per module |
 | `Check` expressions | the same expression tree printed as Rust, `it` as `self.0` |
 
-## Store blocks
+## Store lines
 
-A state kept in a storage module has no interface of its own: the implementation reads and saves through the storage module's `Api` (`ctx.Postgres.get`, `search`, `transaction`), as with any external module. The store block becomes a function that only converts, `todosStore(db: Postgres.Api)`:
+A state kept in a storage module has no interface of its own, and nothing is generated for its store line. The implementation reads and saves through the storage module's `Api` (`ctx.Postgres.get`, `search`, `table`, `transaction`), as with any external module, and builds and reads rows itself with the module's own functions:
 
-| Member | What it is |
-|---|---|
-| `place`, `columns` | the block's place (`Postgres.table("todos")`) and each line's column |
-| `ref(key)` | where the value at a key is kept: `{ table, key: cell }` |
-| `row(key, value)` | the row a value is saved as: each column's name and cell, written with the module's `write` |
-| `value(row)` | the value a row holds, read with the module's `read` and then checked like input at the door (`$.stored`): a cell that is missing, or a value that breaks its type, is a `Defect` |
-| `values(rows)` | the values of the rows in a map of reads (`ref` to row or null), skipping the nulls, in no particular order; for a read that fetched each row a search found |
-| `keyOf(ref)` | the key a ref holds, checked the same way |
-| `where.<column>(v)` | a filter for `search` and for a transaction's scans |
+    // where the todo with this id is kept
+    function ref(ctx: Ctx, id: Todos.TodoId): Postgres.Ref {
+      return { table: "todos" as Postgres.Name, key: [Postgres.key(ctx, id, Postgres.id("id" as Postgres.Name))] };
+    }
 
-Rows, refs and filters are generated when the storage module keeps tables: it has `Ref = { table, key: Cell }`, `Row = Map<Name, Cell>`, and columns and a place with a `name`. Any storage module works by shape: `pub type Column<T>`, `pub fn write<T>(c: Column<T>, v: T): Cell` and `pub fn read<T>(c: Column<T>, cell: Cell): T?` (checked as `C0502`).
+`Postgres.key`, `Postgres.put` and `Postgres.id` are the contract's own functions, generated like any pure function with a body. `usef verify` proves that the rows such code writes are the ones the store line says.
 
-`Defect` is for what a correct implementation never meets: a stored value that breaks its type, a storage module that can't answer, or a transaction whose outcome is unknown. It is thrown, never returned: the contract's errors are only the ones it names.
+Since the implementation reads rows itself, a stored row that breaks a rule of its type is not stopped when it is read, unless the code checks it (`Todos.makeTodo`).
+
+`Defect` is for what a correct implementation never meets: a provider's answer that breaks its contract, a storage module that can't answer, or a transaction whose outcome is unknown. It is thrown, never returned: the contract's errors are only the ones it names.

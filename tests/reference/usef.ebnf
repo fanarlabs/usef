@@ -53,9 +53,7 @@ actionDecl  = "action" Name params result? errors?
 autoDecl    = "auto" "action" Name params
               "on" factBlock "within" duration NL? body ;
 migrationDecl = "migration" Name NL? body ;
-storeDecl   = "store" Name "in" UName "." Name args NL? storeBody ;
-storeBody   = "{" (storeItem (NL storeItem)*)? "}" ;
-storeItem   = Name "=" expr ;
+storeDecl   = "store" UName "." Name args "=" NL? expr ;
 result      = "->" Name ":" typeNoRef ;
 errors      = "errors" errName ("|" errName)* ;
 errName     = UName ("." UName)* ;

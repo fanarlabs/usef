@@ -45,54 +45,6 @@ export function PaymentTimedOut(): PaymentTimedOut {
   return { _tag: "Tips.PaymentTimedOut" };
 }
 
-/**
- * How `tips` is kept in Postgres, from its store block. These only
- * convert: reading and saving is the implementation's, through Postgres.
- */
-export function tipsStore(db: Postgres.Api) {
-  const place = Postgres.table(("tips" as Postgres.Name));
-  const columns = {
-    key: Postgres.id(("id" as Postgres.Name)),
-    from: Postgres.id(("from_id" as Postgres.Name)),
-    amount: Postgres.decimal(("amount" as Postgres.Name)),
-  };
-  const at = "tips";
-  /** The cell a row has for a column; a missing one is a defect. */
-  const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
-  /** The value a row holds, checked like input at the door. */
-  const value = (row: Postgres.Row): Tip =>
-    $.stored(parseTip, wireTip, {
-      id: $.present(db.read(columns.key, cell(row, columns.key)), `${at}.${columns.key.name}`),
-      from: $.present(db.read(columns.from, cell(row, columns.from)), `${at}.${columns.from.name}`),
-      amount: $.present(db.read(columns.amount, cell(row, columns.amount)), `${at}.${columns.amount.name}`),
-    } as unknown as Tip, at);
-  return {
-    place,
-    columns,
-    /** Where the value at a key is kept. */
-    ref: (k: $.Id): Postgres.Ref => ({ table: place.name, key: db.write(columns.key, k) }),
-    /** The key a ref holds, checked like input at the door. */
-    keyOf: (r: Postgres.Ref): $.Id => $.stored($.id, $.wire.id, $.present(db.read(columns.key, r.key), `${at} key`) as $.Id, `${at} key`),
-    /** The row a value is saved as. */
-    row: (k: $.Id, v: Tip): Postgres.Row => new Map([
-      [columns.key.name, db.write(columns.key, k)],
-      [columns.from.name, db.write(columns.from, v.from)],
-      [columns.amount.name, db.write(columns.amount, v.amount)],
-    ]),
-    /** The value a row holds, checked like input at the door. */
-    value,
-    /** The values of the rows read that are there, in no particular order. */
-    values: (rows: ReadonlyMap<Postgres.Ref, Postgres.Row | null>): ReadonlyArray<Tip> =>
-      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),
-    /** The rows whose column holds a value, for search. */
-    where: {
-      key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),
-      from: (v: $.Id): Postgres.Filter => ({ col: columns.from.name, value: db.write(columns.from, v) }),
-      amount: (v: $.Decimal): Postgres.Filter => ({ col: columns.amount.name, value: db.write(columns.amount, v) }),
-    },
-  };
-}
-
 /** What the implementation of this module provides. Each method gets the modules it reaches in `ctx`. */
 export interface Api {
   /** action */

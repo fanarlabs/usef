@@ -37,6 +37,27 @@ Counts in the encoding are of finite collections (a map's entries, a set's eleme
 
 **Proof.** Straight from how a find is stated (the two forms the logic core and the verifier write: by a first index, or by its element): if the same indices match with the same elements, the results can't differ. All three pairings of the two forms are proven. Controls: without "the same indices match", and without "the same elements", there is an example.
 
+## INJ: two counts over different kinds of keys
+
+**In words.** Count A counts keys of one kind (rows, found by where they are kept) and count B keys of another (orders, found by their id). If every key A counts can be sent to a key B counts, and no two are sent to the same one, A counts at most as many as B. Both ways round: as many.
+
+**Why it is needed.** Code counts rows of a table; the contract counts entries of a state. A store line says the table holds exactly one row for each entry, which is a way to send each row to its entry and back. SUBSET can't say this: its two counts are over the same keys.
+
+**How it is stated.** The way to send keys comes from a known fact that two built sets are equal, `setA(..) == setB(..)` (a store line is one): an element of A's source gives a member, and that member names the element of B's source it came from. For each such fact, and each pair of counts written outside any quantifier over the two sources' sorts, with `d1` and `d2` new constants:
+
+    count_a <= count_b   or   d1 counts in a and where it is sent doesn't count in b
+                         or   d1 and d2 both count in a, differ, and are sent to the same key
+
+If A's keys are all sent into B's and no two to the same key, the last two parts are impossible and `count_a <= count_b` follows. If not, the fact says nothing.
+
+**Proof.** In two parts, each by induction, for any conditions and any way of sending keys at all.
+
+REMOVE: take a key `c` that B counts out of B. Then B counts exactly one fewer. Along B's keys numbered from 0: after the first `t` keys the two counts differ by one if `c` is among them and are equal if not; one more key keeps that.
+
+INJ, along A's keys numbered from 0, for every B at once. No keys: A counts 0. One more key `k`: if A doesn't count it, nothing changes. If it does, take the key it is sent to out of B. Every earlier key A counts is sent into what is left, because no two keys are sent to the same one. So by the claim for the earlier keys, they are at most one fewer than B counts (REMOVE), and with `k` at most as many.
+
+Controls: when two keys may be sent to the same key, and when a key may be sent outside B, the step has an example.
+
 ## What these facts can't do
 
 They never make a wrong program pass. A count over the wrong filter, a transaction that doesn't confirm the search, or a find for the wrong thing leaves a key or an index where the two sides differ, and the fact then says nothing about them. `crates/usef_verify_ts/tests` plants each of those bugs in the shop and the library examples and checks that none is proven.

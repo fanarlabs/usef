@@ -2,6 +2,7 @@
 // The contract module Library.
 
 import * as $ from "./runtime.js";
+import * as Ids from "./ids.js";
 import * as Postgres from "./postgres.js";
 import * as Session from "./session.js";
 import * as Number from "./std/number.js";
@@ -100,103 +101,10 @@ export function NotYours(id: $.Id): NotYours {
   return { _tag: "Library.NotYours", id: id };
 }
 
-/**
- * How `catalog` is kept in Postgres, from its store block. These only
- * convert: reading and saving is the implementation's, through Postgres.
- */
-export function catalogStore(db: Postgres.Api) {
-  const place = Postgres.table(("catalog" as Postgres.Name));
-  const columns = {
-    key: Postgres.id(("book" as Postgres.Name)),
-    value: Postgres.text(("title" as Postgres.Name)),
-  };
-  const at = "catalog";
-  /** The cell a row has for a column; a missing one is a defect. */
-  const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
-  /** The value a row holds, checked like input at the door. */
-  const value = (row: Postgres.Row): Title =>
-    $.stored(parseTitle, wireTitle, $.present(db.read(columns.value, cell(row, columns.value)), `${at}.${columns.value.name}`) as unknown as Title, at);
-  return {
-    place,
-    columns,
-    /** Where the value at a key is kept. */
-    ref: (k: BookId): Postgres.Ref => ({ table: place.name, key: db.write(columns.key, k) }),
-    /** The key a ref holds, checked like input at the door. */
-    keyOf: (r: Postgres.Ref): BookId => $.stored(parseBookId, wireBookId, $.present(db.read(columns.key, r.key), `${at} key`) as BookId, `${at} key`),
-    /** The row a value is saved as. */
-    row: (k: BookId, v: Title): Postgres.Row => new Map([
-      [columns.key.name, db.write(columns.key, k)],
-      [columns.value.name, db.write(columns.value, v)],
-    ]),
-    /** The value a row holds, checked like input at the door. */
-    value,
-    /** The values of the rows read that are there, in no particular order. */
-    values: (rows: ReadonlyMap<Postgres.Ref, Postgres.Row | null>): ReadonlyArray<Title> =>
-      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),
-    /** The rows whose column holds a value, for search. */
-    where: {
-      key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),
-      value: (v: string): Postgres.Filter => ({ col: columns.value.name, value: db.write(columns.value, v) }),
-    },
-  };
-}
-
-/**
- * How `loans` is kept in Postgres, from its store block. These only
- * convert: reading and saving is the implementation's, through Postgres.
- */
-export function loansStore(db: Postgres.Api) {
-  const place = Postgres.table(("loans" as Postgres.Name));
-  const columns = {
-    key: Postgres.id(("id" as Postgres.Name)),
-    reader: Postgres.id(("reader_id" as Postgres.Name)),
-    books: Postgres.json(("books" as Postgres.Name)),
-    returned: Postgres.bool(("returned" as Postgres.Name)),
-  };
-  const at = "loans";
-  /** The cell a row has for a column; a missing one is a defect. */
-  const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
-  /** The value a row holds, checked like input at the door. */
-  const value = (row: Postgres.Row): Loan =>
-    $.stored(parseLoan, wireLoan, {
-      id: $.present(db.read(columns.key, cell(row, columns.key)), `${at}.${columns.key.name}`),
-      reader: $.present(db.read(columns.reader, cell(row, columns.reader)), `${at}.${columns.reader.name}`),
-      books: $.present(db.read(columns.books, cell(row, columns.books)), `${at}.${columns.books.name}`),
-      returned: $.present(db.read(columns.returned, cell(row, columns.returned)), `${at}.${columns.returned.name}`),
-    } as unknown as Loan, at);
-  return {
-    place,
-    columns,
-    /** Where the value at a key is kept. */
-    ref: (k: $.Id): Postgres.Ref => ({ table: place.name, key: db.write(columns.key, k) }),
-    /** The key a ref holds, checked like input at the door. */
-    keyOf: (r: Postgres.Ref): $.Id => $.stored($.id, $.wire.id, $.present(db.read(columns.key, r.key), `${at} key`) as $.Id, `${at} key`),
-    /** The row a value is saved as. */
-    row: (k: $.Id, v: Loan): Postgres.Row => new Map([
-      [columns.key.name, db.write(columns.key, k)],
-      [columns.reader.name, db.write(columns.reader, v.reader)],
-      [columns.books.name, db.write(columns.books, v.books)],
-      [columns.returned.name, db.write(columns.returned, v.returned)],
-    ]),
-    /** The value a row holds, checked like input at the door. */
-    value,
-    /** The values of the rows read that are there, in no particular order. */
-    values: (rows: ReadonlyMap<Postgres.Ref, Postgres.Row | null>): ReadonlyArray<Loan> =>
-      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),
-    /** The rows whose column holds a value, for search. */
-    where: {
-      key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),
-      reader: (v: $.Id): Postgres.Filter => ({ col: columns.reader.name, value: db.write(columns.reader, v) }),
-      books: (v: Picks): Postgres.Filter => ({ col: columns.books.name, value: db.write(columns.books, v) }),
-      returned: (v: boolean): Postgres.Filter => ({ col: columns.returned.name, value: db.write(columns.returned, v) }),
-    },
-  };
-}
-
 /** What the implementation of this module provides. Each method gets the modules it reaches in `ctx`. */
 export interface Api {
   /** action */
-  borrow(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }, books: Picks): Promise<$.Result<Loan, NotSignedIn | NoBooks | NotInCatalog | TooManyLoans>>;
+  borrow(ctx: { readonly Ids: Ids.Api; readonly Postgres: Postgres.Api; readonly Session: Session.Api }, books: Picks): Promise<$.Result<Loan, NotSignedIn | NoBooks | NotInCatalog | TooManyLoans>>;
   /** action */
   giveBack(ctx: { readonly Postgres: Postgres.Api; readonly Session: Session.Api }, id: $.Id): Promise<$.Result<void, NotSignedIn | NotOut | NotYours>>;
 }

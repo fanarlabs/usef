@@ -167,7 +167,7 @@ impl<'p> Checker<'p> {
             for m in seen {
                 for (i, def) in self.program.module(m).defs.iter().enumerate() {
                     if let DefKind::State(st) = &def.kind
-                        && st.store.is_none()
+                        && st.stores.is_empty()
                     {
                         found.push(DefId {
                             module: m,
@@ -188,7 +188,7 @@ impl<'p> Checker<'p> {
                 self.report(
                     Diagnostic::error(NO_STORE, format!("`{n}` has no store, but the system `{sys_name}` deploys `{mp}`"))
                         .primary(span, "where does this state live?")
-                        .note(format!("add a store block right under it: `store {n} in Module.place(\"...\") {{ ... }}`")),
+                        .note(format!("add a store line that says where it is kept: `store Module.place(\"...\") = {n}...`")),
                 );
             }
         }

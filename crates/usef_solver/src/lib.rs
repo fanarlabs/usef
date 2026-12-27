@@ -165,6 +165,16 @@ impl Solver {
         if cancelled {
             return Ok("unknown\n".into());
         }
+        // a script that names something it never declared is a bug here:
+        // the solver skips that line and answers about the rest, which is
+        // a different question
+        if let Some(line) = out
+            .lines()
+            .find(|l| l.starts_with("(error") && l.contains("unknown constant"))
+        {
+            debug_assert!(false, "a broken solver script: {line}");
+            return Ok("unknown\n".into());
+        }
         if let Some(c) = &cached
             && matches!(parse_answer(&out), Answer::Sat | Answer::Unsat { .. })
         {

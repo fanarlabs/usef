@@ -3,6 +3,7 @@
 
 import * as $ from "./runtime.js";
 import * as Clock from "./clock.js";
+import * as Ids from "./ids.js";
 import * as Postgres from "./postgres.js";
 import * as Session from "./session.js";
 import * as Todos from "./todos.js";
@@ -10,7 +11,7 @@ import * as Todos from "./todos.js";
 /** What MobileApp needs: the implementations, and the modules they reach. */
 export interface MobileAppDeps {
   readonly impl: { readonly Todos: Todos.Api };
-  readonly ctx: { readonly Clock: Clock.Api; readonly Postgres: Postgres.Api; readonly Session: Session.Api };
+  readonly ctx: { readonly Clock: Clock.Api; readonly Ids: Ids.Api; readonly Postgres: Postgres.Api; readonly Session: Session.Api };
 }
 
 export interface MobileApp {
@@ -25,7 +26,7 @@ export interface MobileApp {
 }
 
 export function mobileApp(deps: MobileAppDeps): MobileApp {
-  const ctx: MobileAppDeps["ctx"] = { Clock: Clock.checked(deps.ctx.Clock), Postgres: Postgres.checked(deps.ctx.Postgres), Session: Session.checked(deps.ctx.Session) };
+  const ctx: MobileAppDeps["ctx"] = { Clock: Clock.checked(deps.ctx.Clock), Ids: Ids.checked(deps.ctx.Ids), Postgres: Postgres.checked(deps.ctx.Postgres), Session: Session.checked(deps.ctx.Session) };
   return {
     async "Todos.add"(raw) {
       const input = $.record({ title: Todos.parseTitle })(raw, "input");

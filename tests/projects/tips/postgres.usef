@@ -4,10 +4,6 @@ external module Postgres
 // A Postgres table or column name: lowercase, at most 63 characters.
 pub type Name = String { it.matches("[a-z_][a-z0-9_]{0,62}") }
 
-pub type Table = { name: Name }
-
-pub fn table(name: Name): Table = Table(name)
-
 // Column types: which Usef type each one holds
 pub type BigInt = Int { it >= -9_223_372_036_854_775_808 && it <= 9_223_372_036_854_775_807 }
 
@@ -33,12 +29,6 @@ pub fn nullable<T>(c: Column<T>): Column<T?> = Column(c.name, c.kind, true)
 // What Postgres holds
 trust "a value as Postgres holds it; only the adapter looks inside"
 pub type Cell
-
-pub type Row = Map<Name, Cell>
-pub type Ref = { table: Name, key: Cell }
-
-trust "only this app writes to its tables, and only through transaction"
-state rows : Map<Ref, Row>
 
 // Saving and loading one value
 trust "how the adapter turns a value into a cell for its column type"
@@ -75,8 +65,12 @@ lemma tagKeeps<T>(n: Name, v: T) = read(tag(n), write(tag(n), v)) == v
 trust "jsonb keeps every value's JSON wire form"
 lemma jsonKeeps<T>(n: Name, v: T) = read(json(n), write(json(n), v)) == v
 
-trust "SQL NULL comes back as null, and a nullable column keeps every other value as its column type does"
+trust "SQL NULL comes back as null"
 lemma nullKeeps<T>(c: Column<T>) = read(nullable(c), write(nullable(c), null)) == null
+
+trust "a nullable column keeps every other value as its column type does, and never as NULL"
+lemma nullableKeeps<T>(c: Column<T>, v: T) =
+  !c.nullable && read(c, write(c, v)) == v => read(nullable(c), write(nullable(c), v)) == v
 
 // Ordering, for when the implementation sorts or compares in SQL
 trust "text comparisons use COLLATE \"C\", which orders UTF-8 by code point"
@@ -84,6 +78,47 @@ lemma textOrder(n: Name, a: String, b: String) = (a < b) == sortsBefore(write(te
 
 trust "how Postgres orders two cells of the same column type"
 fn sortsBefore(a: Cell, b: Cell): Bool
+
+// One saved value: the column, whether that column is part of the
+// primary key, and the value as Postgres holds it.
+pub type Field = { column: Name, key: Bool, cell: Cell }
+
+// Put a value in a column. `key` does the same for a column that is
+// part of the primary key.
+pub fn put<T>(v: T, c: Column<T>): Field = Field(c.name, false, write(c, v))
+pub fn key<T>(v: T, c: Column<T>): Field = Field(c.name, true, write(c, v))
+
+// A row: one field per column.
+pub type Row = List<Field> {
+  it.all { a -> it.all { b -> a.column == b.column => a == b } }
+}
+
+pub fn keyOf(row: Row): List<Field> = row.filter { f -> f.key }
+
+pub fn columns(row: Row): List<Name> = row.map { f -> f.column }
+
+// What a table holds: rows with the same columns, and no two rows
+// with the same primary key.
+pub type Rows = Set<Row> {
+  it.all { a -> it.all { b -> columns(a) == columns(b) } }
+  it.all { a -> it.all { b -> keyOf(a) == keyOf(b) => a == b } }
+}
+
+// Everything Postgres holds: each row, found by its table and its key.
+pub type Ref = { table: Name, key: List<Field> }
+
+trust "only this app writes to its tables, and only through transaction"
+state rows : Map<Ref, Row>
+
+rule refIsKey = rows.all { (ref, row) -> ref.key == keyOf(row) }
+
+// Places a store can name
+// Every row of one table.
+pub fn table(name: Name): Rows =
+  rows.filter { (ref, row) -> ref.table == name }.values.toSet
+
+// The only row of a one-row table, if it is there.
+pub fn row(name: Name): Row? = table(name).find { r -> true }
 
 // Reading
 pub fn get(r: Ref): Row? = rows[r]
@@ -94,7 +129,7 @@ pub fn search(table: Name, filter: Filter?): Set<Ref> =
 
 // Every row of a table whose column holds this value.
 pub fn find(db: Map<Ref, Row>, t: Name, col: Name, value: Cell): Set<Ref> =
-  db.keys.filter { r -> r.table == t && (db[r] ?: Map.empty())[col] == value }
+  db.keys.filter { r -> r.table == t && (db[r] ?: List.empty()).any { f -> f.column == col && f.cell == value } }
 
 // Changing: one serializable transaction
 pub type Filter = { col: Name, value: Cell }

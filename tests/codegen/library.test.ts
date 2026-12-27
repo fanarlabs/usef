@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import * as $ from "./library/ts/runtime.js";
 import * as Library from "./library/ts/library.js";
+import * as Postgres from "./library/ts/postgres.js";
 import { api } from "./library/ts/api.js";
 import { impl } from "./library/impl/library.js";
 import { MemoryPostgres } from "./library/impl/postgres-memory.js";
@@ -13,13 +14,21 @@ import { MemoryPostgres } from "./library/impl/postgres-memory.js";
 function app(user: string | null, db = new MemoryPostgres()) {
   return api({
     impl: { Library: impl },
-    ctx: { Session: { user: async () => user as $.Id | null }, Postgres: db },
+    ctx: { Ids: { fresh: async () => crypto.randomUUID().replace(/-/g, "") as $.Id }, Session: { user: async () => user as $.Id | null }, Postgres: db },
   });
 }
 
+// A row written by hand, as an earlier request left it: the tests say
+// what the store line means on their own, not through the implementation.
+const field = (column: string, v: unknown, key = false) =>
+  ({ column, key, cell: { v } }) as unknown as Postgres.Field;
+function save(db: MemoryPostgres, table: string, fields: ReadonlyArray<Postgres.Field>) {
+  const ref = { table, key: fields.filter((f) => f.key) } as unknown as Postgres.Ref;
+  db.rows.push([ref, fields as Postgres.Row]);
+}
+
 function book(db: MemoryPostgres, id: string, title: string) {
-  const s = Library.catalogStore(db);
-  db.rows.push([s.ref(id as Library.BookId), s.row(id as Library.BookId, title as Library.Title)]);
+  save(db, "catalog", [field("book", id, true), field("title", title)]);
 }
 
 function shelf() {

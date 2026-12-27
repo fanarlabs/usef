@@ -285,6 +285,21 @@ export function has<T>(c: Coll<T> | ReadonlyMap<T, unknown>, x: T): boolean {
   return values(c as Coll<T>).some((v) => equal(v, x));
 }
 
+/**
+ * Sets a map's value at a key, found by value as `get` finds it: a key
+ * equal to one the map has replaces that one. (`m.set` finds an object
+ * key by identity, so it would keep both.)
+ */
+export function put<K, V>(m: Map<K, V>, k: K, v: V): void {
+  for (const have of m.keys()) {
+    if (equal(have, k)) {
+      m.set(have, v);
+      return;
+    }
+  }
+  m.set(k, v);
+}
+
 export function get<K, V>(m: ReadonlyMap<K, V>, k: K): V | null {
   const direct = m.get(k);
   if (direct !== undefined) return direct;
@@ -384,6 +399,30 @@ export function keys<K>(m: ReadonlyMap<K, unknown>): ReadonlySet<K> {
 
 export function valuesOf<V>(m: ReadonlyMap<unknown, V>): ReadonlyArray<V> {
   return [...m.values()];
+}
+
+/** A set's elements as a list, in the set's own order. */
+export function toList<T>(s: ReadonlySet<T>): ReadonlyArray<T> {
+  return [...s];
+}
+
+/** A list's elements as a set, equal ones once. */
+export function toSet<T>(xs: ReadonlyArray<T>): ReadonlySet<T> {
+  return setOf(...xs);
+}
+
+/** A list as a map from position (0, 1, ...) to element. */
+export function indexed<T>(xs: ReadonlyArray<T>): ReadonlyMap<bigint, T> {
+  return new Map(xs.map((x, i) => [BigInt(i), x]));
+}
+
+/** `map` whose function gives a collection: all of them joined. */
+export function flatMap<T, R>(c: ReadonlyArray<T>, f: (v: T) => Coll<R>): ReadonlyArray<R>;
+export function flatMap<T, R>(c: ReadonlySet<T>, f: (v: T) => Coll<R>): ReadonlySet<R>;
+export function flatMap<K, V, R>(c: ReadonlyMap<K, V>, f: (k: K, v: V) => Coll<R>): ReadonlyArray<R>;
+export function flatMap<T, R>(c: Coll<T>, f: Fn<T, Coll<R>>): Coll<R> {
+  const out = entries(c).flatMap(([k, v]) => values(call(f, k, v)));
+  return c instanceof Set ? setOf(...out) : out;
 }
 
 /** A set of values, equal ones once. */
@@ -575,18 +614,6 @@ export function refine<A, B>(p: Parser<A>, make: (v: A, at: string) => Result<B,
     const r = p(raw, at);
     return r.ok ? make(r.value, at) : r;
   };
-}
-
-// ---- new ids
-
-/**
- * A new Id that no stored value uses: 32 random hex digits (122 random
- * bits). The verifier takes it as unused, the one thing about it that it
- * trusts.
- */
-export function newId(): Id {
-  const c = (globalThis as unknown as { crypto: { randomUUID(): string } }).crypto;
-  return c.randomUUID().replace(/-/g, "") as Id;
 }
 
 // ---- writing values in the form the door reads

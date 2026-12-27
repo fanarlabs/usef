@@ -48,50 +48,6 @@ export function TooMany(limit: Number.Nat): TooMany {
   return { _tag: "Tickets.TooMany", limit: limit };
 }
 
-/**
- * How `tickets` is kept in Postgres, from its store block. These only
- * convert: reading and saving is the implementation's, through Postgres.
- */
-export function ticketsStore(db: Postgres.Api) {
-  const place = Postgres.table(("tickets" as Postgres.Name));
-  const columns = {
-    key: Postgres.id(("seat" as Postgres.Name)),
-    holder: Postgres.id(("holder_id" as Postgres.Name)),
-  };
-  const at = "tickets";
-  /** The cell a row has for a column; a missing one is a defect. */
-  const cell = (row: Postgres.Row, c: { readonly name: Postgres.Name }): Postgres.Cell => $.present(row.get(c.name) ?? null, `${at}.${c.name}`);
-  /** The value a row holds, checked like input at the door. */
-  const value = (row: Postgres.Row): Ticket =>
-    $.stored(parseTicket, wireTicket, {
-      seat: $.present(db.read(columns.key, cell(row, columns.key)), `${at}.${columns.key.name}`),
-      holder: $.present(db.read(columns.holder, cell(row, columns.holder)), `${at}.${columns.holder.name}`),
-    } as unknown as Ticket, at);
-  return {
-    place,
-    columns,
-    /** Where the value at a key is kept. */
-    ref: (k: Seat): Postgres.Ref => ({ table: place.name, key: db.write(columns.key, k) }),
-    /** The key a ref holds, checked like input at the door. */
-    keyOf: (r: Postgres.Ref): Seat => $.stored(parseSeat, wireSeat, $.present(db.read(columns.key, r.key), `${at} key`) as Seat, `${at} key`),
-    /** The row a value is saved as. */
-    row: (k: Seat, v: Ticket): Postgres.Row => new Map([
-      [columns.key.name, db.write(columns.key, k)],
-      [columns.holder.name, db.write(columns.holder, v.holder)],
-    ]),
-    /** The value a row holds, checked like input at the door. */
-    value,
-    /** The values of the rows read that are there, in no particular order. */
-    values: (rows: ReadonlyMap<Postgres.Ref, Postgres.Row | null>): ReadonlyArray<Ticket> =>
-      [...rows.values()].flatMap((row) => (row === null ? [] : [value(row)])),
-    /** The rows whose column holds a value, for search. */
-    where: {
-      key: (v: $.Id): Postgres.Filter => ({ col: columns.key.name, value: db.write(columns.key, v) }),
-      holder: (v: $.Id): Postgres.Filter => ({ col: columns.holder.name, value: db.write(columns.holder, v) }),
-    },
-  };
-}
-
 /** What the implementation of this module provides. Each method gets the modules it reaches in `ctx`. */
 export interface Api {
   /** action */

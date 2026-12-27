@@ -56,9 +56,7 @@ param: NAME ":" type
 action_decl: "action" NAME params result? errors? _NL? body
 auto_decl: "auto" "action" NAME params "on" fact_block "within" duration _NL? body
 migration_decl: "migration" NAME _NL? body
-store_decl: "store" NAME "in" qref args _NL? store_body
-store_body: "{" (store_item (_NL store_item)*)? "}"
-store_item: NAME "=" expr
+store_decl: "store" qref args "=" _NL? expr
 result: "->" NAME ":" type_noref
 errors: "errors" qtype ("|" qtype)*
 duration: postfix_nolambda

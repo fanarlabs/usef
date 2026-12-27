@@ -1,5 +1,5 @@
-// Tags compared without case: the questions need the real results of
-// Std's text functions to get an example (`usef consistency`).
+// Tags compared without case: the questions lean on the trusted facts
+// of Std's text functions (`usef consistency`).
 module Tags
 
 use Std/Text
