@@ -3869,7 +3869,10 @@ fn check_path(
             });
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let bounded_solver = solver.with_cancel(stop.clone());
+        // The proof isn't there yet, so an example is looked for beside
+        // it, in the background: when the proof comes, that work was for
+        // nothing, and it must not have slowed the proof down.
+        let bounded_solver = solver.with_cancel(stop.clone()).in_background();
         let (btx, brx) = std::sync::mpsc::channel();
         sc.spawn(move || {
             let _ = btx.send(solve(&bounded_solver, r));
@@ -4289,7 +4292,6 @@ fn prove_unbounded(
             ts.join(" ")
         ));
     }
-    let text = s.run(&script)?;
     if std::env::var_os("USEF_DEBUG_VERIFY").is_some() {
         let _ = std::fs::write(
             std::env::temp_dir().join(format!(
@@ -4298,19 +4300,80 @@ fn prove_unbounded(
             )),
             &r.script_relaxed,
         );
-        eprintln!(
-            "{}: unbounded: {} ({:?})",
-            r.what,
-            text.lines().next().unwrap_or(""),
-            t0.elapsed()
-        );
     }
-    if let usef_solver::Answer::Unsat { .. } = usef_solver::parse_answer(&text) {
-        return Ok(None);
+    // Two ways to the same proof, side by side: every goal in one
+    // question, which is answered at once or not at all, and every goal
+    // on its own (the path holds when each of them does; a question with
+    // one goal in it is far easier than one with all). The first proof
+    // stops the other way.
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    enum Way {
+        Whole(Result<String, usef_solver::NotFound>),
+        Each(Result<Option<Option<String>>, usef_solver::NotFound>),
     }
-    // every goal on its own: the path holds when each of them does, and
-    // a question with one goal in it is far easier than one with all
-    let Some(undecided) = each_goal(solver, r, retries)? else {
+    let (stop_whole, stop_each) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let whole_solver = s.with_cancel(stop_whole.clone());
+    let each_solver = solver.with_cancel(stop_each.clone());
+    let (script, whole_solver, each_solver) = (&script, &whole_solver, &each_solver);
+    let (text, undecided) = std::thread::scope(|sc| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx2 = tx.clone();
+        sc.spawn(move || {
+            let _ = tx.send(Way::Whole(whole_solver.run(script)));
+        });
+        sc.spawn(move || {
+            let _ = tx2.send(Way::Each(each_goal(each_solver, r, retries)));
+        });
+        let (mut text, mut each) = (None, None);
+        let stop = || {
+            stop_whole.store(true, Ordering::Relaxed);
+            stop_each.store(true, Ordering::Relaxed);
+        };
+        while text.is_none() || each.is_none() {
+            match rx.recv().expect("both ways answer") {
+                Way::Whole(t) => {
+                    let t = match t {
+                        Ok(t) => t,
+                        Err(e) => {
+                            stop();
+                            return Err(e);
+                        }
+                    };
+                    if std::env::var_os("USEF_DEBUG_VERIFY").is_some() {
+                        eprintln!(
+                            "{}: unbounded: {} ({:?})",
+                            r.what,
+                            t.lines().next().unwrap_or(""),
+                            t0.elapsed()
+                        );
+                    }
+                    if let usef_solver::Answer::Unsat { .. } = usef_solver::parse_answer(&t) {
+                        stop();
+                        return Ok(None);
+                    }
+                    text = Some(t);
+                }
+                Way::Each(found) => match found {
+                    Err(e) => {
+                        stop();
+                        return Err(e);
+                    }
+                    Ok(None) => {
+                        stop();
+                        return Ok(None);
+                    }
+                    Ok(Some(undecided)) => each = Some(undecided),
+                },
+            }
+        }
+        Ok(Some((text.unwrap_or_default(), each.unwrap_or_default())))
+    })?
+    .map_or((String::new(), None), |(t, u)| (t, Some(u)));
+    let Some(undecided) = undecided else {
         return Ok(None);
     };
     let size = values_after(&text)
@@ -4441,7 +4504,12 @@ fn each_goal(
                         .unwrap_or_default();
                     // one question: no example means the goal (or the
                     // part of it) holds
-                    let ask = |all: bool, early: bool, part: Option<&str>, seed: u32| -> bool {
+                    let ask = |s: &usef_solver::Solver,
+                               all: bool,
+                               early: bool,
+                               part: Option<&str>,
+                               seed: u32|
+                     -> bool {
                         if (early && mark.is_none()) || (!all && !has_paired) {
                             return false;
                         }
@@ -4477,7 +4545,7 @@ fn each_goal(
                                     usef_solver::parse_answer(&text),
                                     usef_solver::Answer::Unsat { .. }
                                 );
-                                if debug && !ok {
+                                if debug {
                                     eprintln!(
                                         "{}: goal {g}{}{kind} seed {seed}: {} ({:?})",
                                         r.what,
@@ -4498,10 +4566,47 @@ fn each_goal(
                             }
                         }
                     };
-                    // three ways: from what was known when the code
+                    // Three ways: from what was known when the code
                     // reached the goal, from everything on the path, and
-                    // that without the facts that pair counts
-                    let ways = [(true, true), (true, false), (false, false)];
+                    // that without the facts that pair counts. Which of
+                    // the first two finds the proof can't be told ahead
+                    // (fewer facts are a shorter search, unless the one
+                    // that was needed is among those left out), so they
+                    // are asked side by side and the first proof stops
+                    // the other.
+                    let either = |part: Option<&str>, seed: u32| -> bool {
+                        use std::sync::Arc;
+                        use std::sync::atomic::{AtomicBool, Ordering};
+                        // (with another seed, only from everything)
+                        let ways: &[bool] = if seed == 0 && mark.is_some() {
+                            &[true, false]
+                        } else {
+                            &[false]
+                        };
+                        let stop = Arc::new(AtomicBool::new(false));
+                        let solver = s.with_cancel(stop.clone());
+                        let (solver, ask, stop) = (&solver, &ask, &stop);
+                        let proven = std::thread::scope(|sc| {
+                            let asked: Vec<_> = ways
+                                .iter()
+                                .map(|&early| {
+                                    sc.spawn(move || {
+                                        let ok = ask(solver, true, early, part, seed);
+                                        if ok {
+                                            stop.store(true, Ordering::Relaxed);
+                                        }
+                                        ok
+                                    })
+                                })
+                                .collect();
+                            asked
+                                .into_iter()
+                                .map(|h| h.join().unwrap_or(false))
+                                .collect::<Vec<bool>>()
+                                .contains(&true)
+                        });
+                        proven || ask(&s, false, false, part, seed)
+                    };
                     // A goal the solver can't decide is asked again part
                     // by part when it says several things at once, and
                     // then with other seeds: the solver's search for a
@@ -4510,14 +4615,9 @@ fn each_goal(
                     let mut ok = false;
                     let seeds: &[u32] = if retries { &[0, 7, 3, 1] } else { &[0] };
                     for &seed in seeds {
-                        // (with another seed, only from everything)
-                        let ways = if seed == 0 { &ways[..] } else { &ways[1..] };
-                        ok = ways.iter().any(|&(all, early)| ask(all, early, None, seed))
+                        ok = either(None, seed)
                             || (parts.len() > 1
-                                && parts.iter().all(|part| {
-                                    ways.iter()
-                                        .any(|&(all, early)| ask(all, early, Some(part), seed))
-                                }));
+                                && parts.iter().all(|part| either(Some(part), seed)));
                         if ok || missing.lock().unwrap().is_some() {
                             break;
                         }
