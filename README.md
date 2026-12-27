@@ -58,6 +58,7 @@ You need:
 
 - [Rust](https://rustup.rs) 1.88 or later
 - [Z3](https://github.com/Z3Prover/z3), the solver that does the proofs: `brew install z3`, or `pip install z3-solver`
+- [cvc5](https://github.com/cvc5/cvc5/releases) 1.5 or later, optional: a second solver that finds the example when code is wrong. Without it wrong code is still refused, with the check it fails and no example
 - [Node](https://nodejs.org) 22.7 or later, only for `usef facts` and the TypeScript tests
 
 ```sh
@@ -66,7 +67,7 @@ cd usef
 cargo install --path crates/usef_cli --locked
 ```
 
-That puts `usef` on your `PATH`. If Z3 isn't on your `PATH`, set `USEF_Z3` to where it is.
+That puts `usef` on your `PATH`. If Z3 isn't on your `PATH`, set `USEF_Z3` to where it is; the same goes for cvc5 and `USEF_CVC5`.
 
 ## Try it on the todo app
 

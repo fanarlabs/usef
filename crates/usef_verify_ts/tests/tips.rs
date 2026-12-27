@@ -63,6 +63,17 @@ fn plant(from: &str, to: &str) -> String {
 /// Only `op` is verified, and an undecided check isn't asked again with
 /// other solver seeds (that would only take longer to say the same).
 fn breaks(code: &str, op: &'static str, what: &str) {
+    check(code, op, what, true);
+}
+
+/// The same for a bug whose example the solvers don't find yet (it needs
+/// a fuller state, or decimals the encoding only bounds): "couldn't
+/// decide" is the answer for now, and a counterexample is welcome.
+fn stuck(code: &str, op: &'static str, what: &str) {
+    check(code, op, what, false);
+}
+
+fn check(code: &str, op: &'static str, what: &str, example: bool) {
     let Some((all, diags)) = verify_with_problems(code, only(op)) else {
         return;
     };
@@ -78,9 +89,25 @@ fn breaks(code: &str, op: &'static str, what: &str) {
         // depends on the solver's timing: any of them is the answer
         Verdict::Unknown { reason } => {
             assert!(reason.contains("couldn't decide"), "{op}: {reason}");
+            assert!(
+                !(example && examples()),
+                "{op}: expected a counterexample: {reason}"
+            );
         }
         other => panic!("{op}: expected a counterexample or an undecided check, got {other:?}"),
     }
+}
+
+/// Whether cvc5 is installed: the second solver, which finds the example
+/// for wrong code.
+fn examples() -> bool {
+    let z3 = usef_solver::Solver::z3(Duration::from_secs(1));
+    let found = z3.cvc5(Duration::from_secs(1)).is_some();
+    assert!(
+        found || std::env::var_os("USEF_REQUIRE_CVC5").is_none(),
+        "cvc5 not found"
+    );
+    found
 }
 
 /// Verify one operation, without asking an undecided check again.
@@ -129,7 +156,7 @@ fn charging_on_every_try_is_caught() {
         &format!("{CHARGE}{OK}    const outcome = charged.value;\n    while (true) {{\n"),
         &format!("    while (true) {{\n    {CHARGE}    {OK}    const outcome = charged.value;\n"),
     );
-    breaks(&code, "Tips.give", "tries again");
+    stuck(&code, "Tips.give", "tries again");
 }
 
 #[test]
@@ -156,7 +183,7 @@ fn saving_a_declined_tip_is_caught() {
         "      if (outcome._tag === \"Declined\") return $.err(Tips.Declined(outcome.reason));\n",
         "",
     );
-    breaks(&code, "Tips.give", "Declined");
+    stuck(&code, "Tips.give", "Declined");
 }
 
 /// Reading `reason` of a `Timeout` is never a pass. The solver may not

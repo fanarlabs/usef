@@ -112,6 +112,7 @@ fn without_the_promise_in_the_callees_then_it_is_not_proven() {
         // which undecided check is found first depends on timing
         Verdict::Unknown { reason } => {
             assert!(reason.contains("couldn't decide"), "{reason}");
+            assert!(!examples(), "expected a counterexample: {reason}");
         }
         other => panic!("expected a counterexample or an undecided check, got {other:?}"),
     }
@@ -175,4 +176,16 @@ fn with_a_weaker_fails_line_it_is_not_proven() {
     let dir = project("no-fails", &changes);
     let Some(v) = book(&dir) else { return };
     assert!(!matches!(v, Verdict::Proven { .. }), "{v:?}");
+}
+
+/// Whether cvc5 is installed: the second solver, which finds the example
+/// for wrong code.
+fn examples() -> bool {
+    let z3 = usef_solver::Solver::z3(Duration::from_secs(1));
+    let found = z3.cvc5(Duration::from_secs(1)).is_some();
+    assert!(
+        found || std::env::var_os("USEF_REQUIRE_CVC5").is_none(),
+        "cvc5 not found"
+    );
+    found
 }
