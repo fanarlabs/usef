@@ -208,7 +208,7 @@ pre,.find pre,.read pre{font-size:13px}
 .lab h3.q{font-size:clamp(20px,1.8vw,24px)}
 .hint{margin-top:18px;max-width:70ch}
 .wide{margin-top:44px;display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:32px 48px;align-items:start}
-.num code{counter-reset:l 9}
+.num code{counter-reset:l 45}
 .num .ln{display:block;white-space:pre}
 .num .ln::before{counter-increment:l;content:counter(l);display:inline-block;width:2.4em;margin-right:1.2em;text-align:right;color:var(--soft)}
 .num .ln.bugged{background:var(--pink);color:var(--pinkink);margin-inline:-22px;padding-inline:22px}
@@ -329,11 +329,13 @@ details .read{margin-top:0;border-bottom:0}
 <span class="k">pub</span> <span class="k">error</span> NotYours    { seat: Seat }
 <span class="k">pub</span> <span class="k">error</span> TooMany     { limit: Number.Nat }</code></pre><div><p>These are the ways to say no. Some carry a detail, such as which seat was taken. <code>Nat</code> is a whole number that can’t be negative.</p></div></div>
 <div><pre><code><span class="k">state</span> tickets : Map&lt;Seat, Ticket&gt;</code></pre><div><p><span class="term">State</span> is the data your app keeps between requests. Here it’s a map from each sold seat to its ticket. A seat that isn’t in the map is free.</p></div></div>
-<div><pre><code><span class="k">store</span> tickets <span class="k">in</span> Postgres.table("tickets") {
-  key    = id("seat")
-  seat   = key
-  holder = id("holder_id")
-}</code></pre><div><p>This says where the state is kept: in a Postgres table called <code>tickets</code>, with one column for the seat and one for the holder.</p></div></div>
+<div><pre><code><span class="k">store</span> Postgres.table("tickets") =
+  tickets.map { (seat, ticket) -&gt;
+    List.of(
+      Postgres.key(seat, Postgres.id("seat")),
+      Postgres.put(ticket.holder, Postgres.id("holder_id"))
+    )
+  }.toSet</code></pre><div><p>This says where the state is kept. The Postgres table <code>tickets</code> holds one row for each ticket: the seat in the key column <code>seat</code>, and the holder in the column <code>holder_id</code>.</p><p>Usef uses this line to compare the rows the code writes with the state the contract talks about.</p></div></div>
 <div><pre><code><span class="k">rule</span> keyIsSeat = tickets.all { (k, t) -&gt; k == t.seat }</code></pre><div><p>A <span class="term">rule</span> must be true after every action, whatever other requests are doing. This one says that each ticket is filed under its own seat.</p><p>Read it like <code>every</code> with an arrow function: for all tickets, the key <code>k</code> equals the ticket’s seat.</p></div></div>
 <div><pre><code><span class="k">rule</span> twoEach = tickets.values.all { t -&gt; heldBy(t.holder) &lt;= 2 }
 
@@ -387,20 +389,20 @@ details .read{margin-top:0;border-bottom:0}
 
 <section class="band" id="code" style="padding-top:0"><div class="w">
 <div class="head"><h2>Step 2: your AI writes the code</h2>
-<p class="lead">First you run <code>usef gen ts</code>, which turns the contract into TypeScript types and helpers. Then your AI fills in each action. This is all of <code>buy</code>. It does the same three things as the simplified version, and it still has the bug. The numbers are line numbers in the file, so they start at 10.</p></div>
+<p class="lead">First you run <code>usef gen ts</code>, which turns the contract into TypeScript types and helpers. Then your AI fills in each action. This is all of <code>buy</code>. It does the same three things as the simplified version, and it still has the bug. The numbers are line numbers in the file, so they start at 46.</p></div>
 <div class="wide">
-<div class="box num"><pre tabindex="0"><code><span class="ln"><span class="k">async</span> buy(ctx, seat) {</span><span class="ln">  <span class="k">const</span> me = <span class="k">await</span> ctx.Session.user();</span><span class="ln">  <span class="k">if</span> (me === null) <span class="k">return</span> $.err(Tickets.NotSignedIn());</span><span class="ln">  <span class="k">const</span> s = Tickets.ticketsStore(ctx.Postgres);</span><span class="ln">  <span class="k">const</span> ref = s.ref(seat);</span><span class="ln">  <span class="k">const</span> mine = s.where.holder(me);</span><span class="ln">  <span class="k">while</span> (true) {</span><span class="ln">    <span class="k">const</span> taken = <span class="k">await</span> ctx.Postgres.get(ref);</span><span class="ln">    <span class="k">if</span> (taken !== null) <span class="k">return</span> $.err(Tickets.SeatTaken(seat));</span><span class="ln">    <span class="k">const</span> found = <span class="k">await</span> ctx.Postgres.search(s.place.name, mine);</span><span class="ln">    <span class="k">if</span> (found.size &gt;= 2) {</span><span class="ln"><span class="c">      // refuse only if the seat is still free: a taken seat comes first</span></span><span class="ln">      <span class="k">const</span> t = <span class="k">await</span> ctx.Postgres.transaction(</span><span class="ln">        <span class="k">new</span> Map([[ref, null]]),</span><span class="ln">        [{ table: s.place.name, filter: mine, found }],</span><span class="ln">        <span class="k">new</span> Map(),</span><span class="ln">      );</span><span class="ln">      <span class="k">if</span> (t.ok &amp;&amp; t.value._tag === "Committed") <span class="k">return</span> $.err(Tickets.TooMany(2n <span class="k">as</span> Number.Nat));</span><span class="ln">    } <span class="k">else</span> {</span><span class="ln">      <span class="k">const</span> ticket: Tickets.Ticket = { seat, holder: me };</span><span class="ln">      <span class="k">const</span> r = <span class="k">await</span> ctx.Postgres.transaction(</span><span class="ln bugged">        <span class="k">new</span> Map(),</span><span class="ln">        [{ table: s.place.name, filter: mine, found }],</span><span class="ln">        <span class="k">new</span> Map([[ref, s.row(seat, ticket)]]),</span><span class="ln">      );</span><span class="ln">      <span class="k">if</span> (r.ok &amp;&amp; r.value._tag === "Committed") <span class="k">return</span> $.ok(ticket);</span><span class="ln">      <span class="k">if</span> (r.ok &amp;&amp; r.value._tag === "Unknown") <span class="k">throw</span> <span class="k">new</span> $.Defect("Postgres lost the connection during COMMIT");</span><span class="ln">    }</span><span class="ln">  }</span><span class="ln">},</span></code></pre></div>
+<div class="box num"><pre tabindex="0"><code><span class="ln"><span class="k">async</span> buy(ctx, seat) {</span><span class="ln">  <span class="k">const</span> me = <span class="k">await</span> ctx.Session.user();</span><span class="ln">  <span class="k">if</span> (me === null) <span class="k">return</span> $.err(Tickets.NotSignedIn());</span><span class="ln">  <span class="k">const</span> at = ref(ctx, seat);</span><span class="ln">  <span class="k">const</span> mine = heldBy(ctx, me);</span><span class="ln">  <span class="k">while</span> (true) {</span><span class="ln">    <span class="k">const</span> taken = <span class="k">await</span> ctx.Postgres.get(at);</span><span class="ln">    <span class="k">if</span> (taken !== null) <span class="k">return</span> $.err(Tickets.SeatTaken(seat));</span><span class="ln">    <span class="k">const</span> found = <span class="k">await</span> ctx.Postgres.search("tickets" <span class="k">as</span> Postgres.Name, mine);</span><span class="ln">    <span class="k">if</span> (found.size &gt;= 2) {</span><span class="ln"><span class="c">      // refuse only if the seat is still free: a taken seat comes first</span></span><span class="ln">      <span class="k">const</span> t = <span class="k">await</span> ctx.Postgres.transaction(</span><span class="ln">        <span class="k">new</span> Map([[at, null]]),</span><span class="ln">        [{ table: "tickets" <span class="k">as</span> Postgres.Name, filter: mine, found }],</span><span class="ln">        <span class="k">new</span> Map(),</span><span class="ln">      );</span><span class="ln">      <span class="k">if</span> (t.ok &amp;&amp; t.value._tag === "Committed") <span class="k">return</span> $.err(Tickets.TooMany(2n <span class="k">as</span> Number.Nat));</span><span class="ln">    } <span class="k">else</span> {</span><span class="ln">      <span class="k">const</span> ticket: Tickets.Ticket = { seat, holder: me };</span><span class="ln">      <span class="k">const</span> r = <span class="k">await</span> ctx.Postgres.transaction(</span><span class="ln bugged">        <span class="k">new</span> Map(),</span><span class="ln">        [{ table: "tickets" <span class="k">as</span> Postgres.Name, filter: mine, found }],</span><span class="ln">        <span class="k">new</span> Map([[at, row(ctx, ticket)]]),</span><span class="ln">      );</span><span class="ln">      <span class="k">if</span> (r.ok &amp;&amp; r.value._tag === "Committed") <span class="k">return</span> $.ok(ticket);</span><span class="ln">      <span class="k">if</span> (r.ok &amp;&amp; r.value._tag === "Unknown") <span class="k">throw</span> <span class="k">new</span> $.Defect("Postgres lost the connection during COMMIT");</span><span class="ln">    }</span><span class="ln">  }</span><span class="ln">},</span></code></pre></div>
 <dl class="parts">
-<div><dt>Lines 11 and 12</dt><dd>Find out who is signed in, and refuse if nobody is. <code>ctx</code> holds the outside things the code may use. Names that start with <code>$</code> or <code>Tickets</code> come from the generated files.</dd></div>
-<div><dt>Lines 13 to 16</dt><dd>Work out which database row belongs to this seat, and how to search for this person’s tickets. <code>s.place.name</code> is the name of the table. Then start a loop, so the code can try again if another request gets in the way.</dd></div>
-<div><dt>Lines 17 and 18</dt><dd>Check the seat.</dd></div>
-<div><dt>Lines 19 to 27</dt><dd>Count this person’s tickets. If there are 2, refuse. The transaction here writes nothing. It only confirms that the seat is still free, because the contract says that a taken seat is reported first.</dd></div>
-<div><dt>Lines 29 to 34</dt><dd>Save, using a transaction. You give the database three things: rows that must not have changed, searches that must still find the same rows, and what to write. It writes only if nothing in the first two has changed. These three are lines 31, 32 and 33.</dd></div>
-<div class="hot"><dt>Line 31 is the bug</dt><dd>It should list this seat as a row that must still be empty. The list is empty instead, so the database never checks the seat again.</dd></div>
-<div><dt>Lines 35 and 36</dt><dd>If the ticket was saved, return it. If the connection dropped, nobody can know whether it was saved, so the code throws. Usef allows that, because the caller gets a crash and not a wrong answer. Otherwise, loop and try again.</dd></div>
+<div><dt>Lines 47 and 48</dt><dd>Find out who is signed in, and refuse if nobody is. <code>ctx</code> holds the outside things the code may use. Names that start with <code>$</code>, <code>Tickets</code> or <code>Postgres</code> come from the generated files.</dd></div>
+<div><dt>Lines 49 to 51</dt><dd>Work out which database row belongs to this seat, and how to search for this person’s tickets. <code>ref</code> and <code>heldBy</code> are two short functions at the top of the same file. Then start a loop, so the code can try again if another request gets in the way.</dd></div>
+<div><dt>Lines 52 and 53</dt><dd>Check the seat.</dd></div>
+<div><dt>Lines 54 to 62</dt><dd>Count this person’s tickets. If there are 2, refuse. The transaction here writes nothing. It only confirms that the seat is still free, because the contract says that a taken seat is reported first.</dd></div>
+<div><dt>Lines 64 to 69</dt><dd>Save, using a transaction. You give the database three things: rows that must not have changed, searches that must still find the same rows, and what to write. It writes only if nothing in the first two has changed. These three are lines 66, 67 and 68. <code>row</code> is another short function in the file. It turns the ticket into a database row, column by column.</dd></div>
+<div class="hot"><dt>Line 66 is the bug</dt><dd>It should list this seat as a row that must still be empty. The list is empty instead, so the database never checks the seat again.</dd></div>
+<div><dt>Lines 70 and 71</dt><dd>If the ticket was saved, return it. If the connection dropped, nobody can know whether it was saved, so the code throws. Usef allows that, because the caller gets a crash and not a wrong answer. Otherwise, loop and try again.</dd></div>
 </dl>
 </div>
-<div class="fit"><h3>Why the real code is longer</h3><p>Usef has to follow every line, so the code uses the generated helpers and makes every database call through three functions: <code>get</code>, <code>search</code> and <code>transaction</code>. That means it can’t check code you’ve already written with Prisma or plain SQL.</p><p>In a running app, your web server passes each request to a generated function, which checks the input and calls <code>buy</code>. You also write an adapter that connects those three functions to your database. Usef doesn’t come with one for a real Postgres yet.</p></div>
+<div class="fit"><h3>Why the real code is longer</h3><p>Usef has to follow every line, so the code builds each database row itself, the way the contract’s <code>store</code> line says, and makes every database call through three functions: <code>get</code>, <code>search</code> and <code>transaction</code>. That means it can’t check code you’ve already written with Prisma or plain SQL.</p><p>In a running app, your web server passes each request to a generated function, which checks the input and calls <code>buy</code>. You also write an adapter that connects those three functions to your database. Usef doesn’t come with one for a real Postgres yet.</p></div>
 </div></section>
 
 <section class="band dark" id="proof"><div class="w">
@@ -408,39 +410,36 @@ details .read{margin-top:0;border-bottom:0}
 <p class="lead">You give it the folder with the contract in it, and the code. Nobody told it about the bug, and there’s no test for it. This is what it prints, with an explanation of each part.</p></div>
 <pre class="cmd"><code>$ usef verify tickets tickets.ts</code></pre>
 <div class="find" id="find"></div>
-<p class="small note">The file paths and the last line are shortened. The part about trust is left out, because it’s the same as below.</p>
+<p class="small note">The file paths and the last line are shortened, and the lines that print database rows are left out. So is the part about trust, because it’s the same as below. Finding the steps needs a second solver, cvc5. Without it, Usef still refuses the code and names the broken promise, but shows no steps.</p>
 <div class="fix">
-<div><h3>Fix line 31</h3><div class="box"><pre tabindex="0"><code>  const r = await ctx.Postgres.transaction(
-<span class="del">-   new Map(),</span><span class="add">+   new Map([[ref, null]]),</span>    [{ table: s.place.name, filter: mine, found }],
-    new Map([[ref, s.row(seat, ticket)]]),
+<div><h3>Fix line 66</h3><div class="box"><pre tabindex="0"><code>  const r = await ctx.Postgres.transaction(
+<span class="del">-   new Map(),</span><span class="add">+   new Map([[at, null]]),</span>    [{ table: "tickets" as Postgres.Name, filter: mine, found }],
+    new Map([[at, row(ctx, ticket)]]),
   );</code></pre></div><p style="margin-top:16px">This tells the database to save only if the row for this seat is still empty, which is what <code>null</code> means here. You could make the change yourself, or paste Usef’s output to your AI and let it do it.</p></div>
-<div><h3>Run it again</h3><div class="box"><pre tabindex="0"><code>  <span class="g">✓</span> Tickets.buy     proven for every state  0.1s
-  <span class="g">✓</span> Tickets.give    proven for every state  0.1s
-  <span class="g">✓</span> Tickets.cancel  proven for every state  0.0s
+<div><h3>Run it again</h3><div class="box"><pre tabindex="0"><code>  <span class="g">✓</span> Tickets.buy     proven for every state  13s
+  <span class="g">✓</span> Tickets.give    proven for every state  7.9s
+  <span class="g">✓</span> Tickets.cancel  proven for every state  1.2s
 
 Trusted, not proven
-  • trust "`Session.user()` gives the same
-    answer throughout one request"
+  • trust "Session.user reads Session.current:
+    the auth layer sets it per request"
       relied on by Tickets.buy, Tickets.give,
       Tickets.cancel
+  …
 
-<span class="g">✓ verified</span>  3 proven · 0 with a counterexample</code></pre></div><p style="margin-top:16px">“Every state” means any number of seats, people and tickets, with other requests running at the same time. The trusted part is something Usef took for granted, so you can judge it yourself.</p></div>
+<span class="g">✓ verified</span>  3 proven · 0 with a counterexample</code></pre></div><p style="margin-top:16px">“Every state” means any number of seats, people and tickets, with other requests running at the same time. The trusted part lists what Usef took for granted, so you can judge it yourself. There are six such lines for the ticket shop. This is one, and the other five are about the database.</p></div>
 </div>
 <div class="fix">
-<div><h3>The other rule can break the same way</h3><p>Suppose line 32 is empty instead of line 31. Then the database doesn’t repeat the search for this person’s tickets. Someone who holds 1 ticket can buy two more seats at the same moment, and both requests count 1. A unique seat number in the database wouldn’t stop this.</p><p style="margin-top:12px">Usef finds this one too, and names the rule that breaks. In its example, the person <code>id0</code> holds a seat that’s also called <code>id0</code>. While they buy <code>id1</code>, another request gives them <code>id2</code>. They end up with 3.</p></div>
-<div class="box"><pre tabindex="0"><code>  <span class="r">✗</span> Tickets.buy     counterexample  10s
-      breaks `fails` line `TooMany(2) when
+<div><h3>The other rule can break the same way</h3><p>Suppose line 67 is empty instead of line 66. Then the database doesn’t repeat the search for this person’s tickets. Someone who holds 1 ticket can buy two more seats at the same moment, and both requests count 1. A unique seat number in the database wouldn’t stop this.</p><p style="margin-top:12px">Usef refuses this code too, and names the promise it couldn’t confirm. But today it doesn’t show the steps for it. The smallest case needs someone who already holds tickets, and the search for it runs out of time. That is one of the limits listed below.</p></div>
+<div class="box"><pre tabindex="0"><code>  <span class="r">?</span> Tickets.buy     unknown  5m31s
+      the path succeeding at line 70:
+      the solver couldn't decide:
+      `fails` line `TooMany(2) when
         before.heldBy(me) >= 2` doesn't fire
-      breaks rule `twoEach` holds after
-      …
-      line 19: `tickets` as other requests left it
-        {"id0": Ticket("id0", "id0")}
-      line 20: `found.size >= 2` is false
-      …
-      line 30: `tickets` as other requests left it
-        {"id2": Ticket("id2", "id0"),
-         "id0": Ticket("id0", "id0")}
-      line 30: `tickets` gets an entry "id1"</code></pre></div>
+  <span class="g">✓</span> Tickets.give    proven for every state  4.1s
+  <span class="g">✓</span> Tickets.cancel  proven for every state  0.8s
+
+<span class="r">✗ not verified</span>  2 proven · 1 unknown</code></pre></div>
 </div>
 </div></section>
 
@@ -454,8 +453,8 @@ Trusted, not proven
 <div><code>n &lt; 2</code><span>The code lets you buy, and you hold n tickets.</span></div>
 <div><code>n + 1 &gt; 2</code><span>Afterwards you hold too many.</span></div>
 <p><b>Is there a whole number n that fits both?</b> No. It would have to be less than 2 and more than 1.</p>
-<p><b>Can n change between counting and saving?</b> Another request might buy a ticket in between. But line 32 makes the database repeat the search as it saves, so n is still right. Without that line, the answer is yes, and that’s the bug above.</p>
-<p>A bad case, if there is one, becomes the counterexample. If Z3 can’t decide, Usef says “unknown” and the run fails.</p>
+<p><b>Can n change between counting and saving?</b> Another request might buy a ticket in between. But line 67 makes the database repeat the search as it saves, so n is still right. Without that line, the answer is yes, and that’s the bug above.</p>
+<p>A bad case, if there is one, becomes the counterexample. A second solver, cvc5, looks for it. If neither can decide, Usef says “unknown” and the run fails.</p>
 </div>
 </div></section>
 
@@ -465,7 +464,7 @@ Trusted, not proven
 <dl class="ev">
 <div><dt class="g">Proven</dt><dd>“Proven for every state” means that the code follows the contract in every case. A weaker answer, “proven up to 3 entries per collection”, covers only small amounts of data.</dd><dd class="small">Everything in the ticket shop is proven for every state. The weaker answer still passes the run today, so look for it in the report.</dd></div>
 <div><dt>Checked live</dt><dd>The generated code checks this each time your app runs, and turns bad input away before your code sees it.</dd><dd class="small">A request for seat “A7!” is refused, because an <code>Id</code> can’t contain an exclamation mark.</dd></div>
-<div><dt>Trusted</dt><dd>Usef can’t check this, so you decide whether to accept it. Each one is a <code>trust</code> line with a reason, in the file it’s about.</dd><dd class="small"><code>session.usef</code> trusts your login system to say who is signed in. <code>postgres.usef</code> trusts the database to run transactions as described. The report doesn’t repeat the database ones, so read that file too.</dd></div>
+<div><dt>Trusted</dt><dd>Usef can’t check this, so you decide whether to accept it. Each one is a <code>trust</code> line with a reason, in the file it’s about.</dd><dd class="small"><code>session.usef</code> trusts your login system to say who is signed in. <code>postgres.usef</code> trusts the database to run transactions as described. The report lists each one that an action relied on.</dd></div>
 </dl>
 <div class="mean two"><h2>The contract can still be wrong</h2><p class="lead" style="margin:0">Usef shows that the code does what the contract says. It can’t know what you meant. If you write 20 where you wanted 2, it will prove that nobody holds more than 20 tickets. That’s why you should read the contract yourself, even when your AI drafts it.</p></div>
 </div></section>
@@ -476,17 +475,20 @@ Trusted, not proven
 <div class="now">
 <div><h3>Works now</h3><ul>
 <li>The ticket shop on this page: all three actions are proven for every state.</li>
-<li>Five more examples, also proven for every state: a todo app, a shop, a library, a booking service and tips paid through a payment provider.</li>
+<li>Three more examples are proven for every state: a todo app, a booking service and tips paid through a payment provider. In two others, a shop and a library, every action but one is.</li>
+<li>For most wrong code it shows the steps that break the contract, when cvc5 is installed.</li>
 <li>Overlapping requests are part of every proof.</li>
 <li>It generates TypeScript types and input checks that you can read, with no npm dependencies.</li>
 </ul></div>
 <div><h3>Not yet</h3><ul>
-<li>It can’t always show the steps. For a bug in a bigger action, it often says “unknown”.</li>
+<li>An action that calls the database inside a loop gets “unknown” even when it’s correct. Placing an order in the shop and borrowing books in the library are the two examples.</li>
+<li>It can’t always show the steps. A bug that only shows up once there is more data, like the third ticket above, gets “unknown”.</li>
+<li>Wrong code is slow to explain. A proof takes seconds, and finding the steps takes one to four minutes.</li>
 <li>Some proofs may only cover up to 3 entries in each collection. They are labelled, but the run still passes, so read the report.</li>
 <li>It understands a limited part of TypeScript. When it can’t follow your code, it points at the line and the run fails.</li>
 <li>You can write promises about the future, such as “deleted within 31 days”, but it doesn’t prove them.</li>
 <li>There’s no adapter for a real Postgres database, only an in-memory one for tests. You would have to write it.</li>
-<li>You have to build it from source and install Z3 yourself. There’s no plugin for AI tools yet.</li>
+<li>You have to build it from source and install Z3 and cvc5 yourself. There’s no plugin for AI tools yet.</li>
 <li>It doesn’t prove that code finishes. A request that keeps being interrupted would keep trying.</li>
 <li>TypeScript is the only language it checks.</li>
 </ul></div>
@@ -497,10 +499,10 @@ Trusted, not proven
 <h2>Try the ticket shop yourself</h2>
 <div class="try">
 <ol>
-<li>Install <a href="https://rustup.rs">Rust</a> 1.88 or later, and Z3 with <code>brew install z3</code> or <code>pip install z3-solver</code>.</li>
+<li>Install <a href="https://rustup.rs">Rust</a> 1.88 or later, and Z3 with <code>brew install z3</code> or <code>pip install z3-solver</code>. To see the steps for wrong code, also install <a href="https://github.com/cvc5/cvc5/releases">cvc5</a> 1.5 or later.</li>
 <li>Run the commands here. The last one should print three ticks.</li>
-<li>Open <a href="https://github.com/fanarlabs/usef/blob/main/tests/codegen/tickets/impl/tickets.ts">tickets.ts</a> and go to line 31. Change <code>new Map([[ref, null]])</code> to <code>new Map()</code>.</li>
-<li>Run the last command again. After about 10 seconds you should see <code>buy</code> fail, with steps like the ones above.</li>
+<li>Open <a href="https://github.com/fanarlabs/usef/blob/main/tests/codegen/tickets/impl/tickets.ts">tickets.ts</a> and go to line 66. Change <code>new Map([[at, null]])</code> to <code>new Map()</code>.</li>
+<li>Run the last command again. After about three minutes you should see <code>buy</code> fail, with steps like the ones above.</li>
 </ol>
 <div class="box"><pre tabindex="0"><code>git clone https://github.com/fanarlabs/usef
 cd usef
@@ -515,13 +517,13 @@ usef verify tests/projects/tickets \
 <section class="band" style="padding-top:0"><div class="w">
 <h2>Questions you may have</h2>
 <div class="qa">
-<div><h3>Do I need to know maths or logic?</h3><p>No. You need to be able to read a contract like the one above. Usef and Z3 do the rest.</p></div>
+<div><h3>Do I need to know maths or logic?</h3><p>No. You need to be able to read a contract like the one above. Usef and its solvers do the rest.</p></div>
 <div><h3>Couldn’t a database constraint fix this?</h3><p>For the seat, yes, a unique constraint would do it. The limit of 2 tickets is harder, because it depends on several rows. In both cases, someone has to notice the problem before they can fix it, and that’s what Usef is for.</p></div>
 <div><h3>Do I still need tests?</h3><p>Yes. Usef checks the code behind your contract. It doesn’t check your screens, your login system or the services you call.</p></div>
 <div><h3>What stops my AI from changing the contract?</h3><p>Nothing in Usef does. Review every change to a <code>.usef</code> file, yourself. Do the same for <code>usef.toml</code>, the settings file that lists which modules may contain <code>trust</code> lines.</p></div>
-<div><h3>How long does it take?</h3><p>The correct ticket shop takes less than a second. With a bug in it, finding the steps took 10 to 12 seconds. We haven’t measured a large codebase yet.</p></div>
+<div><h3>How long does it take?</h3><p>On a 4-core machine, proving the correct ticket shop takes about 20 seconds. With the bug in it, finding the steps took just under 3 minutes. We haven’t measured a large codebase yet.</p></div>
 <div><h3>Why not describe the rules in Markdown?</h3><p>You can, and an AI will read it. But a tool can’t prove code against ordinary sentences, because they can mean more than one thing.</p></div>
-<div><h3>What do I still have to trust?</h3><p>Usef itself, Z3, your runtime and your database, plus everything the report lists as trusted and the <code>trust</code> lines in <code>postgres.usef</code>.</p></div>
+<div><h3>What do I still have to trust?</h3><p>Usef itself, Z3, your runtime and your database, plus everything the report lists as trusted.</p></div>
 <div><h3>Who makes it?</h3><p>Fanar. Usef is written in Rust, and it’s open source under the Apache 2.0 license.</p></div>
 </div>
 </div></section>
@@ -548,17 +550,17 @@ $('orders').innerHTML=[...RUNS].map((b,i)=>`<i class="${b==='1'?'':i===0||i===69
 // What the verifier prints, beside plain words.
 const code=s=>`<code>${s}</code>`;
 $('find').innerHTML=[
-['<span class="r">✗</span> Tickets.buy     counterexample  12s\n    breaks `fails` line `SeatTaken(seat)\n      when seat in before.tickets` doesn\'t fire',
+['<span class="r">✗</span> Tickets.buy     counterexample  2m44s\n    breaks `fails` line `SeatTaken(seat)\n      when seat in before.tickets` doesn\'t fire',
  `A counterexample is a case where the code breaks the contract. “Doesn’t fire” is the promise that was broken. When the code says yes, no line under ${code('fails')} may be true. Here the seat was taken, and the code said yes anyway.`],
-['input `seat` "id10"\nline 11: `Session.user()` gives "id5"\nline 11: `me` is "id5"\nline 12: `me === null` is false',
- `Here is the case. Usef makes up its own names, so the seat is called ${code('id10')} and the buyer is ${code('id5')}. The line numbers are the ones in the code above.`],
-['line 17: `tickets` as other requests left it {}\nline 18: `taken !== null` is false',
+['input `seat` "A"\nline 47: `Session.user()` gives "A"\nline 47: `me` is "A"\nline 48: `me === null` is false',
+ `Here is the case. Usef makes up its own names, and it uses the shortest ones it can. So the seat is called ${code('"A"')} and the buyer happens to be called ${code('"A"')} too. The line numbers are the ones in the code above.`],
+['line 52: `tickets` as other requests left it {}\nline 52: `Postgres.get()` gives null\nline 53: `taken !== null` is false',
  `The code checks the seat. Usef assumes that other requests may have changed the data before every database call, and shows what they left. ${code('{}')} means there are no tickets in the database, so the seat is free.`],
-['line 19: `tickets` as other requests left it\n  {"id10": Ticket("id10", "id5")}\nline 20: `found.size >= 2` is false',
+['line 54: `tickets` as other requests left it\n  {"A": Ticket("A", "A")}\nline 55: `found.size >= 2` is false',
  `Before the next line runs, another request buys the same seat. Usef picked the same buyer for both, like someone with two tabs open, but the same gap lets Bo in after Ana. This buyer holds 1 ticket, which is fewer than 2, so the code carries on.`],
-['line 29: `ticket` is Ticket("id10", "id5")\nline 30: `tickets` as other requests left it\n  {"id10": Ticket("id10", "id5")}\nline 30: `tickets` gets an entry "id10"\nline 30: the transaction at line 30 commits\nline 35: returns ok Ticket("id10", "id5")',
- `The code saves its ticket, although the seat already has one. “Commits” means that the database accepted it. Two requests have now been told yes for one seat.`],
-['<span class="g">✓</span> Tickets.give    proven for every state  0.0s\n<span class="g">✓</span> Tickets.cancel  proven for every state  0.0s\n\n<span class="r">✗ not verified</span>  2 proven · 1 with a counterexample',
+['line 64: `ticket` is Ticket("A", "A")\nline 65: `tickets` as other requests left it\n  {"A": Ticket("A", "A")}\nline 65: `Postgres.transaction` gives Committed\nline 70: returns ok Ticket("A", "A")',
+ `The code saves its ticket, although the seat already has one. “Committed” means that the database accepted it. Two requests have now been told yes for one seat.`],
+['<span class="g">✓</span> Tickets.give    proven for every state  3.5s\n<span class="g">✓</span> Tickets.cancel  proven for every state  0.8s\n\n<span class="r">✗ not verified</span>  2 proven · 1 with a counterexample',
  `The other two actions follow the contract. One failure is enough to fail the whole run, so you can use the command as a check before merging.`]
 ].map(([a,b])=>`<pre tabindex="0"><code>${a}</code></pre><p>${b}</p>`).join('');
 
