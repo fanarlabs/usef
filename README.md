@@ -87,23 +87,34 @@ usef verify tests/projects/todo tests/codegen/todo/impl/todos.ts
   ✓ Todos.restore   proven for every state
 ```
 
-Now put the bug in. In `add`, in [`todos.ts`](tests/codegen/todo/impl/todos.ts), stop the transaction from checking that the search it relied on is still true:
+Now put a bug in. In `complete`, in [`todos.ts`](tests/codegen/todo/impl/todos.ts), set the completion time every time instead of keeping the one a finished todo already has:
 
 ```diff
-         new Map([[at, null]]),
--        [{ table: "todos" as Postgres.Name, filter: mine, found }],
-+        [],
+-      const completedAt = todo.completedAt ?? (await ctx.Clock.now());
++      const completedAt = await ctx.Clock.now();
 ```
 
-Run `usef verify` again (`--only add` checks just that action). It is no longer proven, and the answer names the check that doesn't hold up:
+The contract says a todo that is completed twice keeps its first completion time. Run `usef verify` again (`--only complete` checks just that action). With cvc5 installed, the answer is the steps that break the contract:
 
 ```
-  ? Todos.add  unknown
-      the path succeeding at line 90: the solver couldn't decide:
-      `fails` line `TooMany(100) when before.countFor(user) >= 100` doesn't fire
+  ✗ Todos.complete  counterexample  1m24s
+      breaks after `Postgres.transaction` at line 105, the place of `todos` holds
+      exactly what its store line says of the state the contract promises
+      how:
+        input `id` "A"
+        line 96: `Session.user()` gives "A"
+        line 100: `todos` as other requests left it {"A": Todo("A", "A", ‹text 1›, true, 253402300799999, 1)}
+        line 102: `todo` is Todo("A", "A", ‹text 1›, true, 253402300799999, 1)
+        line 103: `todo.owner !== user` is false
+        line 104: `Clock.now()` gives 0
+        line 104: `completedAt` is 0
+        line 105: `Postgres.transaction` gives Committed
+        line 110: returns ok
 ```
 
-That is the bug: the code can no longer show that the user had fewer than 100 todos at the moment it saved. For now `usef` says which check it couldn't decide and not yet the steps that break it; see "Where this stands" in [`VERIFY.md`](crates/usef_verify/VERIFY.md).
+Read it from the top: todo "A" is already done, completed at time 1. The clock says 0, the code writes 0, and the database now holds a completion time the contract doesn't allow. (The output is shortened here: the real one also prints each row that was read.)
+
+Without cvc5 the code is still refused. The answer is then "unknown", with the check that doesn't hold and no steps.
 
 ## Use it in your own project
 
@@ -143,17 +154,21 @@ Run `usef` on its own for the full list and the options.
 | **proven for every state** | Holds for any amount of data, with other requests running in between |
 | **proven up to 3 entries** | Holds for small states only. The run still passes, so read the report |
 | **counterexample** | The code breaks the contract, and here are the steps |
-| **unknown** | It couldn't decide, and names the check it is stuck on. This fails the run. Wrong code gets this answer for now |
+| **unknown** | It couldn't decide, and names the check it is stuck on. This fails the run. Correct code can get this answer too: see the limits below |
 | **not verified** | It can't check this yet. This fails the run |
 
 The report ends with what was trusted and not proven, such as "`Clock.now()` gives the same answer throughout one request".
 
 A proof shows that the code keeps the contract. It can't show that the contract says what you meant. You also still trust Usef itself, Z3, your runtime and your database.
 
-## What doesn't work yet
+## Known limits
 
+Usef is a research preview. These are the things you will run into first.
+
+- **A storage call inside a loop gets "unknown".** `Shop.place` reads one price per cart line and `Library.borrow` reads one book per title. Both are correct, and both come back "unknown" after about six minutes. Every check in them can be proven when asked alone; together the solver gets lost in the facts the loop leaves behind. Code that reads and writes a fixed number of rows doesn't have this problem.
+- **Some bugs get "unknown" instead of the steps.** A counterexample needs cvc5, and it is found for bugs that show up in a small state. A bug that needs a full one, such as a user who already has 100 todos, is refused with the check it fails and no steps.
+- **Wrong code takes longer than right code.** A proof takes seconds: every action that is proven in the examples takes 15 seconds or less on 4 cores. A counterexample takes one to four minutes.
 - The verifier reads a limited set of TypeScript. It tells you where it can't follow.
-- For a bug in a bigger action it often answers "unknown", without the steps.
 - Promises about the future (`eventually`) can be written but aren't proven.
 - There's no ready-made adapter for a real Postgres database.
 - There's no one-step install and no built-in integration for AI tools.
