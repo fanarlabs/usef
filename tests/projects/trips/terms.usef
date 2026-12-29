@@ -1,0 +1,132 @@
+// When cancelling is free, when it costs the deposit and when nothing
+// goes back, and when the rest of the price is due. Nothing here keeps
+// any state.
+module Terms
+
+use Ledger
+
+pub type Days = Int { it >= 0 && it <= 30 }
+
+// The organizer's cancellation policy, in days before the trip. A booking
+// keeps the copy it was made under.
+pub type Policy {
+  // cancelling is free up to this many days before the trip
+  fullRefundDays : Days
+  // then it costs the deposit, up to this many days before it; after that nothing goes back
+  noRefundDays   : Days
+  // the rest of the price is due this many days before the trip
+  balanceDueDays : Days
+  rule freeDaysComeFirst = noRefundDays <= fullRefundDays
+}
+
+// The dates of one booking that its terms depend on.
+pub type Dates {
+  bookedAt             : Time
+  startsAt             : Time
+  // its trip moved to another day: cancelling is free until then
+  freeCancelUntil      : Time?
+  // the organizer took back a confirmation or a reduction: the rest isn't due before then
+  balanceExtendedUntil : Time?
+}
+
+fn earlier(a: Time, b: Time): Time = if (a <= b) a else b
+fn later(a: Time, b: Time): Time = if (a >= b) a else b
+
+// the last moment of the policy's free days
+fn lastFreeDay(p: Policy, d: Dates): Time = d.startsAt - 1.day * p.fullRefundDays
+
+// a day after booking
+fn firstDay(d: Dates): Time = d.bookedAt + 24.hours
+
+// From then on nothing goes back.
+pub fn partialRefundUntil(p: Policy, d: Dates): Time = d.startsAt - 1.day * p.noRefundDays
+
+// Until then, cancelling gives everything back: the policy's free days, the
+// first 24 hours of a booking made after them (while something still goes
+// back), and 3 days after the trip moved (until it starts).
+pub fn fullRefundUntil(p: Policy, d: Dates): Time =
+  later(
+    later(
+      lastFreeDay(p, d),
+      if (d.bookedAt >= lastFreeDay(p, d)) earlier(firstDay(d), partialRefundUntil(p, d)) else lastFreeDay(p, d)
+    ),
+    if (d.freeCancelUntil == null) lastFreeDay(p, d) else earlier(d.freeCancelUntil, d.startsAt)
+  )
+
+// What the organizer keeps when the booker cancels at `now`.
+pub fn keepsAt(p: Policy, d: Dates, now: Time): Ledger.Keeps =
+  if (now < fullRefundUntil(p, d)) Ledger.Keeps.Nothing
+  else if (now < partialRefundUntil(p, d)) Ledger.Keeps.Deposit
+  else Ledger.Keeps.All
+
+// The rest of the price is due by then: the policy's day, but never less
+// than 24 hours after booking, nor before the free days of a moved trip
+// end, nor before the time the organizer gave after a correction; and
+// never after the trip starts.
+pub fn balanceDueAt(p: Policy, d: Dates): Time =
+  earlier(
+    later(
+      later(d.startsAt - 1.day * p.balanceDueDays, firstDay(d)),
+      later(
+        if (d.freeCancelUntil == null) firstDay(d) else earlier(d.freeCancelUntil, d.startsAt),
+        if (d.balanceExtendedUntil == null) firstDay(d) else d.balanceExtendedUntil
+      )
+    ),
+    d.startsAt
+  )
+
+// The organizer took back a confirmation or a reduction: the booker has
+// 24 hours before the rest can count as overdue, or until the trip starts.
+pub fn afterCorrection(d: Dates, now: Time): Dates =
+  Dates(d.bookedAt, d.startsAt, d.freeCancelUntil, earlier(now + 24.hours, d.startsAt))
+
+// The trip moved to `startsAt`: cancelling is free for 3 days, or until it starts.
+pub fn afterMove(d: Dates, startsAt: Time, now: Time): Dates =
+  Dates(d.bookedAt, startsAt, earlier(now + 3.days, startsAt), d.balanceExtendedUntil)
+
+// an unpaid booking holds its seats this long
+pub fn holdEnds(d: Dates): Time = d.bookedAt + 20.minutes
+
+// the organizer can lower a booking's price until then
+pub fn priceChangesUntil(d: Dates): Time = d.startsAt + 30.days
+
+// a sent refund the booker says nothing about closes then
+pub fn closesAt(sentAt: Time): Time = sentAt + 14.days
+
+// a closed refund can still be reported missing until then
+pub fn reportableUntil(closedAt: Time): Time = closedAt + 30.days
+
+// the organizer answers a report by then, or the platform looks into it
+pub fn answerDueAt(reportedAt: Time): Time = reportedAt + 3.days
+
+// The table of who keeps what, as facts. Each is proven by `usef consistency`.
+
+// within the policy's free days, cancelling is free
+lemma freeDays(p: Policy, d: Dates, now: Time) =
+  now < d.startsAt - 1.day * p.fullRefundDays => keepsAt(p, d, now) is Ledger.Keeps.Nothing
+
+// after them and before the last days, it costs the deposit, unless a free window is open
+lemma depositDays(p: Policy, d: Dates, now: Time) =
+  now >= fullRefundUntil(p, d) && now < d.startsAt - 1.day * p.noRefundDays =>
+    keepsAt(p, d, now) is Ledger.Keeps.Deposit
+
+// in the last days nothing goes back, unless the trip just moved
+lemma lastDays(p: Policy, d: Dates, now: Time) =
+  d.freeCancelUntil == null && now >= d.startsAt - 1.day * p.noRefundDays =>
+    keepsAt(p, d, now) is Ledger.Keeps.All
+
+// for 3 days after a trip moved, until it starts, cancelling is free
+lemma freeAfterMove(p: Policy, d: Dates, now: Time) =
+  d.freeCancelUntil != null && now < d.freeCancelUntil && now < d.startsAt =>
+    keepsAt(p, d, now) is Ledger.Keeps.Nothing
+
+// booked after the free days: free for 24 hours, while the last days haven't come
+lemma freeAfterLateBooking(p: Policy, d: Dates, now: Time) =
+  d.bookedAt >= d.startsAt - 1.day * p.fullRefundDays &&
+  now < d.bookedAt + 24.hours && now < d.startsAt - 1.day * p.noRefundDays =>
+    keepsAt(p, d, now) is Ledger.Keeps.Nothing
+
+// the rest is never due after the trip starts, nor in a booking's first 24 hours before it
+lemma dueBeforeStart(p: Policy, d: Dates) = balanceDueAt(p, d) <= d.startsAt
+lemma dueAfterFirstDay(p: Policy, d: Dates) =
+  d.bookedAt + 24.hours <= d.startsAt => balanceDueAt(p, d) >= d.bookedAt + 24.hours

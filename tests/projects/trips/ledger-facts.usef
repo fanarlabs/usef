@@ -1,0 +1,60 @@
+// What the sums in Ledger promise, whatever the amounts. Each line is
+// proven by `usef consistency`, once, for every ledger.
+//
+// They are in a module of their own, which no other module uses: a proven
+// fact is handed to the solver as a hint wherever its module is used, and
+// these hints made the proofs of Trips slower, not faster.
+module LedgerFacts
+
+use Std/Number
+use Ledger
+
+
+// Every sum gives a ledger that keeps the four rules of its type, with
+// no negative amount in it. This is the promise that the organizer never
+// holds more than the price.
+fn sound(l: Ledger.Ledger): Bool =
+  l.booked >= 0 && l.kept >= 0 && l.deposit >= 0 && l.paid >= 0 && l.refunded >= 0 &&
+  l.deposit <= l.booked &&
+  l.refunded <= l.paid &&
+  l.paid - l.refunded <= l.booked + l.kept &&
+  l.kept <= l.paid - l.refunded
+
+lemma openIsSound(price: Number.Nat, deposit: Number.Nat) = sound(Ledger.open(price, deposit))
+lemma payIsSound(l: Ledger.Ledger, amount: Number.Nat) = sound(Ledger.pay(l, amount))
+lemma reduceIsSound(l: Ledger.Ledger, amount: Number.Nat) = sound(Ledger.reduce(l, amount))
+
+// a refund that was promised is never taken back
+lemma payKeepsRefunds(l: Ledger.Ledger, amount: Number.Nat) =
+  Ledger.pay(l, amount).refunded >= l.refunded
+lemma reduceKeepsRefunds(l: Ledger.Ledger, amount: Number.Nat) =
+  Ledger.reduce(l, amount).refunded >= l.refunded
+lemma leaveKeepsRefunds(l: Ledger.Ledger, amount: Number.Nat, keeps: Ledger.Keeps) =
+  Ledger.leave(l, amount, keeps).refunded >= l.refunded
+
+// a payment within what is left to pay gives nothing back
+lemma payWithinPrice(l: Ledger.Ledger, amount: Number.Nat) =
+  amount <= Ledger.remaining(l) => Ledger.pay(l, amount).refunded == l.refunded
+
+// a payment confirmed after the booking was cancelled goes back in full
+lemma lateGoesBack(l: Ledger.Ledger, amount: Number.Nat) =
+  l.booked == 0 && Ledger.held(l) == l.kept => Ledger.pay(l, amount).refunded == l.refunded + amount
+
+// a reduction within what is left to pay gives nothing back
+lemma reduceWithinRest(l: Ledger.Ledger, amount: Number.Nat) =
+  amount <= Ledger.remaining(l) && amount <= l.booked => Ledger.reduce(l, amount).refunded == l.refunded
+
+// cancelling for free keeps nothing more
+lemma freeKeepsNothing(l: Ledger.Ledger, amount: Number.Nat) =
+  Ledger.leave(l, amount, Ledger.Keeps.Nothing).kept == l.kept
+
+// the organizer never keeps more of a part than was paid and not kept before
+lemma keepsOnlyPaid(l: Ledger.Ledger, amount: Number.Nat, keeps: Ledger.Keeps) =
+  Ledger.keptOf(l, amount, keeps) <= Ledger.held(l) - l.kept
+
+// cancelling everything leaves the organizer exactly what it keeps
+lemma allCancelled(l: Ledger.Ledger, keeps: Ledger.Keeps) =
+  Ledger.leave(l, l.booked, keeps).booked == 0 &&
+  Ledger.held(Ledger.leave(l, l.booked, keeps)) == Ledger.leave(l, l.booked, keeps).kept
+
+lemma leaveIsSound(l: Ledger.Ledger, amount: Number.Nat, keeps: Ledger.Keeps) = sound(Ledger.leave(l, amount, keeps))
