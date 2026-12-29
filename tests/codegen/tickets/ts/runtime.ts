@@ -669,6 +669,82 @@ export const wire = {
   },
 };
 
+// ---- a module's own state, when no store line says where it is kept
+
+/** A map state without a store line: the implementation reads and writes it here. */
+export interface MapStore<K, V> {
+  get(key: K): Promise<V | null>;
+  put(key: K, value: V): Promise<void>;
+  remove(key: K): Promise<void>;
+  entries(): Promise<ReadonlyArray<readonly [K, V]>>;
+}
+
+/** A set state without a store line. */
+export interface SetStore<T> {
+  has(value: T): Promise<boolean>;
+  add(value: T): Promise<void>;
+  remove(value: T): Promise<void>;
+  values(): Promise<ReadonlyArray<T>>;
+}
+
+/** A single-value state without a store line. */
+export interface ValueStore<T> {
+  get(): Promise<T>;
+  set(value: T): Promise<void>;
+}
+
+/** A map state kept in a variable. Keys are found by value, as a contract's map finds them. */
+export function memoryMap<K, V>(): MapStore<K, V> {
+  let held: Array<readonly [K, V]> = [];
+  return {
+    async get(key) {
+      const found = held.find(([k]) => equal(k, key));
+      return found === undefined ? null : found[1];
+    },
+    async put(key, value) {
+      held = [...held.filter(([k]) => !equal(k, key)), [key, value]];
+    },
+    async remove(key) {
+      held = held.filter(([k]) => !equal(k, key));
+    },
+    async entries() {
+      return [...held];
+    },
+  };
+}
+
+/** A set state kept in a variable. */
+export function memorySet<T>(): SetStore<T> {
+  let held: Array<T> = [];
+  return {
+    async has(value) {
+      return held.some((v) => equal(v, value));
+    },
+    async add(value) {
+      if (!held.some((v) => equal(v, value))) held = [...held, value];
+    },
+    async remove(value) {
+      held = held.filter((v) => !equal(v, value));
+    },
+    async values() {
+      return [...held];
+    },
+  };
+}
+
+/** A single-value state kept in a variable. */
+export function memoryValue<T>(first: T): ValueStore<T> {
+  let held = first;
+  return {
+    async get() {
+      return held;
+    },
+    async set(value) {
+      held = value;
+    },
+  };
+}
+
 // ---- defects: what a correct implementation never meets
 
 /**

@@ -1302,6 +1302,14 @@ impl<'a> Enc<'a> {
             // query uses one of the functions it speaks of
             let mut funs = BTreeSet::new();
             lemmas::opaque_calls(self.p, &l.body, &mut BTreeSet::new(), &mut funs);
+            // A proven lemma that names no function without a body says
+            // nothing new: every function in it is inlined, so it is plain
+            // arithmetic the solver has already. Stated, it is a "for
+            // every" with nothing to match on, and the solver's search
+            // through it has cost proofs that take no time without it.
+            if d.trust.is_none() && funs.is_empty() {
+                continue;
+            }
             // a generic lemma is stated for the types the query uses its
             // kind of function with
             let instances: Vec<Vec<Ty>> = if l.type_params.is_empty() {

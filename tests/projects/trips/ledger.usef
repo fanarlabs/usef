@@ -1,0 +1,87 @@
+// The money of one booking. Nothing here keeps any state: these are the
+// sums every action of Trips uses.
+//
+// One rule decides every refund: what the organizer holds, `paid - refunded`,
+// never exceeds the price, `booked + kept`. Whatever lowers the price, the
+// difference is promised back at once.
+module Ledger
+
+use Std/Number
+use Share
+
+// What the organizer keeps of what is cancelled: nothing, its part of the
+// deposit, or all that was paid for it.
+pub type Keeps { Nothing  Deposit  All }
+
+pub type Ledger {
+  // what is still booked costs this, reductions included; 0 once cancelled
+  booked   : Number.Nat
+  // what the organizer keeps for what was cancelled
+  kept     : Number.Nat
+  // the part of `booked` to pay first
+  deposit  : Number.Nat
+  // confirmed payments
+  paid     : Number.Nat
+  // refunds promised or sent
+  refunded : Number.Nat
+
+  rule depositIsPartOfPrice = deposit <= booked
+  rule refundsWerePaid      = refunded <= paid
+  rule holdsNoMoreThanPrice = paid - refunded <= booked + kept
+  rule keepsOnlyWhatWasPaid = kept <= paid - refunded
+}
+
+fn least(a: Number.Nat, b: Number.Nat): Number.Nat = if (a <= b) a else b
+fn over(x: Int): Number.Nat = if (x > 0) x else 0
+
+// a booking nobody paid for yet
+pub fn open(price: Number.Nat, deposit: Number.Nat): Ledger =
+  Ledger(price, 0, least(deposit, price), 0, 0)
+
+pub fn price(l: Ledger): Number.Nat = l.booked + l.kept
+pub fn held(l: Ledger): Number.Nat = l.paid - l.refunded
+pub fn remaining(l: Ledger): Number.Nat = price(l) - held(l)
+
+// A payment is confirmed. What it pays beyond the price is promised back.
+pub fn pay(l: Ledger, amount: Number.Nat): Ledger =
+  Ledger(
+    l.booked,
+    l.kept,
+    l.deposit,
+    l.paid + amount,
+    l.refunded + over(held(l) + amount - price(l))
+  )
+
+// what was paid for `amount` of the booked price, and not kept earlier
+fn paidFor(l: Ledger, amount: Number.Nat): Number.Nat =
+  Share.of(least(held(l) - l.kept, l.booked), least(amount, l.booked), l.booked)
+
+fn depositFor(l: Ledger, amount: Number.Nat): Number.Nat =
+  Share.of(l.deposit, least(amount, l.booked), l.booked)
+
+// what `keeps` lets the organizer keep when `amount` of the booked price is cancelled
+pub fn keptOf(l: Ledger, amount: Number.Nat, keeps: Keeps): Number.Nat =
+  if (keeps is Keeps.Nothing) 0
+  else if (keeps is Keeps.All) paidFor(l, amount)
+  else least(depositFor(l, amount), paidFor(l, amount))
+
+// `amount` of the booked price is cancelled: some travellers' part, or all of it
+pub fn leave(l: Ledger, amount: Number.Nat, keeps: Keeps): Ledger =
+  Ledger(
+    l.booked - least(amount, l.booked),
+    l.kept + keptOf(l, amount, keeps),
+    l.deposit - depositFor(l, amount),
+    l.paid,
+    l.refunded +
+      over(held(l) - (l.booked - least(amount, l.booked)) - (l.kept + keptOf(l, amount, keeps)))
+  )
+
+// the organizer lowers the price by `amount`
+pub fn reduce(l: Ledger, amount: Number.Nat): Ledger =
+  Ledger(
+    l.booked - least(amount, l.booked),
+    l.kept,
+    least(l.deposit, l.booked - least(amount, l.booked)),
+    l.paid,
+    l.refunded + over(held(l) - (l.booked - least(amount, l.booked)) - l.kept)
+  )

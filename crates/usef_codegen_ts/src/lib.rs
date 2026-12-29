@@ -1109,7 +1109,9 @@ impl<'a> Emit<'a> {
                 } else if m.kind == ModuleKind::Module
                     && m.states.is_empty()
                     && m.operations.is_empty()
+                    && m.functions.iter().all(|f| f.body.is_some())
                 {
+                    // nothing to provide: every function of it is generated
                     None
                 } else {
                     Some(format!("readonly {}: {}.Api", m.name, m.name))

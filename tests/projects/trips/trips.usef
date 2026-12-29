@@ -1,0 +1,761 @@
+// Trip bookings, their payments and their refunds.
+//
+// Customers pay the organizer directly, so nobody here holds money: the
+// module works out what is owed back and follows each refund until it
+// arrives. The sums are in Ledger, the dates in Terms.
+//
+// Everything is kept in three maps, with no database: the state lines
+// below have no `store` line.
+module Trips
+
+use Std/Number
+use Ledger
+use Terms
+use Share
+
+// ───────── what a booking is ─────────
+
+// in piasters
+pub type Price = Number.Nat { it >= 1 }
+
+pub type Kind { Traveller  Room  Activity }
+
+// one thing that was booked, at the price it was booked at
+pub type Line {
+  id    : Id
+  kind  : Kind
+  price : Price
+}
+
+pub type Lines = List<Line> { it.size <= 30 && it.map { l -> l.id }.isDistinct() }
+
+pub type Status {
+  // holds its seats until the deposit is claimed
+  Unpaid
+  // the deposit was claimed and the organizer hasn't looked yet
+  DepositReview
+  Booked
+  Cancelled
+  // nobody paid in time
+  Expired
+}
+
+// The last thing that happened to the money, while it can still be undone.
+pub type Last {
+  Nothing
+  Paid    { payment: Id, was: Ledger.Ledger }
+  Reduced { old: Ledger.Ledger }
+}
+
+pub type Booking {
+  id     : Id
+  status : Status
+  lines  : Lines
+  ledger : Ledger.Ledger
+  // the policy it was made under: the organizer's later changes don't reach it
+  policy : Terms.Policy
+  dates  : Terms.Dates
+  // the payment waiting for the organizer's review
+  pending : Id?
+  last    : Last
+  // from then on, undoing a payment could undo money that already went back
+  refundSent : Bool
+
+  rule nothingPaidBeforeBooked =
+    status is Status.Booked || status is Status.Cancelled || ledger.paid == 0
+  rule cancelledBooksNothing = !(status is Status.Cancelled) || ledger.booked == 0
+  rule reviewHasPayment      = !(status is Status.DepositReview) || pending != null
+  rule noReviewWithoutHold   = pending == null || !(status is Status.Unpaid || status is Status.Expired)
+}
+
+pub type PaymentStatus { Pending  Confirmed  Rejected  Undone }
+
+pub type Payment {
+  id      : Id
+  booking : Id
+  amount  : Number.Nat
+  cash    : Bool
+  status  : PaymentStatus
+}
+
+// ───────── what a refund is ─────────
+
+pub type Reason {
+  CustomerCancelled
+  OrganizerCancelled
+  PlatformCancelled
+  BalanceOverdue
+  TravellersLeft
+  // a payment confirmed for more than was left to pay
+  LatePayment
+  // the organizer chose to give some of it back
+  Partial
+}
+
+pub type RefundStatus {
+  // a partial refund the booker doesn't know of until it is sent
+  Planned
+  Owed
+  Sent
+  Received
+  // the booker didn't answer for 14 days
+  Closed
+}
+
+// The booker says a sent refund didn't arrive.
+pub type Report {
+  None
+  // the organizer has to answer
+  Open     { at: Time }
+  // it says it was sent, and the booker checks again
+  Answered { since: Time }
+  // the platform decides
+  Disputed
+  Settled
+}
+
+pub type Refund {
+  id       : Id
+  booking  : Id
+  amount   : Price
+  reason   : Reason
+  status   : RefundStatus
+  report   : Report
+  sentAt   : Time?
+  closedAt : Time?
+
+  rule sentHasItsTime   = !(status is RefundStatus.Sent) || sentAt != null
+  rule closedHasItsTime = !(status is RefundStatus.Closed) || closedAt != null
+  rule plansAreQuiet    = !(status is RefundStatus.Planned) || report is Report.None
+}
+
+pub type Seller { Organizer  Platform }
+
+// ───────── errors ─────────
+
+pub error NoBooking     { id: Id }
+pub error NoRefund      { id: Id }
+pub error IdTaken       { id: Id }
+pub error NoTraveller   {}
+pub error BadDeposit    {}
+pub error TooLate       {}
+pub error NotOpen       { id: Id }
+pub error TripStarted   {}
+// the amounts changed since the booker saw them: this is what goes back now
+pub error QuoteChanged  { refund: Number.Nat }
+pub error UnknownLine   {}
+pub error NobodyLeaves  {}
+pub error LastTraveller {}
+pub error NothingToPay  {}
+pub error InReview      {}
+pub error NotPending    { id: Id }
+pub error TooMuch       {}
+pub error NotOverdue    {}
+pub error CannotUndo    {}
+pub error NotPaidUp     {}
+pub error NotPlanned    {}
+pub error NotDue        {}
+pub error RefundChanged {}
+pub error NotSent       {}
+pub error CannotReport  {}
+pub error NotReported   {}
+pub error NotDisputed   {}
+
+// ───────── state ─────────
+
+state bookings : Map<Id, Booking>
+state payments : Map<Id, Payment>
+state refunds  : Map<Id, Refund>
+
+rule bookingKeyIsId = bookings.all { (k, b) -> k == b.id }
+rule paymentKeyIsId = payments.all { (k, p) -> k == p.id }
+rule refundKeyIsId  = refunds.all { (k, r) -> k == r.id }
+
+rule paymentsBelong = payments.values.all { it.booking in bookings }
+rule refundsBelong  = refunds.values.all { it.booking in bookings }
+
+// the payment a booking waits on is its own, and still in review
+rule pendingIsInReview = bookings.values.all { b ->
+  b.pending == null ||
+  (b.pending in payments &&
+   payments[b.pending].booking == b.id &&
+   payments[b.pending].status is PaymentStatus.Pending)
+}
+
+// a payment that can be undone is this booking's own, and confirmed
+rule lastPaymentIsConfirmed = bookings.values.all { b ->
+  !(b.last is Last.Paid) ||
+  (b.last.payment in payments &&
+   payments[b.last.payment].booking == b.id &&
+   payments[b.last.payment].status is PaymentStatus.Confirmed)
+}
+
+// One promise is not a rule here: "the refunds of a booking, plans aside,
+// add up to what its ledger says was promised back". As a rule it reads
+//
+//   rule refundsAddUp = bookings.values.all { b ->
+//     refunds.values.filter { it.booking == b.id && !(it.status is RefundStatus.Planned) }
+//       .sum { it.amount } == b.ledger.refunded
+//   }
+//
+// Usef proves a sum over a map only for maps of up to 3 entries, so with
+// that rule every action here is "proven up to 3 entries" and none "for
+// every state". Each action promises its own step of it instead: where
+// its `then` raises `ledger.refunded`, it makes one refund of exactly
+// that amount, and no action changes a refund's amount or removes one
+// that isn't a plan.
+
+// once a refund was sent, its booking remembers
+rule sentIsRemembered = refunds.values.all { r ->
+  r.status is RefundStatus.Planned || r.status is RefundStatus.Owed ||
+  (r.booking in bookings && bookings[r.booking].refundSent)
+}
+
+// ───────── reads ─────────
+
+// What the booker gets back by cancelling this booking at `now`.
+pub fn quoteOf(b: Booking, now: Time): Number.Nat =
+  Ledger.leave(b.ledger, b.ledger.booked, Terms.keepsAt(b.policy, b.dates, now)).refunded -
+    b.ledger.refunded
+
+// The same, for the app to show first: the booker sends it back with
+// `cancel` to agree.
+pub fn cancelQuote(id: Id, now: Time): Number.Nat? =
+  if (id in bookings) quoteOf(bookings[id], now) else null
+
+// what these lines cost together, at the prices they were booked at
+pub fn priceOf(lines: Lines): Number.Nat = lines.sum { it.price }
+
+// what the lines that leave cost
+pub fn partOf(lines: Lines, leaving: Set<Id>): Number.Nat =
+  lines.filter { it.id in leaving }.sum { it.price }
+
+// the lines that stay
+pub fn staying(lines: Lines, leaving: Set<Id>): Lines = lines.filter { it.id !in leaving }
+
+// A booking's ledger once the lines in `leaving` dropped out at `now`:
+// their part of today's price is cancelled, by the rule of the day.
+pub fn afterLeaving(b: Booking, leaving: Set<Id>, now: Time): Ledger.Ledger =
+  Ledger.leave(
+    b.ledger,
+    Share.of(b.ledger.booked, partOf(b.lines, leaving), priceOf(b.lines)),
+    Terms.keepsAt(b.policy, b.dates, now))
+
+// ───────── booking and paying ─────────
+
+pub action book(id: Id, lines: Lines, deposit: Price, policy: Terms.Policy, startsAt: Time, now: Time)
+  -> booking: Booking
+  errors IdTaken | NoTraveller | BadDeposit | TooLate
+{
+  fails {
+    IdTaken(id)   when id in before.bookings
+    NoTraveller() when lines.none { it.kind is Kind.Traveller }
+    BadDeposit()  when deposit > priceOf(lines)
+    TooLate()     when now >= startsAt
+  }
+  changes { bookings[id] }
+  then {
+    booking.id == id
+    booking.status == Status.Unpaid
+    booking.lines == lines
+    booking.ledger == Ledger.open(priceOf(lines), deposit)
+    booking.policy == policy
+    booking.dates == Terms.Dates(now, startsAt, null, null)
+    booking.pending == null
+    booking.last == Last.Nothing
+    booking.refundSent == false
+    after.bookings[id] == booking
+  }
+}
+
+// The booker says they transferred: the deposit of an unpaid booking, or
+// the rest of a booked one. It counts for nothing until it is confirmed.
+pub action claimPayment(id: Id, paymentId: Id)
+  -> payment: Payment
+  errors NoBooking | IdTaken | InReview | NotOpen | NothingToPay
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id)      when b == null
+    IdTaken(paymentId) when paymentId in before.payments
+    InReview()         when b.pending != null
+    NotOpen(id)        when !(b.status is Status.Unpaid || b.status is Status.Booked)
+    NothingToPay()     when (if (b.status is Status.Unpaid) b.ledger.deposit else Ledger.remaining(b.ledger)) == 0
+  }
+  changes { payments[paymentId], bookings[id].pending, bookings[id].status }
+  then {
+    payment == Payment(
+      paymentId, id,
+      if (b.status is Status.Unpaid) b.ledger.deposit else Ledger.remaining(b.ledger),
+      false, PaymentStatus.Pending)
+    after.payments[paymentId] == payment
+    after.bookings[id].pending == paymentId
+    after.bookings[id].status == (if (b.status is Status.Unpaid) Status.DepositReview else b.status)
+  }
+}
+
+// The organizer saw the transfer. What it pays beyond the price goes back:
+// all of it when the booking was cancelled meanwhile.
+pub action confirmPayment(id: Id, paymentId: Id, refundId: Id)
+  errors NoBooking | NotPending | IdTaken
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id)         when b == null
+    NotPending(paymentId) when b.pending != paymentId
+    IdTaken(refundId)     when refundId in before.refunds
+  }
+  changes {
+    payments[paymentId].status
+    bookings[id].pending, bookings[id].status, bookings[id].ledger, bookings[id].last
+    refunds[refundId]
+  }
+  then {
+    after.payments[paymentId].status == PaymentStatus.Confirmed
+    after.bookings[id].pending == null
+    after.bookings[id].status == (if (b.status is Status.DepositReview) Status.Booked else b.status)
+    after.bookings[id].ledger == Ledger.pay(b.ledger, before.payments[paymentId].amount)
+    after.bookings[id].last == Last.Paid(paymentId, b.ledger)
+    after.bookings[id].ledger.refunded == b.ledger.refunded => refundId !in after.refunds
+    after.bookings[id].ledger.refunded > b.ledger.refunded =>
+      after.refunds[refundId] == Refund(
+        refundId, id, after.bookings[id].ledger.refunded - b.ledger.refunded,
+        Reason.LatePayment, RefundStatus.Owed, Report.None, null, null)
+  }
+}
+
+pub action rejectPayment(id: Id, paymentId: Id)
+  errors NoBooking | NotPending
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id)         when b == null
+    NotPending(paymentId) when b.pending != paymentId
+  }
+  changes { payments[paymentId].status, bookings[id].pending, bookings[id].status }
+  then {
+    after.payments[paymentId].status == PaymentStatus.Rejected
+    after.bookings[id].pending == null
+    after.bookings[id].status == (if (b.status is Status.DepositReview) Status.Unpaid else b.status)
+  }
+}
+
+// The organizer was paid in person: no review, and never more than is left to pay.
+pub action recordCash(id: Id, paymentId: Id, amount: Price)
+  errors NoBooking | IdTaken | InReview | NotOpen | TooMuch | BadDeposit
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id)      when b == null
+    IdTaken(paymentId) when paymentId in before.payments
+    InReview()         when b.pending != null
+    NotOpen(id)        when !(b.status is Status.Unpaid || b.status is Status.Booked)
+    TooMuch()          when amount > Ledger.remaining(b.ledger)
+    BadDeposit()       when b.status is Status.Unpaid && amount < b.ledger.deposit
+  }
+  changes { payments[paymentId], bookings[id].status, bookings[id].ledger, bookings[id].last }
+  then {
+    after.payments[paymentId] == Payment(paymentId, id, amount, true, PaymentStatus.Confirmed)
+    after.bookings[id].status == Status.Booked
+    after.bookings[id].ledger == Ledger.pay(b.ledger, amount)
+    after.bookings[id].ledger.refunded == b.ledger.refunded
+    after.bookings[id].last == Last.Paid(paymentId, b.ledger)
+  }
+}
+
+// A wrong confirmation is taken back: only the last thing that happened to
+// the money, and only while no refund was sent or promised because of it.
+// The booker gets 24 hours before the rest counts as overdue. Without any
+// payment left the booking is cancelled, unless its trip started.
+pub action undoPayment(id: Id, now: Time)
+  errors NoBooking | CannotUndo
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id) when b == null
+    CannotUndo()  when !(b.last is Last.Paid) || !(b.status is Status.Booked) ||
+                       b.refundSent || b.pending != null ||
+                       b.last.was.refunded != b.ledger.refunded
+  }
+  changes {
+    payments[b.last.payment].status
+    bookings[id].status, bookings[id].ledger, bookings[id].last, bookings[id].dates
+  }
+  then {
+    after.payments[b.last.payment].status == PaymentStatus.Undone
+    after.bookings[id].status ==
+      (if (b.last.was.paid == 0 && now < b.dates.startsAt) Status.Cancelled else Status.Booked)
+    after.bookings[id].ledger ==
+      (if (b.last.was.paid == 0 && now < b.dates.startsAt)
+        Ledger.leave(b.last.was, b.last.was.booked, Ledger.Keeps.Nothing)
+      else b.last.was)
+    after.bookings[id].last == Last.Nothing
+    after.bookings[id].dates ==
+      Terms.afterCorrection(b.dates, now)
+  }
+}
+
+// ───────── cancelling ─────────
+
+// The booker cancels, for the amount they were shown. What the organizer
+// keeps depends on the day: see Terms.
+pub action cancel(id: Id, now: Time, refundId: Id, expect: Number.Nat)
+  errors NoBooking | NotOpen | TripStarted | IdTaken | QuoteChanged
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id)     when b == null
+    NotOpen(id)       when !(b.status is Status.Unpaid || b.status is Status.DepositReview || b.status is Status.Booked)
+    TripStarted()     when now >= b.dates.startsAt
+    IdTaken(refundId) when refundId in before.refunds
+    QuoteChanged(quoteOf(b, now)) when quoteOf(b, now) != expect
+  }
+  changes { bookings[id].status, bookings[id].ledger, bookings[id].last, refunds[refundId] }
+  then {
+    after.bookings[id].status == Status.Cancelled
+    after.bookings[id].ledger ==
+      Ledger.leave(b.ledger, b.ledger.booked, Terms.keepsAt(b.policy, b.dates, now))
+    after.bookings[id].last == Last.Nothing
+    expect == 0 => refundId !in after.refunds
+    expect > 0 =>
+      after.refunds[refundId] == Refund(
+        refundId, id, expect, Reason.CustomerCancelled, RefundStatus.Owed, Report.None, null, null)
+  }
+}
+
+// The organizer or the platform cancels: everything goes back.
+pub action cancelBySeller(id: Id, by: Seller, now: Time, refundId: Id)
+  errors NoBooking | NotOpen | TripStarted | IdTaken
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id)     when b == null
+    NotOpen(id)       when !(b.status is Status.Unpaid || b.status is Status.DepositReview || b.status is Status.Booked)
+    TripStarted()     when now >= b.dates.startsAt
+    IdTaken(refundId) when refundId in before.refunds
+  }
+  changes { bookings[id].status, bookings[id].ledger, bookings[id].last, refunds[refundId] }
+  then {
+    after.bookings[id].status == Status.Cancelled
+    after.bookings[id].ledger == Ledger.leave(b.ledger, b.ledger.booked, Ledger.Keeps.Nothing)
+    after.bookings[id].ledger.kept == b.ledger.kept
+    after.bookings[id].last == Last.Nothing
+    after.bookings[id].ledger.refunded == b.ledger.refunded => refundId !in after.refunds
+    after.bookings[id].ledger.refunded > b.ledger.refunded =>
+      after.refunds[refundId] == Refund(
+        refundId, id, after.bookings[id].ledger.refunded - b.ledger.refunded,
+        if (by is Seller.Organizer) Reason.OrganizerCancelled else Reason.PlatformCancelled,
+        RefundStatus.Owed, Report.None, null, null)
+  }
+}
+
+// The rest wasn't paid in time: the organizer cancels and keeps the deposit.
+// Not while a payment waits for its review.
+pub action cancelOverdue(id: Id, now: Time, refundId: Id)
+  errors NoBooking | NotOverdue | IdTaken
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id)     when b == null
+    NotOverdue()      when !(b.status is Status.Booked) || now >= b.dates.startsAt ||
+                           now < Terms.balanceDueAt(b.policy, b.dates) ||
+                           Ledger.remaining(b.ledger) == 0 || b.pending != null
+    IdTaken(refundId) when refundId in before.refunds
+  }
+  changes { bookings[id].status, bookings[id].ledger, bookings[id].last, refunds[refundId] }
+  then {
+    after.bookings[id].status == Status.Cancelled
+    after.bookings[id].ledger == Ledger.leave(b.ledger, b.ledger.booked, Ledger.Keeps.Deposit)
+    after.bookings[id].last == Last.Nothing
+    after.bookings[id].ledger.refunded == b.ledger.refunded => refundId !in after.refunds
+    after.bookings[id].ledger.refunded > b.ledger.refunded =>
+      after.refunds[refundId] == Refund(
+        refundId, id, after.bookings[id].ledger.refunded - b.ledger.refunded,
+        Reason.BalanceOverdue, RefundStatus.Owed, Report.None, null, null)
+  }
+}
+
+// Some travellers drop out, with the rooms and activities the booker
+// chooses: the same rules as cancelling, on their part of today's price.
+pub action leave(id: Id, leaving: Set<Id>, now: Time, refundId: Id, expect: Number.Nat)
+  errors NoBooking | NotOpen | TripStarted | UnknownLine | NobodyLeaves | LastTraveller | IdTaken | QuoteChanged
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id)     when b == null
+    NotOpen(id)       when !(b.status is Status.Unpaid || b.status is Status.DepositReview || b.status is Status.Booked)
+    TripStarted()     when now >= b.dates.startsAt
+    UnknownLine()     when leaving.any { l -> b.lines.none { it.id == l } }
+    NobodyLeaves()    when leaving.size == 0
+    LastTraveller()   when b.lines.none { it.kind is Kind.Traveller && it.id !in leaving }
+    IdTaken(refundId) when refundId in before.refunds
+    QuoteChanged(afterLeaving(b, leaving, now).refunded - b.ledger.refunded) when
+      afterLeaving(b, leaving, now).refunded - b.ledger.refunded != expect
+  }
+  changes { bookings[id].lines, bookings[id].ledger, bookings[id].last, refunds[refundId] }
+  then {
+    after.bookings[id].lines == staying(b.lines, leaving)
+    after.bookings[id].ledger == afterLeaving(b, leaving, now)
+    after.bookings[id].last == Last.Nothing
+    expect == 0 => refundId !in after.refunds
+    expect > 0 =>
+      after.refunds[refundId] == Refund(
+        refundId, id, expect, Reason.TravellersLeft, RefundStatus.Owed, Report.None, null, null)
+  }
+}
+
+// ───────── the organizer lowers a price ─────────
+
+// Off what is left to pay, until 30 days after the trip starts. It never
+// leads to a refund: once all is paid, a partial refund is the way.
+pub action reduce(id: Id, amount: Price, now: Time)
+  errors NoBooking | NotOpen | TooLate | TooMuch
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id) when b == null
+    NotOpen(id)   when !(b.status is Status.Booked)
+    TooLate()     when now > Terms.priceChangesUntil(b.dates)
+    TooMuch()     when amount > Ledger.remaining(b.ledger) || amount > b.ledger.booked
+  }
+  changes { bookings[id].ledger, bookings[id].last }
+  then {
+    after.bookings[id].ledger == Ledger.reduce(b.ledger, amount)
+    after.bookings[id].ledger.refunded == b.ledger.refunded
+    after.bookings[id].last == Last.Reduced(b.ledger)
+  }
+}
+
+// Taken back while nothing else happened to the money and nobody is paying
+// the lower price. The booker gets 24 hours before the rest counts as overdue.
+pub action undoReduction(id: Id, now: Time)
+  errors NoBooking | CannotUndo
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id) when b == null
+    CannotUndo()  when !(b.last is Last.Reduced) || !(b.status is Status.Booked) ||
+                       b.pending != null || b.last.old.refunded != b.ledger.refunded
+  }
+  changes { bookings[id].ledger, bookings[id].last, bookings[id].dates }
+  then {
+    after.bookings[id].ledger == b.last.old
+    after.bookings[id].last == Last.Nothing
+    after.bookings[id].dates ==
+      Terms.afterCorrection(b.dates, now)
+  }
+}
+
+// Once all is paid, the organizer plans to give some back. The booker
+// isn't told and the ledger doesn't move until it is sent.
+pub action planRefund(id: Id, refundId: Id, amount: Price)
+  errors NoBooking | NotOpen | IdTaken | NotPaidUp | TooMuch
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id)     when b == null
+    NotOpen(id)       when !(b.status is Status.Booked)
+    IdTaken(refundId) when refundId in before.refunds
+    NotPaidUp()       when Ledger.remaining(b.ledger) != 0
+    TooMuch()         when amount > b.ledger.booked
+  }
+  changes { refunds[refundId] }
+  then {
+    after.refunds[refundId] == Refund(
+      refundId, id, amount, Reason.Partial, RefundStatus.Planned, Report.None, null, null)
+  }
+}
+
+pub action dropPlan(refundId: Id)
+  errors NoRefund | NotPlanned
+{
+  r : Refund? = before.refunds[refundId]
+
+  fails {
+    NoRefund(refundId) when r == null
+    NotPlanned()       when !(r.status is RefundStatus.Planned)
+  }
+  changes { refunds[refundId] }
+  then { refundId !in after.refunds }
+}
+
+// ───────── each refund, on its own ─────────
+
+// The organizer sent one refund, for the amount it was shown. There is no
+// way to mark several as sent. A plan becomes real here: the price drops
+// by it, if the booking is still paid up and still costs that much.
+pub action sendRefund(id: Id, refundId: Id, amount: Number.Nat, now: Time)
+  errors NoBooking | NoRefund | NotDue | RefundChanged
+{
+  b : Booking? = before.bookings[id]
+  r : Refund?  = before.refunds[refundId]
+
+  fails {
+    NoBooking(id)      when b == null
+    NoRefund(refundId) when r == null || r.booking != id
+    NotDue()           when !(r.status is RefundStatus.Planned || r.status is RefundStatus.Owed)
+    RefundChanged()    when amount != r.amount ||
+                            (r.status is RefundStatus.Planned &&
+                             (Ledger.remaining(b.ledger) != 0 || r.amount > b.ledger.booked))
+  }
+  changes {
+    refunds[refundId].status, refunds[refundId].sentAt
+    bookings[id].refundSent, bookings[id].ledger, bookings[id].last
+  }
+  then {
+    after.refunds[refundId].status == RefundStatus.Sent
+    after.refunds[refundId].sentAt == now
+    after.bookings[id].refundSent == true
+    after.bookings[id].ledger ==
+      (if (r.status is RefundStatus.Planned) Ledger.reduce(b.ledger, r.amount) else b.ledger)
+    after.bookings[id].last == (if (r.status is RefundStatus.Planned) Last.Nothing else b.last)
+  }
+}
+
+// The booker says it arrived, reported missing or not.
+pub action refundArrived(refundId: Id)
+  errors NoRefund | NotSent
+{
+  r : Refund? = before.refunds[refundId]
+
+  fails {
+    NoRefund(refundId) when r == null
+    NotSent()          when !(r.status is RefundStatus.Sent || r.status is RefundStatus.Closed)
+  }
+  changes { refunds[refundId].status }
+  then { after.refunds[refundId].status == RefundStatus.Received }
+}
+
+// The booker says it didn't arrive: once, again after the organizer
+// answered (the platform then decides), and for 30 days after it closed.
+// Neither its status nor the ledger changes.
+pub action refundMissing(refundId: Id, now: Time)
+  errors NoRefund | CannotReport
+{
+  r : Refund? = before.refunds[refundId]
+
+  fails {
+    NoRefund(refundId) when r == null
+    CannotReport() when
+      !((r.status is RefundStatus.Sent && (r.report is Report.None || r.report is Report.Answered)) ||
+        (r.status is RefundStatus.Closed && r.report is Report.None && now < Terms.reportableUntil(r.closedAt)))
+  }
+  changes { refunds[refundId].report }
+  then {
+    after.refunds[refundId].report ==
+      (if (r.report is Report.Answered) Report.Disputed else Report.Open(now))
+  }
+}
+
+// The organizer says it was sent.
+pub action answerReport(refundId: Id, now: Time)
+  errors NoRefund | NotReported
+{
+  r : Refund? = before.refunds[refundId]
+
+  fails {
+    NoRefund(refundId) when r == null
+    NotReported()      when !(r.report is Report.Open)
+  }
+  changes { refunds[refundId].report }
+  then { after.refunds[refundId].report == Report.Answered(now) }
+}
+
+// Nobody answered a report for 3 days: the platform looks into it.
+pub action escalate(refundId: Id, now: Time)
+  errors NoRefund | NotDue
+{
+  r : Refund? = before.refunds[refundId]
+
+  fails {
+    NoRefund(refundId) when r == null
+    NotDue()           when !(r.report is Report.Open) || now < Terms.answerDueAt(r.report.at)
+  }
+  changes { refunds[refundId].report }
+  then { after.refunds[refundId].report == Report.Disputed }
+}
+
+// The platform decides a dispute about a refund that hasn't arrived: it was
+// sent, and the refund closes; or it wasn't, and it is owed again. The same transfer can't be reported again.
+pub action settle(refundId: Id, wasSent: Bool, now: Time)
+  errors NoRefund | NotDisputed
+{
+  r : Refund? = before.refunds[refundId]
+
+  fails {
+    NoRefund(refundId) when r == null
+    NotDisputed()      when !(r.report is Report.Disputed) ||
+                            !(r.status is RefundStatus.Sent || r.status is RefundStatus.Closed)
+  }
+  changes { refunds[refundId].status, refunds[refundId].report, refunds[refundId].closedAt }
+  then {
+    after.refunds[refundId].report == Report.Settled
+    after.refunds[refundId].status == (if (wasSent) RefundStatus.Closed else RefundStatus.Owed)
+    after.refunds[refundId].closedAt == (if (wasSent) now else r.closedAt)
+  }
+}
+
+// A sent refund the booker says nothing about closes after 14 days.
+pub action closeSilent(refundId: Id, now: Time)
+  errors NoRefund | NotDue
+{
+  r : Refund? = before.refunds[refundId]
+
+  fails {
+    NoRefund(refundId) when r == null
+    NotDue()           when !(r.status is RefundStatus.Sent) || !(r.report is Report.None) ||
+                            now < Terms.closesAt(r.sentAt)
+  }
+  changes { refunds[refundId].status, refunds[refundId].closedAt }
+  then {
+    after.refunds[refundId].status == RefundStatus.Closed
+    after.refunds[refundId].closedAt == now
+  }
+}
+
+// ───────── the trip itself ─────────
+
+// The trip moves to another day: cancelling is free for 3 days.
+pub action moveTrip(id: Id, startsAt: Time, now: Time)
+  errors NoBooking | NotOpen | TripStarted | TooLate
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id) when b == null
+    NotOpen(id)   when !(b.status is Status.Unpaid || b.status is Status.DepositReview || b.status is Status.Booked)
+    TripStarted() when now >= b.dates.startsAt
+    TooLate()     when startsAt <= now
+  }
+  changes { bookings[id].dates }
+  then {
+    after.bookings[id].dates ==
+      Terms.afterMove(b.dates, startsAt, now)
+  }
+}
+
+// An unpaid booking holds its seats for 20 minutes.
+pub action expire(id: Id, now: Time)
+  errors NoBooking | NotDue
+{
+  b : Booking? = before.bookings[id]
+
+  fails {
+    NoBooking(id) when b == null
+    NotDue()      when !(b.status is Status.Unpaid) || now < Terms.holdEnds(b.dates)
+  }
+  changes { bookings[id].status }
+  then { after.bookings[id].status == Status.Expired }
+}

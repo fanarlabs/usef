@@ -186,6 +186,7 @@ Each has a contract in `tests/projects` and code in `tests/codegen`.
 | [`booking`](tests/projects/booking) | Calling another service that can fail |
 | [`tickets`](tests/projects/tickets) | A seat sold once and at most 2 tickets each, when requests overlap |
 | [`tips`](tests/projects/tips) | Charging through a payment provider at most once |
+| [`trips`](tests/projects/trips) | A large one: trip bookings, deposits, cancellation terms and refunds, kept in memory |
 
 ## Work on Usef
 

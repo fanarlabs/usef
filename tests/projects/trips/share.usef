@@ -1,0 +1,41 @@
+// A part of an amount, in whole piasters, rounded down.
+//
+// Usef has no whole-number division, so the function has no body here:
+// it is written in TypeScript, and the fact below is all a proof knows
+// about it. `usef facts` runs that fact on samples.
+module Share
+
+use Std/Number
+
+trust "opaque: amount * part / whole in whole numbers, implemented in TypeScript"
+pub fn of(amount: Number.Nat, part: Number.Nat, whole: Number.Nat): Number.Nat
+
+trust "pinned: rounded down, and nothing of nothing"
+lemma ofExact(amount: Number.Nat, part: Number.Nat, whole: Number.Nat) =
+  if (whole == 0)
+    of(amount, part, whole) == 0
+  else
+    of(amount, part, whole) * whole <= amount * part &&
+    amount * part < (of(amount, part, whole) + 1) * whole
+
+// What follows from it, proven by `usef consistency`.
+
+// a part is a whole amount too, never negative
+lemma ofIsWhole(amount: Number.Nat, part: Number.Nat, whole: Number.Nat) =
+  of(amount, part, whole) >= 0
+
+// a part is never more than the amount
+lemma ofAtMost(amount: Number.Nat, part: Number.Nat, whole: Number.Nat) =
+  part <= whole => of(amount, part, whole) <= amount
+
+// the whole of it is all of it
+lemma ofAll(amount: Number.Nat, whole: Number.Nat) =
+  whole > 0 => of(amount, whole, whole) == amount
+
+// a bigger amount never gives a smaller part
+lemma ofGrows(a: Number.Nat, b: Number.Nat, part: Number.Nat, whole: Number.Nat) =
+  a <= b => of(a, part, whole) <= of(b, part, whole)
+
+// what is left of an amount after a part is taken fits in what is left of the whole
+lemma restFits(amount: Number.Nat, part: Number.Nat, whole: Number.Nat) =
+  amount <= whole && part <= whole => amount - of(amount, part, whole) <= whole - part
